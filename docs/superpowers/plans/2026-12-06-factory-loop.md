@@ -14,7 +14,7 @@
 
 - No dependencies. Only Node built-ins. No `package.json`, no build step.
 - Everything ships under `ak-skills/` (the plugin root). Tests live in `ak-skills/factory/test/`.
-- Run all tests with `node --test ak-skills/factory/test/`. One file with `node --test ak-skills/factory/test/<name>.test.mjs`.
+- Run all tests with `node --test ak-skills/factory/test/*.test.mjs`. One file with `node --test ak-skills/factory/test/<name>.test.mjs`.
 - JSON files are written in one step: write `<path>.tmp-<pid>`, then rename. A JSON file that exists is complete.
 - Prose files written by agents (`design.md`) are complete only if their last non-empty line starts with `status:`.
 - The tool's home directory is `process.env.FACTORY_HOME`, else `~/.factory`. Tests always set `FACTORY_HOME` to a temp directory. Runs live in `<home>/runs/<repo>/<run-id>/`, worktrees in `<home>/worktrees/<repo>/<run-id>/`, session bindings in `<home>/sessions/<session_id>.json`.
@@ -380,11 +380,11 @@ test('an audit failure makes the task verdict fail even when every check passes'
 **Interfaces:**
 - Consumes: `spec.parseSections`, `spec.loadScenarios`, `tasks`, `git.diffOf`, `git.changedFiles`, `fsx`.
 - Produces (each returns the path it wrote):
-  - `buildWorkerPacket(runDir, taskId, attempt): string` writes `tasks/<T>/packet-<n>.md`
+  - `buildWorkerPacket(runDir, taskId, attempt, {rung, note} = {}): string` writes `tasks/<T>/packet-<n>.md`. `rung` defaults to the task's `start`. The file's first line is `<!-- rung: <n> -->`. `note`, when given, is added under `Rung`.
   - `buildReviewPacket(runDir, taskId, attempt): string` writes `tasks/<T>/review-packet-<n>.md`
   - `buildPlannerPacket(runDir, mode: 'design'|'tasks'|'repair', extra?): string` writes `planner-<mode>[-<round>].md`
   - `buildDeciderPacket(runDir, what: {kind: 'stuck', taskId} | {kind: 'triage', round}): string`
-  - CLI `factory packet <T-id> --attempt n [--review] --run R` and `factory packet --planner design --run R`, each printing `{packet}`.
+  - CLI `factory packet <T-id> --attempt n [--rung g] [--review] --run R` and `factory packet --planner design --run R`, each printing `{packet}`.
 
 Worker packet sections, in this order, each under a `##` heading: `Task` (the task entry as JSON, copied exactly); `Working tree` (worktree path, branch, base commit, and the line "Confirm the branch and base commit before editing. Write only under the paths in touches."); `Rung` (the model name; on a retry also "Uncommitted work from the previous attempt is in the tree. Build on it."); `Spec` (each cited `R-`, `A-` and `S-` id in full; a scenario is rendered as its JSON); `Checks` (each check id with its resolved command); `Facts` (entries of `facts.json` recorded by tasks named in `after`); `Earlier attempts` (retries only: every earlier `review-k.json` and the `summary` of every earlier failing `checks-k.json`, in full); `Decisions` (any decision recorded for this task); `Report` (the path `tasks/<T>/report-<n>.json` and the report shape from spec section 6).
 
@@ -803,7 +803,7 @@ test('hooks.json parses and its command runs cli.mjs guard', () => {});
 7. `factory validate spec`, fix findings, `factory render`, and give the owner the page path. Ask for approval.
 8. On approval run `factory lock`. Tell the owner to start `/factory-run <run-id>` in a new session, and that `factory permissions` prints the allow rules an unattended run needs.
 
-`.factory/profile.json` for this repository: `branch` `{pattern: 'factory/{run}', never_commit: ['main']}`; `ladder` `['haiku','sonnet','opus']`; `limits` `{}`; `checkers` `{cmd: {cmd: '{ref}', env: null, timeout_s: 600, alone: false}}`; `standing` `[{id: 'tests', checker: 'cmd', ref: 'node --test ak-skills/factory/test/', paths: ['ak-skills/factory/']}]`; `environments` `{}`; `protected` `{paths: ['LICENSE', '.claude-plugin/'], commands: ['git push', 'gh pr merge', 'gh repo', 'npm publish']}`; `pull_request` as in the shared shapes.
+`.factory/profile.json` for this repository: `branch` `{pattern: 'factory/{run}', never_commit: ['main']}`; `ladder` `['haiku','sonnet','opus']`; `limits` `{}`; `checkers` `{cmd: {cmd: '{ref}', env: null, timeout_s: 600, alone: false}}`; `standing` `[{id: 'tests', checker: 'cmd', ref: 'node --test ak-skills/factory/test/*.test.mjs', paths: ['ak-skills/factory/']}]`; `environments` `{}`; `protected` `{paths: ['LICENSE', '.claude-plugin/'], commands: ['git push', 'gh pr merge', 'gh repo', 'npm publish']}`; `pull_request` as in the shared shapes.
 
 - [ ] **Step 1: Extend** `test/plugin.test.mjs`
 
@@ -818,7 +818,7 @@ test('plugin.json and marketplace.json agree on version 1.1.0', () => {});
 
 - [ ] **Step 2: Run** `node --test ak-skills/factory/test/plugin.test.mjs`. Expected: FAIL.
 - [ ] **Step 3: Write** the two skills, the profile, the manifest changes and the README section (what Factory is, the two commands, the profile sections, the guard's limits, a link to the spec page).
-- [ ] **Step 4: Run** the whole suite: `node --test ak-skills/factory/test/`. Expected: PASS.
+- [ ] **Step 4: Run** the whole suite: `node --test ak-skills/factory/test/*.test.mjs`. Expected: PASS.
 - [ ] **Step 5: Smoke-check by hand.** In this repository run `node ak-skills/factory/cli.mjs init --request "smoke test"` with `FACTORY_HOME` set to a temp directory. Expected: exit 0 and a run folder with `run.json` and `request.md`. Then `node ak-skills/factory/cli.mjs permissions`. Expected: a JSON object whose `allow` list includes `Bash(factory *)`.
 - [ ] **Step 6: Commit** `feat(factory): skills, manifest and this repository's lens`.
 
