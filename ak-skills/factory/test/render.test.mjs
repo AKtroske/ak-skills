@@ -253,3 +253,74 @@ test('validate tasks renders the page, and a render failure does not fail it', (
   assert.equal(bad.json.ok, true);
   assert.equal(typeof bad.json.render_error, 'string');
 });
+
+// ---- fix round 1 ----
+
+test('a fence with any info string, or more than three backticks, renders as code and returns', () => {
+  for (const open of ['```js foo', '```c++', '```{.js}', '````']) {
+    const h = mdToHtml(`before\n${open}\nlet x;\n${open.startsWith('````') ? '````' : '```'}\nafter`);
+    assert.match(h, /<pre><code>let x;\n<\/code><\/pre>/, open);
+    assert.match(h, /<p>after<\/p>/, open);
+  }
+});
+
+test('a longer fence is closed only by a fence at least as long', () => {
+  const h = mdToHtml('````\n```\ninner\n```\n````\nout');
+  assert.match(h, /<pre><code>```\ninner\n```\n<\/code><\/pre>/);
+  assert.match(h, /<p>out<\/p>/);
+});
+
+test('an unclosed fence runs to the end of the input as code', () => {
+  assert.match(mdToHtml('```\na\nb'), /^<pre><code>a\nb\n<\/code><\/pre>$/);
+});
+
+test('a fence tag sequence or flow is decided by the first word', () => {
+  assert.match(mdToHtml('```sequence extra\nA -> B: x\n```'), /<svg\b/);
+  assert.match(mdToHtml('``` flow\nA -> B\n```'), /<svg\b/);
+});
+
+test('mdToHtml returns on random input built from markup characters', () => {
+  let seed = 12345;
+  const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const chars = ['`', '#', '|', '-', '*', '_', '[', ']', '(', ')', '<', '>', ':', '\n', ' ', 'a', 'b', 'R', '1', '`', '\n', '```'];
+  for (let n = 0; n < 400; n++) {
+    let s = '';
+    const len = 1 + Math.floor(rnd() * 60);
+    for (let k = 0; k < len; k++) s += chars[Math.floor(rnd() * chars.length)];
+    assert.equal(typeof mdToHtml(s), 'string', JSON.stringify(s));
+  }
+});
+
+test('a 50 KB sequence line is parsed in linear time', () => {
+  const t0 = Date.now();
+  sequenceSvg(`A -${'-'.repeat(50000)} B ${'x'.repeat(50000)}`);
+  sequenceSvg(`${'a '.repeat(25000)}->${' b'.repeat(25000)}: ${'m '.repeat(25000)}`);
+  assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0} ms`);
+});
+
+test('each diagram on a page has its own arrow marker id', () => {
+  const run = seedRun(repo, { ...LOCKED, spec: '# T\n\n## R-1 x\n```flow\nA -> B\n```\n```sequence\nA -> B: m\n```\n', tasks: tasksFile([task('T-001'), task('T-002', { after: ['T-001'] })]) });
+  const html = page(run);
+  const ids = [...html.matchAll(/<marker id="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(ids.length >= 3);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) assert.match(html, new RegExp(`url\\(#${id}\\)`));
+  assert.equal(page(run), html, 'output is the same for the same input');
+});
+
+test('a code span inside a link target is taken literally and escaped', () => {
+  const h = mdToHtml('[x](http://a/`"onmouseover=1 x`)');
+  assert.doesNotMatch(h, /<code>/);
+  assert.doesNotMatch(h, /"onmouseover/);
+  assert.doesNotMatch(h, /<a\b/, 'a target with a space is not a link');
+  assert.match(mdToHtml('[x](http://a/`q"r`)'), /<a href="http:\/\/a\/`q&quot;r`" rel=/);
+  assert.match(mdToHtml('[`c`](https://e.invalid/)'), /<a href="https:\/\/e\.invalid\/" rel="noopener noreferrer"><code>c<\/code><\/a>/);
+});
+
+test('every svg is capped at its own viewBox width', () => {
+  const svgs = [graphSvg([{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }], [['A', 'B']]), sequenceSvg('A -> B: x')];
+  for (const svg of svgs) {
+    const w = /viewBox="0 0 (\d+) \d+"/.exec(svg)[1];
+    assert.match(svg, new RegExp(`<svg [^>]*width="100%" style="max-width:${w}px"`));
+  }
+});

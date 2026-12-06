@@ -9,10 +9,13 @@ const SAFE_URL = /^(?:https?:|mailto:)[^\s]*$|^#[\w-]*$/i;
 
 function inline(text) {
   const stash = [];
-  const hold = (html) => `\u0000${stash.push(html) - 1}\u0000`;
+  const source = [];
+  const hold = (html, raw = null) => { source.push(raw); return `\u0000${stash.push(html) - 1}\u0000`; };
   let s = String(text).replace(/\u0000/g, '');
-  s = s.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`));
-  s = s.replace(/(!?)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)/g, (_, bang, label, url) => {
+  s = s.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`, `\`${c}\``));
+  s = s.replace(/(!?)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)/g, (_, bang, label, held) => {
+    // The target is taken literally: a code span inside it is put back as its source text.
+    const url = held.replace(/\u0000(\d+)\u0000/g, (m, i) => source[Number(i)] ?? '');
     const body = emphasis(esc(label));
     if (bang || !SAFE_URL.test(url)) return hold(body);
     const external = /^#/.test(url) ? '' : ' rel="noopener noreferrer"';
@@ -57,21 +60,26 @@ function list(lines) {
   return out.join('');
 }
 
-export function mdToHtml(markdown) {
+const FENCE = /^(`{3,})([^`]*)$/;
+
+// `counter` numbers the diagrams so that arrow markers get ids unique across one page.
+export function mdToHtml(markdown, counter = { n: 0 }) {
   const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = /^```\s*([\w-]*)\s*$/.exec(line);
+    const fence = FENCE.exec(line);
     if (fence) {
       const body = [];
+      const tag = fence[2].trim().split(/\s+/)[0];
       i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) body.push(lines[i++]);
+      // A fence of N backticks closes on a line of N or more and nothing else; one never closed runs to the end.
+      while (i < lines.length && !(/^`+\s*$/.test(lines[i]) && lines[i].trim().length >= fence[1].length)) body.push(lines[i++]);
       i++;
       const src = body.join('\n');
-      if (fence[1] === 'sequence') out.push(`<figure>${sequenceSvg(src)}</figure>`);
-      else if (fence[1] === 'flow') out.push(`<figure>${flowSvg(src)}</figure>`);
+      if (tag === 'sequence') out.push(`<figure>${sequenceSvg(src, counter.n++)}</figure>`);
+      else if (tag === 'flow') out.push(`<figure>${flowSvg(src, counter.n++)}</figure>`);
       else out.push(`<pre><code>${esc(src ? `${src}\n` : '')}</code></pre>`);
       continue;
     }
@@ -99,7 +107,9 @@ export function mdToHtml(markdown) {
       continue;
     }
     const para = [];
-    while (i < lines.length && lines[i].trim() && !/^```/.test(lines[i]) && !/^#{1,4}\s/.test(lines[i]) && !LIST.test(lines[i])) para.push(lines[i++].trim());
+    // The first line is always taken, so every pass of the block loop consumes at least one line.
+    para.push(lines[i++].trim());
+    while (i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !/^#{1,4}\s/.test(lines[i]) && !LIST.test(lines[i])) para.push(lines[i++].trim());
     out.push(`<p>${inline(para.join(' '))}</p>`);
   }
   return out.join('\n');

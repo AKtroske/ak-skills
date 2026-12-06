@@ -38,7 +38,7 @@ th{font-weight:600;color:var(--muted);font-size:13px}
 ul,ol{padding-left:22px;margin:8px 0}
 li{margin:4px 0}
 figure{margin:16px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto}
-svg{display:block;min-width:480px;width:100%;height:auto;color:var(--muted)}
+svg{display:block;height:auto;color:var(--muted)}
 svg text{font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:var(--fg)}
 svg .hd{font-weight:600}
 .you rect{fill:var(--you-f);stroke:var(--you-s)}.you text{fill:var(--you-t)}
@@ -111,7 +111,7 @@ function gapsHtml(runDir) {
   return { assumptions, gaps };
 }
 
-function tasksHtml(runDir) {
+function tasksHtml(runDir, counter) {
   const d = readData(runDir, 'tasks.json');
   if (!d) return '';
   if (d.broken) return section('tasks', 'Tasks', brokenLine(d.broken));
@@ -120,10 +120,11 @@ function tasksHtml(runDir) {
   const nodes = tasks.map((t) => ({ id: t.id, label: `${t.id} ${t.title ?? ''}`.trim(), cls: t.role === 'check' ? 'you' : 'mod' }));
   const edges = tasks.flatMap((t) => (Array.isArray(t.after) ? t.after : []).map((a) => [a, t.id]));
   const rows = tasks.map((t) => [td(t.id), td(t.title), td(list(t.cites)), td(list(t.touches)), td(list(t.checks)), td(list(t.after)), td(t.role)]);
-  return section('tasks', 'Tasks', `<figure>${graphSvg(nodes, edges)}</figure>${table(['Id', 'Title', 'Cites', 'Touches', 'Checks', 'After', 'Role'], rows)}`);
+  return section('tasks', 'Tasks', `<figure>${graphSvg(nodes, edges, counter.n++)}</figure>${table(['Id', 'Title', 'Cites', 'Touches', 'Checks', 'After', 'Role'], rows)}`);
 }
 
 export function renderPage(runDir) {
+  const counter = { n: 0 };
   const spec = readText(join(runDir, 'spec.md'));
   const request = (readText(join(runDir, 'request.md')) ?? '').split('\n').find((l) => l.trim()) ?? 'Run';
   let title = request.trim();
@@ -136,8 +137,8 @@ export function renderPage(runDir) {
     const pre = lines.slice(0, firstR);
     const h1 = pre.findIndex((l) => /^#\s+\S/.test(l));
     if (h1 >= 0) { title = pre[h1].replace(/^#\s+/, '').trim(); pre.splice(h1, 1); }
-    summary = mdToHtml(pre.join('\n'));
-    behaviour = mdToHtml(lines.slice(firstR).join('\n'));
+    summary = mdToHtml(pre.join('\n'), counter);
+    behaviour = mdToHtml(lines.slice(firstR).join('\n'), counter);
   }
 
   const scen = readData(runDir, 'scenarios.json');
@@ -160,9 +161,9 @@ export function renderPage(runDir) {
     spec === null ? '' : section('behaviour', 'Behaviour', behaviour),
     scenarios,
     gaps ? assumptions + gaps : '',
-    designBody === null ? '' : section('design', 'Technical design', mdToHtml(designBody)),
-    tasksHtml(runDir),
-    decisions === null ? '' : section('decisions', 'Decisions', mdToHtml(decisions)),
+    designBody === null ? '' : section('design', 'Technical design', mdToHtml(designBody, counter)),
+    tasksHtml(runDir, counter),
+    decisions === null ? '' : section('decisions', 'Decisions', mdToHtml(decisions, counter)),
   ].filter(Boolean);
   const present = [['behaviour', 'Behaviour'], ['scenarios', 'Scenarios'], ['assumptions', 'Assumptions'], ['gaps', 'Gaps'], ['design', 'Design'], ['tasks', 'Tasks'], ['decisions', 'Decisions']]
     .filter(([id]) => parts.some((p) => p.includes(`<section id="${id}">`)));

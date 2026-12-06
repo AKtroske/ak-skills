@@ -6,23 +6,36 @@ export function esc(s) {
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-const ARROW = '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" class="head"/></marker></defs>';
+const arrow = (uid) => `<defs><marker id="ah${uid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" class="head"/></marker></defs>`;
+
+// Splits on the first arrow and the first colon after it, so a long line costs one pass.
+function parseMessage(line) {
+  const at = line.indexOf('->');
+  if (at < 0) return null;
+  const dashed = line[at - 1] === '-';
+  const from = line.slice(0, dashed ? at - 1 : at).trim();
+  const rest = line.slice(at + 2);
+  const colon = rest.indexOf(':');
+  const to = (colon < 0 ? rest : rest.slice(0, colon)).trim();
+  if (!from || !to) return null;
+  return { from, to, dashed, text: colon < 0 ? '' : rest.slice(colon + 1).trim() };
+}
 
 // Lines `A -> B: message` (solid) and `A --> B: message` (dashed return).
-export function sequenceSvg(source) {
+export function sequenceSvg(source, uid = 0) {
   const parts = [];
   const msgs = [];
   for (const line of String(source).split('\n')) {
-    const m = /^\s*(.+?)\s*(-->|->)\s*(.+?)\s*(?::\s*(.*?))?\s*$/.exec(line);
+    const m = parseMessage(line);
     if (!m) continue;
-    for (const p of [m[1], m[3]]) if (!parts.includes(p)) parts.push(p);
-    msgs.push({ from: m[1], to: m[3], dashed: m[2] === '-->', text: m[4] ?? '' });
+    for (const p of [m.from, m.to]) if (!parts.includes(p)) parts.push(p);
+    msgs.push(m);
   }
   const colW = 170;
   const width = Math.max(parts.length, 1) * colW + 20;
   const height = 70 + msgs.length * 44 + 20;
   const x = (p) => 10 + parts.indexOf(p) * colW + colW / 2;
-  const out = [`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Sequence diagram">`, ARROW];
+  const out = [`<svg viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px" role="img" aria-label="Sequence diagram">`, arrow(uid)];
   for (const p of parts) {
     out.push(`<line class="life" x1="${x(p)}" y1="44" x2="${x(p)}" y2="${height - 10}"/>`);
     out.push(`<g class="scr"><rect x="${x(p) - 60}" y="10" width="120" height="34" rx="6"/><text class="hd" x="${x(p)}" y="32" text-anchor="middle">${esc(clip(p, 18))}</text></g>`);
@@ -32,13 +45,13 @@ export function sequenceSvg(source) {
     const cls = m.dashed ? 'ar ret' : 'ar';
     if (m.from === m.to) {
       const a = x(m.from);
-      out.push(`<path class="${cls}" d="M${a} ${y - 6} h40 v18 h-40" marker-end="url(#ah)"/>`);
+      out.push(`<path class="${cls}" d="M${a} ${y - 6} h40 v18 h-40" marker-end="url(#ah${uid})"/>`);
       out.push(`<text x="${a + 46}" y="${y + 4}">${esc(clip(m.text, 24))}</text>`);
       return;
     }
     const a = x(m.from);
     const b = x(m.to);
-    out.push(`<line class="${cls}" x1="${a}" y1="${y}" x2="${b}" y2="${y}" marker-end="url(#ah)"/>`);
+    out.push(`<line class="${cls}" x1="${a}" y1="${y}" x2="${b}" y2="${y}" marker-end="url(#ah${uid})"/>`);
     out.push(`<text x="${(a + b) / 2}" y="${y - 7}" text-anchor="middle">${esc(clip(m.text, 26))}</text>`);
   });
   out.push('</svg>');
@@ -86,7 +99,7 @@ function layersOf(ids, edges) {
 }
 
 // Layered top to bottom. `nodes` is [{id, label, cls?}], `edges` is [[from, to]].
-export function graphSvg(nodes, edges) {
+export function graphSvg(nodes, edges, uid = 0) {
   const seen = new Set();
   const list = nodes.filter((n) => n && typeof n.id === 'string' && !seen.has(n.id) && seen.add(n.id));
   const ids = list.map((n) => n.id);
@@ -105,10 +118,10 @@ export function graphSvg(nodes, edges) {
     row.forEach((n, i) => pos.set(n.id, { x: span * i + (span - w) / 2, y: 14 + li * (h + gapY) }));
   });
   const height = 28 + rows.length * (h + gapY) - gapY;
-  const out = [`<svg viewBox="0 0 ${Math.round(width)} ${Math.max(height, 40)}" role="img" aria-label="Dependency graph">`, ARROW];
+  const out = [`<svg viewBox="0 0 ${Math.round(width)} ${Math.max(height, 40)}" width="100%" style="max-width:${Math.round(width)}px" role="img" aria-label="Dependency graph">`, arrow(uid)];
   for (const [a, b] of drawn) {
     const p = pos.get(a); const q = pos.get(b);
-    out.push(`<path class="ar" d="M${Math.round(p.x + w / 2)} ${p.y + h} L${Math.round(q.x + w / 2)} ${q.y}" marker-end="url(#ah)"/>`);
+    out.push(`<path class="ar" d="M${Math.round(p.x + w / 2)} ${p.y + h} L${Math.round(q.x + w / 2)} ${q.y}" marker-end="url(#ah${uid})"/>`);
   }
   for (const n of list) {
     const p = pos.get(n.id);
@@ -120,7 +133,7 @@ export function graphSvg(nodes, edges) {
 }
 
 // Source of a `flow` block: lines `A -> B` (or a lone `A`).
-export function flowSvg(source) {
+export function flowSvg(source, uid = 0) {
   const nodes = [];
   const edges = [];
   const add = (id) => { if (!nodes.some((n) => n.id === id)) nodes.push({ id, label: id }); };
@@ -129,5 +142,5 @@ export function flowSvg(source) {
     parts.forEach(add);
     for (let i = 0; i + 1 < parts.length; i++) edges.push([parts[i], parts[i + 1]]);
   }
-  return graphSvg(nodes, edges);
+  return graphSvg(nodes, edges, uid);
 }
