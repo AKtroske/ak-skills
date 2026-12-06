@@ -16,6 +16,7 @@ import { nextAction, resumeRun } from './lib/next.mjs';
 import { appendLine } from './lib/fsx.mjs';
 import { writeGate } from './lib/gate.mjs';
 import { statusInfo, statusText } from './lib/status.mjs';
+import { renderPage } from './lib/render.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 class Exit extends Error {
@@ -84,6 +85,11 @@ const verbs = {
       appendLine(join(runDir, 'plan-attempts.jsonl'), JSON.stringify({ ok: errors.length === 0, at: new Date().toISOString() }));
       const out = withNext({ ok: errors.length === 0, errors, warnings }, runDir);
       if (!out.ok) throw new Exit(1, out, errors.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));
+      // The page gains its task graph here. A page that cannot be written never fails the plan.
+      try { renderPage(runDir); } catch (e) {
+        process.stderr.write(`render: ${e.message}\n`);
+        out.render_error = e.message;
+      }
       return out;
     }
     const findings = validateSpec(runDir, profile);
@@ -154,6 +160,9 @@ const verbs = {
     const action = nextAction(runDir);
     if (action.action === 'refuse') throw new Exit(1, action, `refused: ${action.reason}${action.files.length ? `: ${action.files.join(', ')}` : ''}`);
     return action;
+  },
+  render({ flags }) {
+    return { page: renderPage(resolveRun(flags.run)) };
   },
   gate({ flags }) {
     const runDir = resolveRun(flags.run);
