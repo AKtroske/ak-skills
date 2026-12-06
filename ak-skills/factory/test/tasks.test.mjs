@@ -1,0 +1,116 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE } from './helpers.mjs';
+import { normalizeTouch, pathsOverlap, matchesTouches, dependsOn, validateTasks, loadTasks } from '../lib/tasks.mjs';
+
+const repo = tmpRepo({ 'a.txt': 'x' });
+const run = (tasks, extra = {}) => seedRun(repo, { ...LOCKED, ...extra, tasks });
+const codes = (r) => r.json.errors.map((e) => e.code);
+
+test('a single default task passes', () => {
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')]))]);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.json, { ok: true, errors: [], warnings: [], next: null });
+});
+
+test('S-11: two unordered tasks sharing a write path fail, and both are named', () => {
+  const t = tasksFile([task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/a/x.js'] })]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 1);
+  const f = r.json.errors.find((e) => e.code === 'overlap');
+  assert.match(f.message, /T-001/); assert.match(f.message, /T-002/);
+});
+
+test('the same two tasks pass when one is after the other', () => {
+  const t = tasksFile([task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/a/x.js'], after: ['T-001'] })]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 0);
+  assert.equal(dependsOn(t.tasks, 'T-002', 'T-001'), true);
+  assert.equal(dependsOn(t.tasks, 'T-001', 'T-002'), false);
+});
+
+test('a scenario in no task and not in not_built is uncovered', () => {
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')]), { scenarios: [S1, S2] })]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.map((e) => [e.code, e.id]), [['scenario-uncovered', 'S-2']]);
+  const ok = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')], { not_built: [{ scenario: 'S-2', reason: 'out of scope' }] }), { scenarios: [S1, S2] })]);
+  assert.equal(ok.code, 0);
+});
+
+test('a dependency cycle is reported', () => {
+  const t = tasksFile([task('T-001', { after: ['T-002'] }), task('T-002', { after: ['T-001'] })]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 1);
+  const f = r.json.errors.find((e) => e.code === 'cycle');
+  assert.match(f.message, /T-001.*T-002/);
+  assert.equal(dependsOn(t.tasks, 'T-001', 'T-001'), true);
+});
+
+test('a red-first scenario built with no earlier check task is rejected', () => {
+  const rf = { ...S1, red_first: true };
+  const build = task('T-002');
+  const orderedBuild = task('T-002', { after: ['T-001'] });
+  const check = task('T-001', { role: 'check', touches: ['test/t1/'] });
+  const bad = factory(['validate', 'tasks', '--run', run(tasksFile([build]), { scenarios: [rf] })]);
+  assert.equal(bad.code, 1);
+  assert.deepEqual(codes(bad), ['red-first-unchecked']);
+  const unordered = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-002'), check]), { scenarios: [rf] })]);
+  assert.ok(codes(unordered).includes('red-first-unchecked'));
+  const good = factory(['validate', 'tasks', '--run', run(tasksFile([orderedBuild, check]), { scenarios: [rf] })]);
+  assert.equal(good.code, 0);
+});
+
+test('a red-first check reached through a longer after chain counts', () => {
+  const rf = { ...S1, red_first: true };
+  const t = tasksFile([
+    task('T-001', { role: 'check', touches: ['test/t1/'] }),
+    task('T-002', { touches: ['src/y/'], checks: [], after: ['T-001'] }),
+    task('T-003', { touches: ['src/z/'], after: ['T-002'] }),
+  ]);
+  assert.equal(factory(['validate', 'tasks', '--run', run(t, { scenarios: [rf] })]).code, 0);
+});
+
+test('a build task may not touch its check task\'s test paths', () => {
+  const t = tasksFile([
+    task('T-001', { role: 'check', touches: ['test/s1.test.js'] }),
+    task('T-002', { touches: ['test/'], after: ['T-001'] }),
+  ]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 1);
+  const f = r.json.errors.find((e) => e.code === 'build-touches-test');
+  assert.match(f.message, /T-001/); assert.match(f.message, /T-002/);
+});
+
+test('Review Focus 3: ../x and /abs are bad-touch; ./a/ equals a/', () => {
+  assert.throws(() => normalizeTouch('../x')); assert.throws(() => normalizeTouch('/abs'));
+  assert.throws(() => normalizeTouch('a/../b'));
+  assert.equal(normalizeTouch('./a/'), 'a/');
+  assert.equal(pathsOverlap('./a/', 'a/b.js'), true);
+  assert.equal(pathsOverlap('a/b.js', 'a/c.js'), false);
+  assert.equal(pathsOverlap('ab/', 'a/b.js'), false);
+  assert.equal(matchesTouches('./src/x/y.js', ['src/x/']), true);
+  assert.equal(matchesTouches('src/xy.js', ['src/x/']), false);
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { touches: ['../x'] }), task('T-002', { touches: ['/abs'] })]))]);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'bad-touch').map((e) => e.id), ['T-001', 'T-002']);
+});
+
+test('more touches than files_per_task is a warning, not an error', () => {
+  const many = Array.from({ length: BASE_PROFILE.limits.files_per_task + 1 }, (_, i) => `src/m/f${i}.js`);
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { touches: many })]))]);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.json.warnings.map((w) => [w.code, w.id]), [['oversize', 'T-001']]);
+});
+
+test('unknown refs and missing touches are errors', () => {
+  const t = tasksFile([task('T-001', { cites: ['R-9'], checks: ['S-1', 'S-9'], after: ['T-099'] }), task('T-002', { touches: [] })]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 1);
+  assert.equal(r.json.errors.filter((e) => e.code === 'unknown-ref').length, 3);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'missing-touches').map((e) => e.id), ['T-002']);
+});
+
+test('loadTasks fills defaults when tasks.json is absent', () => {
+  const runDir = seedRun(repo, LOCKED);
+  assert.deepEqual(loadTasks(runDir), { checks: [], tasks: [], not_built: [] });
+  assert.deepEqual(validateTasks(runDir, { ...BASE_PROFILE }).errors.map((e) => e.code), ['scenario-uncovered']);
+});

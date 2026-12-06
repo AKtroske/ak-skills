@@ -5,6 +5,7 @@ import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
 import { createRun, resolveRun, loadRun } from './lib/runs.mjs';
 import { validateSpec, closeGap } from './lib/spec.mjs';
+import { validateTasks } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
@@ -47,8 +48,14 @@ const verbs = {
     return { run_id: runId, run_dir: runDir };
   },
   validate({ flags, positionals }) {
-    if (positionals[0] !== 'spec') throw new Error('validate needs a target: spec');
+    if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');
     const { runDir, profile } = runContext(flags);
+    if (positionals[0] === 'tasks') {
+      const { errors, warnings } = validateTasks(runDir, profile);
+      const out = { ok: errors.length === 0, errors, warnings, next: null };
+      if (!out.ok) throw new Exit(1, out, errors.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));
+      return out;
+    }
     const findings = validateSpec(runDir, profile);
     const out = { ok: findings.length === 0, findings };
     if (!out.ok) throw new Exit(1, out, findings.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));

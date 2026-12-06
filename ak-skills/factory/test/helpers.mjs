@@ -96,15 +96,29 @@ status: complete
 export const LOCKED = { spec: SPEC, scenarios: [S1], design: DESIGN, lock: true };
 
 // Creates a run in `repo`, writes the given files, adds gaps, optionally locks it.
-export function seedRun(repo, { spec, scenarios, design, gaps, lock } = {}) {
+export function seedRun(repo, { spec, scenarios, design, gaps, lock, tasks } = {}) {
   const { runDir } = createRun({ cwd: repo, request: 'seeded run' });
   if (spec !== undefined) writeFileSync(join(runDir, 'spec.md'), spec);
   if (scenarios !== undefined) writeFileSync(join(runDir, 'scenarios.json'), JSON.stringify(scenarios, null, 2) + '\n');
   if (design !== undefined) writeFileSync(join(runDir, 'design.md'), design);
+  if (tasks !== undefined) writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasks, null, 2) + '\n');
   for (const g of gaps || []) addGaps(runDir, g.perspective, [g]);
   if (lock) {
     const r = factory(['lock', '--run', runDir]);
     if (r.code !== 0) throw new Error(`seedRun: lock failed: ${r.stderr}`);
   }
   return runDir;
+}
+
+// A build task citing R-1 and checking S-1. Its default touches are private to the id,
+// so it passes validation on its own against LOCKED.
+export function task(id, overrides = {}) {
+  return {
+    id, title: `Task ${id}`, cites: ['R-1'], touches: [`src/${id.toLowerCase()}/`], checks: ['S-1'],
+    after: [], start: 1, role: 'build', repairs: null, round: null, ...overrides,
+  };
+}
+
+export function tasksFile(tasks, extra = {}) {
+  return { checks: [], tasks, not_built: [], ...extra };
 }
