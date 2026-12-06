@@ -2,6 +2,9 @@ import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, exi
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 
+// One single-quoted shell word, whatever the text holds.
+export const shellQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+
 export function readJson(path) {
   if (!existsSync(path)) return null;
   return JSON.parse(readFileSync(path, 'utf8'));

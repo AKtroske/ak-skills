@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { readJson, writeTextAtomic } from './fsx.mjs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
-import { loadScenarios, parseSections } from './spec.mjs';
+import { designFiles, loadScenarios, parseSections } from './spec.mjs';
 import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
 import { ENV_COMMAND_LIMIT_S, execShell, summarize, tailLines, taskCheckCommands } from './check.mjs';
 
@@ -186,29 +186,79 @@ export function buildReviewPacket(runDir, taskId, attempt) {
 
 // ---- Planner ----
 
-// The most of the context command's output a design packet carries: the same 64 KiB that
-// `tailLines` reads of a check log.
+// The most of the context command's output a packet carries: the same 64 KiB that `tailLines`
+// reads of a check log.
 export const CONTEXT_OUTPUT_LIMIT = 64 * 1024;
+// The most files one context call is given.
+export const CONTEXT_PATH_LIMIT = 60;
 
-// Runs the profile's context command from the repository root and returns the section body:
-// what it printed, or, when it failed, its exit code and the last lines it printed. The packet is
-// built either way. Output goes through a temporary file, never into the run folder.
-function repositoryContext(cmd, cwd) {
+// `token` as a path relative to the repository root, when it names an existing file inside it.
+// A trailing `:<line>` or `:<line>-<line>` and surrounding backticks are dropped first.
+function repoFile(rootReal, token) {
+  const t = token.trim().replace(/^`+|`+$/g, '').replace(/:\d+(-\d+)?$/, '');
+  if (!t) return null;
+  let real;
+  try {
+    real = realpathSync(isAbsolute(t) ? t : resolve(rootReal, t));
+    if (!statSync(real).isFile()) return null;
+  } catch { return null; }
+  if (!real.startsWith(rootReal + sep)) return null;
+  return relative(rootReal, real).split(sep).join('/');
+}
+
+// Candidate tokens in Markdown: each code span whole (it may hold spaces), and each
+// whitespace-separated word outside code spans, also without surrounding punctuation.
+function markdownTokens(text) {
+  const out = [];
+  const rest = text.replace(/`([^`\n]+)`/g, (_, span) => { out.push(span); return ' '; });
+  for (const w of rest.split(/\s+/).filter(Boolean)) out.push(w, w.replace(/^[(["']+|[)\]"',;.]+$/g, ''));
+  return out;
+}
+
+function repoFiles(root, tokens) {
+  let rootReal;
+  try { rootReal = realpathSync(root); } catch { return []; }
+  return [...new Set(tokens.map((t) => repoFile(rootReal, t)).filter(Boolean))].sort();
+}
+
+// The files the planner's context is looked up for: what the grounding names in `design` mode,
+// the design's `Files:` lines otherwise, and in `repair` mode also the triage `where` entries.
+function contextFiles(runDir, root, mode, round) {
+  if (mode === 'design') return repoFiles(root, markdownTokens(readText(join(runDir, 'grounding.md'))));
+  const tokens = designFiles(readText(join(runDir, 'design.md')));
+  if (mode === 'repair') {
+    for (const it of readJson(join(runDir, 'final', `triage-${round}.json`))?.items ?? []) {
+      if (Array.isArray(it?.where)) tokens.push(...it.where.filter((w) => typeof w === 'string'));
+    }
+  }
+  return repoFiles(root, tokens);
+}
+
+// Runs the profile's context command from the repository root with each file as its own
+// argument, and returns the section body: what it printed, or, when it failed, its exit code and
+// the last lines it printed. The packet is built either way. With no files the command is not
+// run. Output goes through a temporary file, never into the run folder.
+function repositoryContext(cmd, cwd, files) {
+  if (!files.length) return 'There were no files to look up, so the context command was not run.';
+  const given = files.slice(0, CONTEXT_PATH_LIMIT);
+  const head = files.length > given.length
+    ? `The context command was given ${given.length} of ${files.length} files; the list was cut.\n\n`
+    : `The context command was given ${given.length} file${given.length === 1 ? '' : 's'}.\n\n`;
   const dir = mkdtempSync(join(tmpdir(), 'factory-context-'));
   try {
     const log = join(dir, 'out.log');
-    const r = execShell(cmd, { cwd, logPath: log, timeoutS: ENV_COMMAND_LIMIT_S });
+    const r = execShell(`${cmd} ${given.map(shellQuote).join(' ')}`, { cwd, logPath: log, timeoutS: ENV_COMMAND_LIMIT_S });
     if (r.exit !== 0) {
       const why = r.timedOut ? `timed out after ${ENV_COMMAND_LIMIT_S} s` : `failed with exit code ${r.exit}`;
       const tail = tailLines(log, 20);
-      return `The context command ${why}. Its last lines:\n\n${fence(tail || '(no output)')}`;
+      return `${head}The context command ${why}. Its last lines:\n\n${fence(tail || '(no output)')}`;
     }
     const buf = readFileSync(log);
     let text = buf.subarray(0, CONTEXT_OUTPUT_LIMIT).toString('utf8');
     const cut = buf.length > CONTEXT_OUTPUT_LIMIT;
     if (cut) text = text.replace(/\uFFFD+$/, '');
-    if (!text.trim()) return 'The context command printed nothing.';
-    return `${fence(text)}${cut ? `\n\nThe output was cut at ${CONTEXT_OUTPUT_LIMIT} bytes.` : ''}`;
+    if (!text.trim()) return `${head}It printed nothing.`;
+    return `${head}${fence(text)}${cut ? `\n\nThe output was cut at ${CONTEXT_OUTPUT_LIMIT} bytes.` : ''}`;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -237,7 +287,6 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
         fence('## A-1 <title>\nServes: S-1, S-2\nFiles: src/a.js, src/ui/\n<what changes and why>\n\nstatus: complete', 'markdown'),
       ].join('\n')),
     );
-    if (profile.context) parts.push(section('Repository context', repositoryContext(profile.context, run.repo_root)));
   } else if (mode === 'tasks') {
     parts.push(
       section('Read', bullets([at('spec.md'), at('design.md'), at('scenarios.json')])),
@@ -253,6 +302,10 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
       section('Write', `Append tasks to ${at('tasks.json')} with \`repairs\` set to the scenario and \`round\` set to ${round}. Do not change existing tasks. Task shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
       section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}`),
     );
+  }
+  if (profile.context) {
+    const files = contextFiles(runDir, run.repo_root, mode, extra.round);
+    parts.push(section('Repository context', repositoryContext(profile.context, run.repo_root, files)));
   }
   parts.push(section('Return', `When done, return JSON in this shape:\n\n${fence(PLANNER, 'json')}`));
   const path = at(`${name}.md`);

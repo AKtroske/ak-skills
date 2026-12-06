@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
 import * as packetLib from '../lib/packet.mjs';
@@ -179,7 +180,8 @@ test('the design planner packet lists the files, names design.md and runs the co
   assert.ok(text.includes('"status": "done"') || text.includes('needs-input'));
   assert.ok(!text.includes('CTXCMD'));
   assert.ok(!headings(text).includes('Repository context'));
-  const withCtx = setup({ profile: { ...BASE_PROFILE, context: 'echo CTX-DOC-LINE; pwd' } });
+  const withCtx = setup({ profile: { ...BASE_PROFILE, context: 'f() { echo CTX-DOC-LINE; pwd; }; f' } });
+  put(withCtx.runDir, 'grounding.md', '- `src/keep.txt:1-2` the kept file\n');
   const t2 = read(buildPlannerPacket(withCtx.runDir, 'design'));
   // The CLI runs the command itself, from the repository root, and embeds what it printed.
   assert.ok(headings(t2).includes('Repository context'));
@@ -190,7 +192,8 @@ test('the design planner packet lists the files, names design.md and runs the co
 });
 
 test('a failing context command is reported in the design packet, which is still built', () => {
-  const { runDir } = setup({ profile: { ...BASE_PROFILE, context: 'echo CTX-BEFORE-FAIL; exit 3' } });
+  const { runDir } = setup({ profile: { ...BASE_PROFILE, context: 'f() { echo CTX-BEFORE-FAIL; exit 3; }; f' } });
+  put(runDir, 'grounding.md', 'src/keep.txt\n');
   const text = read(buildPlannerPacket(runDir, 'design'));
   const ctx = text.split('## Repository context')[1].split('\n## ')[0];
   assert.match(ctx, /failed/);
@@ -203,11 +206,73 @@ test('long context output is cut with a line saying so', () => {
   const { CONTEXT_OUTPUT_LIMIT } = packetLib;
   assert.equal(typeof CONTEXT_OUTPUT_LIMIT, 'number');
   const { runDir } = setup({ profile: { ...BASE_PROFILE, context: `node -e "process.stdout.write('L'.repeat(${CONTEXT_OUTPUT_LIMIT + 5000}) + 'TAIL-MARK')"` } });
+  put(runDir, 'grounding.md', 'src/keep.txt\n');
   const text = read(buildPlannerPacket(runDir, 'design'));
   const ctx = text.split('## Repository context')[1].split('\n## ')[0];
   assert.ok(!ctx.includes('TAIL-MARK'));
   assert.match(ctx, /cut/);
   assert.ok(ctx.length < CONTEXT_OUTPUT_LIMIT + 2000);
+});
+
+// A context command that prints each argument it gets on its own line, in brackets.
+const ECHO_ARGS = { ...BASE_PROFILE, context: "printf '[%s]\\n'" };
+const contextOf = (text) => text.split('## Repository context')[1].split('\n## ')[0];
+const argsOf = (text) => [...contextOf(text).matchAll(/^\[(.*)\]$/gm)].map((m) => m[1]);
+const ODD = "docs/it's here.md";
+
+function pathsRun() {
+  const r = setup({ profile: ECHO_ARGS });
+  const root = loadRun(r.runDir).repo_root;
+  put(root, 'src/a.js', 'a\n');
+  put(root, 'lib/b.js', 'b\n');
+  put(root, ODD, 'odd\n');
+  mkdirSync(join(root, 'src', 'dir'), { recursive: true });
+  return { ...r, root };
+}
+
+test('the design packet passes the existing in-repo files the grounding names to the context command, one argument each', () => {
+  const { runDir, root } = pathsRun();
+  put(runDir, 'grounding.md', [
+    '# Grounding', '',
+    '- `src/a.js:10-20` the handler',
+    '- lib/b.js:7 the helper, and src/a.js again',
+    '- `src/missing.js:3` gone',
+    `- \`${ODD}\` a file with a space and a quote`,
+    '- ../outside.txt and /etc/hosts are outside the repository',
+    '- `src/dir` is a directory', '',
+  ].join('\n'));
+  put(dirname(root), 'outside.txt', 'x\n');
+  const text = read(buildPlannerPacket(runDir, 'design'));
+  assert.deepEqual(argsOf(text), [ODD, 'lib/b.js', 'src/a.js']);
+});
+
+test('the tasks and repair packets pass the design Files: paths, and repair adds the triage where files', () => {
+  const { runDir } = pathsRun();
+  put(runDir, 'design.md', `# Design\n\n## A-1 One\nServes: S-1\nFiles: src/a.js, src/missing.js, ../outside.txt, ${ODD}, src/dir\n\nstatus: complete\n`);
+  assert.deepEqual(argsOf(read(buildPlannerPacket(runDir, 'tasks'))), [ODD, 'src/a.js']);
+  putJson(runDir, 'final/triage-1.json', { items: [{ scenario: 'S-1', cause: 'code', action: 'repair', where: ['lib/b.js', 'a missing piece', 'src/a.js'], text: 't' }] });
+  assert.deepEqual(argsOf(read(buildPlannerPacket(runDir, 'repair', { round: 1 }))), [ODD, 'lib/b.js', 'src/a.js']);
+});
+
+test('with no files to look up the context command is not run', () => {
+  const marker = join(mkdtempSync(join(tmpdir(), 'ctx-marker-')), 'ran');
+  const { runDir } = setup({ profile: { ...BASE_PROFILE, context: `touch ${marker}` } });
+  for (const mode of ['design', 'tasks']) {
+    const text = read(buildPlannerPacket(runDir, mode));
+    assert.ok(headings(text).includes('Repository context'), mode);
+    assert.match(contextOf(text), /no files to look up/);
+  }
+  assert.equal(existsSync(marker), false);
+});
+
+test('at most 60 paths go to the context command, and the cut is stated', () => {
+  const { runDir, root } = pathsRun();
+  const names = Array.from({ length: 61 }, (_, i) => `many/f${String(i).padStart(2, '0')}.txt`);
+  for (const n of names) put(root, n, 'x\n');
+  put(runDir, 'grounding.md', names.map((n) => `- ${n}`).join('\n') + '\n');
+  const text = read(buildPlannerPacket(runDir, 'design'));
+  assert.deepEqual(argsOf(text), names.slice(0, 60));
+  assert.match(contextOf(text), /60 of 61/);
 });
 
 test('the tasks planner packet carries the size rule and the checks-first rule', () => {

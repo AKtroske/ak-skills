@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson, writeTextAtomic } from './fsx.mjs';
+import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
@@ -24,7 +24,6 @@ const normalizeNewlines = (s) => String(s ?? '').replace(/\r\n?|\u2028|\u2029/g,
 const oneLine = (s, max = 160) => normalizeNewlines(s).replace(/\s+/g, ' ').trim().slice(0, max);
 const cell = (s) => oneLine(s).replaceAll('|', '\\|');
 const quoted = (text) => normalizeNewlines(text).trim().split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
-const shellQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 // ---- Reading the run ----
 
