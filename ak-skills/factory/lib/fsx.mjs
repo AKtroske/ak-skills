@@ -31,11 +31,18 @@ export function proseComplete(path) {
 
 export function appendLine(path, line) {
   mkdirSync(dirname(path), { recursive: true });
-  // A file whose last write was cut short ends mid-line. That partial line is dropped, so the
-  // new line does not become a bad line in the middle of the file.
+  // A last line that is complete JSON but lacks its newline is kept and gets the newline. One
+  // that does not parse is a write cut short: it is dropped, with an atomic rewrite, so the new
+  // line does not become a bad line in the middle of the file.
   if (existsSync(path) && statSync(path).size > 0) {
     const text = readFileSync(path, 'utf8');
-    if (!text.endsWith('\n')) writeFileSync(path, text.slice(0, text.lastIndexOf('\n') + 1));
+    if (!text.endsWith('\n')) {
+      const cut = text.lastIndexOf('\n') + 1;
+      let whole = true;
+      try { JSON.parse(text.slice(cut)); } catch { whole = false; }
+      if (whole) appendFileSync(path, '\n');
+      else writeTextAtomic(path, text.slice(0, cut));
+    }
   }
   appendFileSync(path, line.endsWith('\n') ? line : line + '\n');
 }
