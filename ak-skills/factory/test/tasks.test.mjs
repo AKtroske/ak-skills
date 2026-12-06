@@ -114,3 +114,16 @@ test('loadTasks fills defaults when tasks.json is absent', () => {
   assert.deepEqual(loadTasks(runDir), { checks: [], tasks: [], not_built: [] });
   assert.deepEqual(validateTasks(runDir, { ...BASE_PROFILE }).errors.map((e) => e.code), ['scenario-uncovered']);
 });
+
+test('a non-array touches yields one missing-touches finding, not one per character', () => {
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { touches: 'src/a/' })]))]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.map((e) => [e.code, e.id]), [['missing-touches', 'T-001']]);
+});
+
+test('normalizeTouch collapses repeated slashes and dot segments', () => {
+  assert.equal(normalizeTouch('a//b/'), 'a/b/');
+  assert.equal(normalizeTouch('a/./b/'), 'a/b/');
+  assert.equal(normalizeTouch('./a///b'), 'a/b');
+  assert.throws(() => normalizeTouch('./.'));
+});

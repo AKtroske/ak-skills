@@ -15,15 +15,15 @@ export function loadTasks(runDir) {
 
 // ---- Paths ----
 
-// Drops a leading `./`. A directory entry keeps its trailing `/`.
+// Collapses repeated slashes and `.` segments. A directory entry keeps its trailing `/`.
 export function normalizeTouch(p) {
   if (typeof p !== 'string' || !p.trim()) throw new Error('touch path is empty');
   let s = p.trim().replaceAll('\\', '/');
   if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) throw new Error(`touch path ${p} is absolute`);
-  while (s.startsWith('./')) s = s.slice(2);
-  if (s.split('/').includes('..')) throw new Error(`touch path ${p} escapes the repository`);
-  if (!s || s === '.') throw new Error(`touch path ${p} names nothing`);
-  return s;
+  const parts = s.split('/').filter((seg) => seg !== '' && seg !== '.');
+  if (parts.includes('..')) throw new Error(`touch path ${p} escapes the repository`);
+  if (!parts.length) throw new Error(`touch path ${p} names nothing`);
+  return parts.join('/') + (s.endsWith('/') ? '/' : '');
 }
 
 const isDir = (p) => p.endsWith('/');
@@ -87,7 +87,8 @@ function findCycles(tasks) {
 
 function safeTouches(task, findings) {
   const out = [];
-  for (const t of task.touches ?? []) {
+  if (!Array.isArray(task.touches)) return out;
+  for (const t of task.touches) {
     try { out.push(normalizeTouch(t)); } catch (e) {
       findings.push({ code: 'bad-touch', id: task.id, message: `${task.id}: ${e.message}` });
     }
