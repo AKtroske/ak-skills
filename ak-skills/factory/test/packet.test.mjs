@@ -1,0 +1,212 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
+import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from '../lib/packet.mjs';
+import { checkTask } from '../lib/check.mjs';
+
+const put = (root, rel, body) => {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), body);
+};
+const putJson = (root, rel, v) => put(root, rel, JSON.stringify(v, null, 2) + '\n');
+const read = (p) => readFileSync(p, 'utf8');
+
+function setup({ tasks, spec, scenarios = [S1], design, profile = BASE_PROFILE } = {}) {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
+  const parts = { scenarios, tasks: tasks ?? tasksFile([task('T-001')]) };
+  if (spec !== undefined) parts.spec = spec;
+  if (design !== undefined) parts.design = design;
+  return startedRun(repo, parts);
+}
+
+// Level-2 headings outside code fences.
+const headings = (text) => {
+  let fenced = false;
+  const out = [];
+  for (const l of text.split('\n')) {
+    if (/^`{3,}/.test(l)) fenced = !fenced;
+    else if (!fenced && l.startsWith('## ')) out.push(l.slice(3));
+  }
+  return out;
+};
+
+test('S-13: a packet for a task citing two of ten spec sections holds those two in full and none of the others', () => {
+  const spec = '# Spec\n\n' + Array.from({ length: 10 }, (_, i) => `## R-${i + 1} Section ${i + 1}\nBODY-${i + 1}\n`).join('\n');
+  const { runDir } = setup({ spec, tasks: tasksFile([task('T-001', { cites: ['R-2', 'R-7'] })]) });
+  const text = read(buildWorkerPacket(runDir, 'T-001', 1));
+  for (const n of [2, 7]) assert.ok(text.includes(`BODY-${n}\n`), `BODY-${n} present`);
+  for (const n of [1, 3, 4, 5, 6, 8, 9, 10]) assert.ok(!text.includes(`BODY-${n}\n`), `BODY-${n} absent`);
+});
+
+test('worker packet has the sections in order, and a rung marker on the first line', () => {
+  const { runDir } = setup();
+  const path = buildWorkerPacket(runDir, 'T-001', 1);
+  assert.equal(path, join(runDir, 'tasks', 'T-001', 'packet-1.md'));
+  const text = read(path);
+  assert.equal(text.split('\n')[0], '<!-- rung: 1 -->');
+  assert.deepEqual(headings(text), ['Task', 'Working tree', 'Rung', 'Spec', 'Checks', 'Facts', 'Decisions', 'Report']);
+  assert.ok(text.includes('Confirm the branch and base commit before editing. Write only under the paths in touches.'));
+  assert.ok(text.includes(JSON.stringify(task('T-001'), null, 2)));
+  assert.ok(text.includes(join(runDir, 'tasks', 'T-001', 'report-1.json')));
+});
+
+test('rung defaults to the task start, can be overridden, and a note is added under Rung', () => {
+  const { runDir } = setup({ tasks: tasksFile([task('T-001', { start: 2 })]) });
+  const a = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.equal(a.split('\n')[0], '<!-- rung: 2 -->');
+  assert.match(a, /## Rung\n+sonnet/);
+  const b = read(buildWorkerPacket(runDir, 'T-001', 1, { rung: 3, note: 'NOTE-XYZ' }));
+  assert.equal(b.split('\n')[0], '<!-- rung: 3 -->');
+  assert.match(b, /## Rung\n+opus[\s\S]*NOTE-XYZ[\s\S]*## Spec/);
+  assert.throws(() => buildWorkerPacket(runDir, 'T-001', 1, { rung: 9 }), /rung/);
+});
+
+test('checks show the resolved command, as check would run it', () => {
+  const profile = { ...BASE_PROFILE, checkers: { cmd: { cmd: 'run {id} {ref} {artifacts} {worktree}', env: null, timeout_s: 60, alone: false } } };
+  const { runDir, worktree } = setup({ profile, scenarios: [{ ...S1, check: { checker: 'cmd', ref: 'REF-1' } }] });
+  const text = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.ok(text.includes(`run S-1 REF-1 ${join(runDir, 'evidence', 'S-1')} ${worktree}`));
+});
+
+test('S-12: a review packet holds the diff, cited spec text and check results, and nothing from the worker report', () => {
+  const { runDir, worktree } = setup();
+  put(worktree, 'src/t-001/new.js', 'export const NEWFILE = 1;\n');
+  put(worktree, 'src/keep.txt', 'keep\nEDITED-LINE\n');
+  put(worktree, 'src/other/stray.js', 'stray\n');
+  putJson(runDir, 'tasks/T-001/report-1.json', {
+    changed: ['WORKER-SAYS-XYZ'], could_not_do: ['WORKER-SAYS-XYZ'], context_missing: [], facts: ['WORKER-SAYS-XYZ'], question: null, status: 'done',
+  });
+  const checks = checkTask(runDir, 'T-001', 1);
+  const path = buildReviewPacket(runDir, 'T-001', 1);
+  assert.equal(path, join(runDir, 'tasks', 'T-001', 'review-packet-1.md'));
+  const text = read(path);
+  assert.deepEqual(headings(text), ['Task', 'Working tree', 'Spec', 'Checks', 'Diff', 'Changed outside touches', 'Check results', 'Return']);
+  assert.ok(!text.includes('WORKER-SAYS-XYZ'));
+  assert.ok(!text.includes('report-1.json'));
+  assert.ok(text.includes('export const NEWFILE = 1;'), 'untracked file under touches');
+  assert.ok(!text.includes('EDITED-LINE'), 'keep.txt is not in touches');
+  assert.ok(text.includes('A buyer can withdraw a pending request.'));
+  assert.ok(text.includes(`"verdict": "${checks.verdict}"`));
+  const outside = text.split('## Changed outside touches')[1].split('## Check results')[0];
+  assert.ok(outside.includes('src/keep.txt') && outside.includes('src/other/stray.js'));
+  assert.ok(!outside.includes('src/t-001/new.js'));
+});
+
+test('a retry packet carries every earlier review and failing check summary', () => {
+  const failing = { ...S1, check: { checker: 'cmd', ref: 'echo BOOM-LINE-ONE; exit 1' } };
+  const { runDir } = setup({ scenarios: [failing] });
+  putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'REVIEW-ONE-MARK', repeats: false }], question: null });
+  checkTask(runDir, 'T-001', 1);
+  putJson(runDir, 'tasks/T-001/review-2.json', { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'REVIEW-TWO-MARK', repeats: true }], question: null });
+  const second = read(buildWorkerPacket(runDir, 'T-001', 2));
+  assert.deepEqual(headings(second).slice(0, 4), ['Task', 'Working tree', 'Rung', 'Spec']);
+  assert.ok(headings(second).includes('Earlier attempts'));
+  assert.ok(second.includes('Uncommitted work from the previous attempt is in the tree. Build on it.'));
+  assert.ok(second.includes('REVIEW-ONE-MARK') && second.includes('BOOM-LINE-ONE'));
+  const third = read(buildWorkerPacket(runDir, 'T-001', 3));
+  assert.ok(third.includes('REVIEW-ONE-MARK') && third.includes('REVIEW-TWO-MARK') && third.includes('BOOM-LINE-ONE'));
+  const first = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.ok(!headings(first).includes('Earlier attempts'));
+  assert.ok(!first.includes('Uncommitted work'));
+});
+
+test('facts come only from tasks named in after', () => {
+  const tasks = tasksFile([task('T-001'), task('T-002'), task('T-003', { after: ['T-001'] })]);
+  const { runDir } = setup({ tasks });
+  putJson(runDir, 'facts.json', { 'T-001': ['FACT-FROM-ONE'], 'T-002': ['FACT-FROM-TWO'] });
+  const text = read(buildWorkerPacket(runDir, 'T-003', 1));
+  assert.ok(text.includes('FACT-FROM-ONE'));
+  assert.ok(!text.includes('FACT-FROM-TWO'));
+  const noFacts = setup();
+  assert.ok(read(buildWorkerPacket(noFacts.runDir, 'T-001', 1)).includes('## Facts'));
+});
+
+test('decisions recorded for the task appear under Decisions, in order', () => {
+  const { runDir } = setup();
+  putJson(runDir, 'tasks/T-001/decision-2.json', { cause: 'code', action: 'decide', text: 'DECISION-TWO', rejected: [] });
+  putJson(runDir, 'tasks/T-001/decision-1.json', { cause: 'code', action: 'decide', text: 'DECISION-ONE', rejected: [] });
+  const text = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.ok(text.indexOf('DECISION-ONE') > 0 && text.indexOf('DECISION-ONE') < text.indexOf('DECISION-TWO'));
+});
+
+test('a design section cited by a task is copied in full', () => {
+  const { runDir } = setup({
+    design: '# Design\n\n## A-1 Request list\nServes: S-1\nFiles: src/requests.js\nFULL-DESIGN-BODY line two\n\n## A-2 Other\nServes: S-1\nA2-ONLY\n\nstatus: complete\n',
+    tasks: tasksFile([task('T-001', { cites: ['A-1', 'S-1'] })]),
+  });
+  const text = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.ok(text.includes('## A-1 Request list\nServes: S-1\nFiles: src/requests.js\nFULL-DESIGN-BODY line two'));
+  assert.ok(!text.includes('A2-ONLY'));
+  assert.ok(text.includes('"id": "S-1"'), 'scenario rendered as JSON');
+});
+
+test('packets are deterministic', () => {
+  const { runDir } = setup();
+  const a = read(buildWorkerPacket(runDir, 'T-001', 1));
+  const b = read(buildWorkerPacket(runDir, 'T-001', 1));
+  assert.equal(a, b);
+  const p1 = read(buildPlannerPacket(runDir, 'design'));
+  assert.equal(p1, read(buildPlannerPacket(runDir, 'design')));
+});
+
+test('the design planner packet lists the files, names design.md and runs the context command when set', () => {
+  const plain = setup();
+  const path = buildPlannerPacket(plain.runDir, 'design');
+  assert.equal(path, join(plain.runDir, 'planner-design.md'));
+  const text = read(path);
+  for (const f of ['spec.md', 'scenarios.json', 'grounding.md', 'design.md']) assert.ok(text.includes(join(plain.runDir, f)), f);
+  assert.ok(text.includes('## A-n') && text.includes('Serves:') && text.includes('Files:') && text.includes('status:'));
+  assert.ok(text.includes('"status": "done"') || text.includes('needs-input'));
+  assert.ok(!text.includes('CTXCMD'));
+  const withCtx = setup({ profile: { ...BASE_PROFILE, context: 'CTXCMD' } });
+  const t2 = read(buildPlannerPacket(withCtx.runDir, 'design'));
+  assert.ok(t2.includes('CTXCMD') && /candidate file paths/.test(t2));
+});
+
+test('the tasks planner packet carries the size rule and the checks-first rule', () => {
+  const { runDir } = setup();
+  const text = read(buildPlannerPacket(runDir, 'tasks'));
+  assert.ok(text.includes(join(runDir, 'design.md')));
+  assert.ok(text.includes('A task is the smallest slice that has its own check. If you cannot list `touches`, the task is too vague: split it. Keep `touches` to at most 8 entries.'));
+  assert.ok(text.includes('For every scenario with `red_first: true`, a task with `role: "check"` writes the test first, touching only test paths. Build tasks that follow must come `after` it and must not list those test paths in `touches`.'));
+  assert.ok(text.includes('"not_built"'));
+});
+
+test('the repair planner packet lists the triage file and the round', () => {
+  const { runDir } = setup();
+  const path = buildPlannerPacket(runDir, 'repair', { round: 2 });
+  assert.equal(path, join(runDir, 'planner-repair-2.md'));
+  const text = read(path);
+  assert.ok(text.includes(join(runDir, 'final', 'triage-2.json')));
+  assert.ok(text.includes('`repairs`') && text.includes('`round`'));
+  assert.throws(() => buildPlannerPacket(runDir, 'bogus'), /mode/);
+});
+
+test('decider packets list the task folder, or the round file, logs and changed paths', () => {
+  const { runDir, worktree } = setup();
+  const stuck = read(buildDeciderPacket(runDir, { kind: 'stuck', taskId: 'T-001' }));
+  assert.ok(stuck.includes(join(runDir, 'tasks', 'T-001')));
+  assert.ok(stuck.includes('"action"'));
+  put(worktree, 'src/changed-since.js', 'x\n');
+  const path = buildDeciderPacket(runDir, { kind: 'triage', round: 1 });
+  const triage = read(path);
+  assert.ok(triage.includes(join(runDir, 'final', 'round-1.json')));
+  assert.ok(triage.includes('src/changed-since.js'));
+  assert.ok(triage.includes('"items"'));
+});
+
+test('CLI: packet prints {packet} for a worker, a review and a planner packet', () => {
+  const { runDir } = setup();
+  const w = factory(['packet', 'T-001', '--attempt', '1', '--rung', '2', '--run', runDir]);
+  assert.equal(w.code, 0, w.stderr);
+  assert.equal(w.json.packet, join(runDir, 'tasks', 'T-001', 'packet-1.md'));
+  assert.equal(read(w.json.packet).split('\n')[0], '<!-- rung: 2 -->');
+  const r = factory(['packet', 'T-001', '--attempt', '1', '--review', '--run', runDir]);
+  assert.equal(r.json.packet, join(runDir, 'tasks', 'T-001', 'review-packet-1.md'));
+  const p = factory(['packet', '--planner', 'design', '--run', runDir]);
+  assert.equal(p.json.packet, join(runDir, 'planner-design.md'));
+  const rp = factory(['packet', '--planner', 'repair', '--round', '1', '--run', runDir]);
+  assert.equal(rp.json.packet, join(runDir, 'planner-repair-1.md'));
+});

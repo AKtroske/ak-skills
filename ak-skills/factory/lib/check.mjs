@@ -93,6 +93,13 @@ function expand(template, vars) {
   return template.replace(/\{(id|ref|artifacts|worktree)\}/g, (_, k) => vars[k]);
 }
 
+// The command a check runs, with its template variables filled in; null for an unknown checker.
+export function resolveCommand(profile, check, { worktree, artifactsDir }) {
+  const def = profile.checkers?.[check.checker];
+  if (!def || typeof def.cmd !== 'string') return null;
+  return expand(def.cmd, { id: check.id, ref: check.ref ?? '', artifacts: artifactsDir ?? '', worktree });
+}
+
 function classify(run) {
   if (run.timedOut) return { result: 'fail', reason: 'timeout' };
   if (run.exit === 0) return { result: 'pass', reason: null };
@@ -113,7 +120,7 @@ export function runChecker(profile, check, ctx) {
     return finish({ result: 'blocked', reason: 'environment-unhealthy' }, null, `environment ${def.env} is unhealthy`);
   }
   if (artifactsDir) mkdirSync(artifactsDir, { recursive: true });
-  const cmd = expand(def.cmd, { id: check.id, ref: check.ref ?? '', artifacts: artifactsDir ?? '', worktree });
+  const cmd = resolveCommand(profile, check, { worktree, artifactsDir });
   const timeoutS = def.timeout_s ?? 600;
   let ran = 0;
   const once = () => {
@@ -180,11 +187,33 @@ function scenarioCheck(s) {
   return { id: s.id, checker: s.check?.checker, ref: s.check?.ref };
 }
 
+function artifactsDirFor(runDir, logDir, check) {
+  return check.scenario ? join(runDir, 'evidence', check.id) : join(logDir, `${check.id}.artifacts`);
+}
+
+// Each check of a task with the command `checkTask` runs for it in the given attempt.
+export function taskCheckCommands(runDir, taskId, attempt) {
+  const run = loadRun(runDir);
+  const profile = loadProfile(run.repo_root);
+  const file = loadTasks(runDir);
+  const task = file.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error(`no task ${taskId}`);
+  const scenarios = loadScenarios(runDir);
+  const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
+  return (task.checks ?? []).map((id) => {
+    const s = (Array.isArray(scenarios) ? scenarios : []).find((x) => x && x.id === id);
+    const c = s ? null : file.checks.find((x) => x.id === id);
+    const check = s ? { ...scenarioCheck(s), scenario: true } : { id, checker: c?.checker, ref: c?.ref };
+    const artifactsDir = artifactsDirFor(runDir, logDir, check);
+    return { id, command: resolveCommand(profile, check, { worktree: run.worktree, artifactsDir }) };
+  });
+}
+
 function runList(runDir, profile, worktree, items, logDir, envs, state) {
   return items.map(({ check, expect }) => {
     const r = runChecker(profile, check, {
       worktree, envs, expect,
-      artifactsDir: check.scenario ? join(runDir, 'evidence', check.id) : join(logDir, `${check.id}.artifacts`),
+      artifactsDir: artifactsDirFor(runDir, logDir, check),
       logPath: join(logDir, `${check.id}.log`),
     });
     if (check.scenario) writeEvidence(runDir, check.id, r, state);

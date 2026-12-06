@@ -7,6 +7,7 @@ import { createRun, resolveRun, loadRun, startRun } from './lib/runs.mjs';
 import { validateSpec, closeGap } from './lib/spec.mjs';
 import { validateTasks } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
+import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './lib/packet.mjs';
 import { checkTask, checkFinal, nextFinalRound, summarize } from './lib/check.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
@@ -22,7 +23,7 @@ function runContext(flags) {
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set(['relock', 'final']);
+export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review']);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -83,6 +84,21 @@ const verbs = {
       file = checkTask(runDir, positionals[0], attempt);
     }
     return { verdict: file.verdict, summary: summarize(file), next: null };
+  },
+  packet({ flags, positionals }) {
+    const runDir = resolveRun(flags.run);
+    if (flags.planner !== undefined) {
+      if (typeof flags.planner !== 'string') throw new Error('--planner needs a mode: design, tasks or repair');
+      const extra = flags.round === undefined ? {} : { round: Number(flags.round) };
+      return { packet: buildPlannerPacket(runDir, flags.planner, extra) };
+    }
+    if (!positionals[0]) throw new Error('usage: packet <T-id> --attempt <n> [--rung <g>] [--review] --run <run>, or packet --planner <mode> --run <run>');
+    const attempt = flags.attempt === undefined ? 1 : Number(flags.attempt);
+    if (!Number.isInteger(attempt) || attempt < 1) throw new Error('--attempt must be a positive integer');
+    if (flags.review === true) return { packet: buildReviewPacket(runDir, positionals[0], attempt) };
+    const opts = {};
+    if (flags.rung !== undefined) opts.rung = Number(flags.rung);
+    return { packet: buildWorkerPacket(runDir, positionals[0], attempt, opts) };
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);
