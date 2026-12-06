@@ -225,6 +225,18 @@ function outstanding(runDir, c) {
       }
     }
   }
+  // After the last repair round, a scenario that still fails is outstanding with the finding
+  // of the triage that sent it to repair; there is no round left to plan another repair in.
+  const t = triageFiles(runDir).length;
+  const last = readJson(join(runDir, 'final', `round-${t + 1}.json`));
+  if (last?.verdict === 'fail' && t >= c.profile.limits.repair_rounds) {
+    const failing = failingIds(last);
+    for (const item of readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? []) {
+      if (item.action === 'repair' && failing.includes(item.scenario)) {
+        out.push({ round: t, scenario: item.scenario, cause: item.cause, where: item.where ?? [], text: item.text });
+      }
+    }
+  }
   const path = join(runDir, 'final', 'outstanding.json');
   if (JSON.stringify(readJson(path)) !== JSON.stringify(out)) writeJsonAtomic(path, out);
   return out;

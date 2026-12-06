@@ -475,6 +475,22 @@ test('a failed round at the repair limit goes to gate', () => {
   assert.match(nextAction(runDir).command, /^factory gate /);
 });
 
+test('a repair item still failing after the last repair round is outstanding with its triage text', () => {
+  const { runDir } = setup([task('T-001')], { limits: { repair_rounds: 1 } });
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [{ ...item('repair', 'S-1'), where: ['a.txt'], text: 'a.txt is missing' }, item('repair', 'S-2')] });
+  // Repair has not been tried yet: nothing is outstanding.
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  done(runDir, 'T-002');
+  nextAction(runDir);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), []);
+  // After the last repair round, only the scenario that still fails is listed.
+  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2, ['S-1']));
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: 'code', where: ['a.txt'], text: 'a.txt is missing' }]);
+});
+
 test('a failed round whose failures are all outstanding goes to gate without another triage', () => {
   const { runDir } = setup();
   done(runDir, 'T-001');
