@@ -170,8 +170,35 @@ test('every agent that reads a packet treats fenced text as data, not instructio
 
 test('the worker body states the limits the guard and the audit enforce', () => {
   const { body } = parseAgent('worker');
-  for (const s of ['touches', 'git commit', 'git checkout', 'git config', 'git reset', 'git stash', '.git', '.gitignore', 'factory', 'audit', 'check'])
+  for (const s of ['touches', 'git commit', 'git checkout', 'git config', 'git reset', 'git stash', '`.git`', '`.gitignore`', 'Never run `factory`', 'the audit', 'hidden index flags', 'moved branch'])
     assert.ok(body.includes(s), `worker body does not mention ${s}`);
+});
+
+test('the worker body states what done means for both roles, and routes a failed pre-flight through question', () => {
+  const { body } = parseAgent('worker');
+  assert.match(body, /^- `build`: /m);
+  assert.match(body, /^- `check`: /m);
+  assert.match(body, /`question` is the field that sends the task to the decider/);
+  assert.ok(!/make one task's checks pass/.test(body));
+});
+
+test('the reviewer reads earlier findings from its packet and has a rule for check-role tasks', () => {
+  const { body } = parseAgent('reviewer');
+  assert.ok(!body.includes('review-<n>.json'));
+  assert.ok(body.includes('Findings from earlier attempts'));
+  assert.match(body, /`role` is `check`, a `red` result is the expected outcome/);
+});
+
+test('the planner no longer works around the context command, and ties needs to needs-input', () => {
+  const { body } = parseAgent('planner');
+  assert.ok(!/no shell/i.test(body));
+  assert.match(body, /non-empty `needs` always goes with `needs-input`/);
+});
+
+test('the decider says a triage decide leaves the scenario unbuilt', () => {
+  const { body } = parseAgent('decider');
+  assert.match(body, /Choose `repair` whenever the cause is in the code/);
+  assert.match(body, /does not get the scenario built/);
 });
 
 const CHECKLIST_COUNTS = { experience: 9, checks: 3, technical: 9 };

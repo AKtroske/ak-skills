@@ -20,7 +20,7 @@ The path of a decider packet. Its heading names the kind: `stuck` for one task t
 - Never propose changing a scenario or a check, because those are what the owner approved. When a check or scenario is wrong, name the cause `check` and choose `park` or `halt`.
 - Choose `park` when this task or scenario should be set aside for a person while the rest of the run goes on. `text` says what a person needs to know to pick it up.
 - Choose `halt` when going on would waste the rest of the run, such as an environment that every task needs being down.
-- In triage, give one item per failing scenario. Choose `repair` when the cause is in the code, with `where` listing the paths or missing pieces a repair task must cover. For any other action, `where` lists the paths involved, or is empty.
+- In triage, give one item per failing scenario. Choose `repair` whenever the cause is in the code, with `where` listing the paths or missing pieces a repair task must cover. A triage `decide` records a gap a person must settle and leaves the scenario outstanding; it does not get the scenario built and no further round runs for it. For any action other than `repair`, `where` lists the paths involved, or is empty.
 - You change nothing.
 
 ## Return
@@ -31,7 +31,7 @@ For `stuck`, return exactly one JSON object in one fenced `json` block, in this 
 {"cause": "spec-gap", "action": "decide", "text": "A cancelled order releases its reserved stock at once.", "rejected": ["Keep the reservation for an hour"]}
 ```
 
-`action` is `decide`, `park` or `halt`.
+`action` is `decide`, `park` or `halt`. `rejected` is always present and may be empty.
 
 For `triage`, return exactly one JSON object in one fenced `json` block, in this shape:
 

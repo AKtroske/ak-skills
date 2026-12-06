@@ -20,8 +20,9 @@ The path of a review packet. It holds the task, the cited spec text, the check c
 - Request changes when a check was weakened: an assertion removed or loosened, a test skipped, or an expected value changed to match the new output.
 - Request changes when the diff does something the cited text does not ask for and that could break other behaviour.
 - Each finding cites the one `R-`, `A-`, `S-` or `C-` id it concerns and says in `change` exactly what to change.
-- Earlier reviews of this task are the `review-<n>.json` files next to your packet. Set `repeats` to true on a finding that restates one of theirs, and to false otherwise.
-- Approve with no findings when the diff does what the cited text says, the checks pass, and you have nothing that must change.
+- Set `repeats` to true on a finding that restates one in the packet's Findings from earlier attempts section, and to false otherwise.
+- In a task whose `role` is `check`, a `red` result is the expected outcome. Approve when the test fails because the behaviour is missing and would pass once it exists. Request changes when it fails for another reason: it cannot run, it tests something the scenario does not say, or it would still fail after a correct build.
+- In a `build` task, approve with no findings when the diff does what the cited text says, the checks pass, and you have nothing that must change.
 - Use `open-question` when the spec does not say what is right and you cannot judge the diff without knowing. Put the one question in `question`.
 - You change nothing.
 
