@@ -19,9 +19,12 @@ export class LockRefused extends Error {
 
 const LOCKED_FILES = ['spec.md', 'scenarios.json', 'design.md'];
 
-export function lockRun(runDir, profile) {
+export function lockRun(runDir, profile, { relock = false } = {}) {
   const run = loadRun(runDir);
   if (run.stage !== 'spec' && run.stage !== 'locked') throw new Error(`cannot lock a run in stage ${run.stage}`);
+  if (!relock && existsSync(join(runDir, 'lock.json'))) {
+    throw new Error('run is already locked; re-locking would bless edits made since. Pass --relock to do it deliberately');
+  }
   for (const f of ['spec.md', 'scenarios.json']) {
     if (!existsSync(join(runDir, f))) throw new Error(`cannot lock: ${f} does not exist`);
   }

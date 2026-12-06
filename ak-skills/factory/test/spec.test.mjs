@@ -128,3 +128,43 @@ test('with plan.design false, lock succeeds with no design.md', () => {
   assert.deepEqual(Object.keys(readJson(join(run, 'lock.json')).files).sort(), ['scenarios.json', 'spec.md']);
   assert.equal(verifyLock(run).ok, true);
 });
+
+test('lock refuses a second time unless --relock is passed', () => {
+  const run = seedRun(repo, LOCKED);
+  appendFileSync(join(run, 'spec.md'), '\nedited after the lock\n');
+  const again = factory(['lock', '--run', run]);
+  assert.equal(again.code, 1);
+  assert.match(again.stderr, /already locked/);
+  assert.equal(verifyLock(run).ok, false);
+  const re = factory(['lock', '--run', run, '--relock']);
+  assert.equal(re.code, 0);
+  assert.equal(verifyLock(run).ok, true);
+  assert.throws(() => lockRun(run, BASE_PROFILE), /already locked/);
+  assert.doesNotThrow(() => lockRun(run, BASE_PROFILE, { relock: true }));
+});
+
+test('closeGap refuses a gap that is already closed and names how', () => {
+  const run = seedRun(repo, { spec: SPEC });
+  addGaps(run, 'experience', [{ about: 'R-1', missing: 'm', default: 'd', blocks: true }]);
+  closeGap(run, 'G-1', 'spec-changed', 'first');
+  assert.throws(() => closeGap(run, 'G-1', 'out-of-scope', 'second'), /G-1.*already closed.*spec-changed/);
+  const g = loadGaps(run)[0];
+  assert.equal(g.closed_by, 'spec-changed');
+  assert.equal(g.reason, 'first');
+});
+
+test('a scenarios.json that is not an array is one finding, not a crash', () => {
+  const run = seedRun(repo, { spec: SPEC, scenarios: { id: 'S-1' }, design: DESIGN });
+  const f = validateSpec(run, BASE_PROFILE);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].code, 'scenario-missing-field');
+  assert.equal(f[0].id, 'scenarios.json');
+  assert.match(f[0].message, /array/);
+  assert.equal(factory(['validate', 'spec', '--run', run]).code, 1);
+});
+
+test('designServes and designFiles ignore lines inside fenced code blocks', () => {
+  const t = '## A-1 X\nServes: S-1\n```\nServes: S-9\nFiles: nope.js\n```\nFiles: a.js\n';
+  assert.deepEqual(designServes(t), ['S-1']);
+  assert.deepEqual(designFiles(t), ['a.js']);
+});

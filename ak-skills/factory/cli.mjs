@@ -20,7 +20,7 @@ function runContext(flags) {
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set([]);
+export const BOOLEAN_FLAGS = new Set(['relock']);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -63,7 +63,7 @@ const verbs = {
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);
     try {
-      const lock = lockRun(runDir, profile);
+      const lock = lockRun(runDir, profile, { relock: flags.relock === true });
       return { ok: true, locked_at: lock.locked_at, files: Object.keys(lock.files) };
     } catch (e) {
       if (e instanceof LockRefused) throw new Exit(1, { ok: false, findings: e.findings, gaps: e.gaps.map((g) => g.id) }, e.message);

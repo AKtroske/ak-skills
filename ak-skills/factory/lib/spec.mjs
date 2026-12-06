@@ -36,7 +36,10 @@ export function parseSections(markdown, letter) {
 
 function lineList(text, label) {
   const out = [];
+  let fenced = false;
   for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
     const m = new RegExp(`^\\s*${label}:\\s*(.*)$`, 'i').exec(line);
     if (m) out.push(...m[1].split(',').map((x) => x.trim()).filter(Boolean));
   }
@@ -69,6 +72,9 @@ function missingFields(s) {
 export function validateSpec(runDir, profile) {
   const findings = [];
   const scenarios = loadScenarios(runDir);
+  if (!Array.isArray(scenarios)) {
+    return [{ code: 'scenario-missing-field', id: 'scenarios.json', message: 'scenarios.json must contain a JSON array of scenarios' }];
+  }
   const seen = new Map();
   for (const s of scenarios) {
     const id = s?.id ?? null;
@@ -137,6 +143,7 @@ export function closeGap(runDir, id, by, reason) {
   const all = loadGaps(runDir);
   const gap = all.find((g) => g.id === id);
   if (!gap) throw new Error(`no gap ${id}`);
+  if (gap.state === 'closed') throw new Error(`${id} is already closed (by ${gap.closed_by})`);
   gap.state = 'closed';
   gap.closed_by = by;
   gap.reason = reason;
