@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
-import { auditHead, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
+import { auditCtx, auditHead, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
 import { auditTask } from './audit.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
@@ -87,13 +87,13 @@ function recoverPending(runDir, run, taskId) {
   const pending = run.pending_commit;
   if (!pending) return null;
   if (pending.task !== taskId) throw new Error(`task ${pending.task} has an unfinished commit; resolve it first`);
-  const current = auditHead(run.worktree);
+  const current = auditHead(auditCtx(run));
   if (current === pending.parent) {
     const { pending_commit: _gone, ...rest } = run;
     saveRun(runDir, rest);
     return null;
   }
-  const { parents, tree } = commitShape(run.worktree, current);
+  const { parents, tree } = commitShape(auditCtx(run), current);
   if (parents.length !== 1 || parents[0] !== pending.parent || tree !== pending.tree) {
     throw new Error(`HEAD ${current} is not the commit prepared for ${taskId} (pending parent ${pending.parent}, tree ${pending.tree}); nothing was adopted`);
   }
@@ -105,7 +105,7 @@ function finishApproval(runDir, task, commit) {
   const run = loadRun(runDir);
   saveRun(runDir, { ...run, approved_head: commit });
   mergeFacts(runDir, task.id, taskStats(runDir, task.id).lastReport?.facts);
-  appendLog(runDir, logLine(runDir, task, 'approved', filesInCommit(run.worktree, commit).length));
+  appendLog(runDir, logLine(runDir, task, 'approved', filesInCommit(auditCtx(run), commit).length));
   writeJsonAtomic(join(runDir, 'tasks', task.id, 'done.json'), { state: 'approved', commit });
   const { pending_commit: _gone, ...rest } = loadRun(runDir);
   saveRun(runDir, rest);
@@ -128,7 +128,7 @@ export function approveTask(runDir, taskId) {
   requireCleanAudit(runDir, taskId);
   requirePassingChecks(runDir, taskId);
   const since = approvedHead(run);
-  const changed = changedFiles(worktree, since);
+  const changed = changedFiles(auditCtx(run), since);
   if (!changed.length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
   git(worktree, '--literal-pathspecs', 'add', '-A', '--', ...changed);
   const tree = git(worktree, 'write-tree');
@@ -153,10 +153,10 @@ export function parkTask(runDir, taskId, reason) {
   if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
   const since = approvedHead(run);
   const patchPath = join(runDir, 'tasks', taskId, 'parked.patch');
-  const patch = patchSince(run.worktree, since);
+  const patch = patchSince(auditCtx(run), since);
   // A repeat after a crash finds the tree already clean; it must not blank the saved patch.
   if (patch || !existsSync(patchPath)) writeTextAtomic(patchPath, patch);
-  resetTo(run.worktree, since);
+  resetTo(auditCtx(run), since);
   const parked = [taskId];
   writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason });
   appendLog(runDir, logLine(runDir, task, 'parked', 0));

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readJson, writeJsonAtomic, writeTextAtomic, sha256File } from './fsx.mjs';
-import { git, head, createWorktree } from './git.mjs';
+import { git, head, createWorktree, gitConfigHash } from './git.mjs';
 import { profilePath, loadProfile } from './profile.mjs';
 
 export function factoryHome() {
@@ -91,7 +91,8 @@ export function startRun(runDir) {
   const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
   if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
   const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
-  if (!existsSync(worktree)) createWorktree(run.repo_root, branch, run.base_commit, worktree);
+  const fresh = !existsSync(worktree);
+  if (fresh) createWorktree(run.repo_root, branch, run.base_commit, worktree);
   // The baseline is the recorded approved head, else the base commit; never what the worktree
   // happens to hold, which an existing branch could have filled with unapproved commits.
   const approved = approvedHead(run);
@@ -99,8 +100,14 @@ export function startRun(runDir) {
   if (actual !== approved) {
     throw new Error(`worktree ${worktree} is at ${actual} but the approved head is ${approved}; refusing to start. Remove the worktree and branch ${branch} if they are stale`);
   }
-  if (run.stage !== 'run' || run.branch !== branch || run.worktree !== worktree || run.approved_head !== approved) {
-    saveRun(runDir, { ...run, stage: 'run', branch, worktree, approved_head: approved });
+  // The audit pins the git dir and config as they were when the worktree was created. A run that
+  // started before this was recorded keeps working without it.
+  const pinned = {};
+  if (fresh) {
+    pinned.git_dir = git(worktree, 'rev-parse', '--absolute-git-dir');
+    pinned.git_config_hash = gitConfigHash({ worktree, git_dir: pinned.git_dir }, pinned.git_dir);
   }
+  const next = { ...run, stage: 'run', branch, worktree, approved_head: approved, ...pinned };
+  if (JSON.stringify(next) !== JSON.stringify(run)) saveRun(runDir, next);
   return { branch, worktree };
 }

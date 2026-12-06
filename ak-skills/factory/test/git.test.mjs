@@ -180,7 +180,7 @@ test('changedFiles(worktree, since) lists committed, staged, unstaged and untrac
   put(worktree, 'src/untracked.js');
   put(worktree, 'src/staged.js'); sh(worktree, 'add', 'src/staged.js');
   put(worktree, 'ignored.log'); put(worktree, '.gitignore', '*.log\n');
-  assert.deepEqual(changedFiles(worktree, base), ['.gitignore', 'src/committed.js', 'src/edit.txt', 'src/new.txt', 'src/old.txt', 'src/staged.js', 'src/untracked.js']);
+  assert.deepEqual(changedFiles(worktree, base), ['.gitignore', 'ignored.log', 'src/committed.js', 'src/edit.txt', 'src/new.txt', 'src/old.txt', 'src/staged.js', 'src/untracked.js']);
 });
 
 test('audit: a change the worker committed itself is not clean', () => {
@@ -296,4 +296,69 @@ test('an edit to a tracked .gitignore shows up as a changed file and still hides
   assert.deepEqual(changedFiles(worktree), []);
   put(worktree, '.gitignore', 'out/\n*.js\n');
   assert.deepEqual(changedFiles(worktree), ['.gitignore']);
+});
+
+import * as G from '../lib/git.mjs';
+import { createHash } from 'node:crypto';
+
+test('a .gitignore the worker adds cannot hide files: sub/.gitignore with * and sub/secret.js are both listed', () => {
+  const { worktree } = mkRepoRun();
+  put(worktree, 'sub/.gitignore', '*\n'); put(worktree, 'sub/secret.js');
+  assert.deepEqual(changedFiles(worktree), ['sub/.gitignore', 'sub/secret.js']);
+});
+
+test('an edit to the tracked root .gitignore does not hide a new file, but the approved rules still do', () => {
+  const repo = tmpRepo({ '.gitignore': 'node_modules/\n', 'src/keep.txt': 'x\n' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  const base = head(worktree);
+  put(worktree, 'node_modules/x.js'); put(worktree, 'node_modules/deep/y.js');
+  assert.deepEqual(changedFiles(worktree, base), []);
+  put(worktree, '.gitignore', 'node_modules/\nhidden.js\n');
+  put(worktree, 'hidden.js');
+  assert.deepEqual(changedFiles(worktree, base), ['.gitignore', 'hidden.js']);
+  assert.equal(auditTask(runDir, 'T-001').ok, false);
+});
+
+test('startRun records git_dir and a config hash, and a run without them still audits', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const run = loadRun(runDir);
+  assert.equal(run.git_dir, sh(worktree, 'rev-parse', '--absolute-git-dir'));
+  assert.match(run.git_config_hash, /^[0-9a-f]{64}$/);
+  const old = { ...run };
+  delete old.git_dir; delete old.git_config_hash;
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify(old));
+  const a = auditTask(runDir, 'T-001');
+  assert.deepEqual(a.tampered, []);
+  assert.equal(a.ok, true);
+});
+
+test('a filter driver routed over a changed file makes the audit fail', () => {
+  const { runDir, worktree } = mkRepoRun();
+  sh(worktree, 'config', 'filter.x.clean', 'cat /dev/null');
+  put(worktree, '.gitattributes', 'src/keep.txt filter=x\n');
+  put(worktree, 'src/keep.txt', 'changed\n');
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.ok, false);
+  assert.ok(a.tampered.some((t) => t.includes('config')));
+});
+
+test('core.worktree and include.path are reported as tampering', () => {
+  const { runDir, worktree } = mkRepoRun();
+  sh(worktree, 'config', 'core.worktree', '/elsewhere');
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.ok, false);
+  assert.ok(a.tampered.some((t) => t.includes('config')));
+});
+
+test('a rewritten .git file is reported, and the real change is still found', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const other = tmpRepo({ 'z.txt': 'z' });
+  put(worktree, 'test/real.js');
+  const run = loadRun(runDir);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${join(other, '.git')}\n`);
+  assert.deepEqual(G.changedFiles(G.auditCtx(run), run.approved_head), ['test/real.js']);
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.ok, false);
+  assert.ok(a.tampered.some((t) => t.includes('.git')));
+  assert.deepEqual(a.outside, ['test/real.js']);
 });

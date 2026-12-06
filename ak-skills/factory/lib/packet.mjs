@@ -5,7 +5,7 @@ import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
 import { loadScenarios, parseSections } from './spec.mjs';
-import { changedFiles, diffOf, git } from './git.mjs';
+import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
 import { summarize, taskCheckCommands } from './check.mjs';
 
 // ---- Shapes the agents must return ----
@@ -153,8 +153,8 @@ export function buildReviewPacket(runDir, taskId, attempt) {
   const { run, task } = context(runDir, taskId);
   const touches = (task.touches ?? []).map(normalizeTouch);
   const since = approvedHead(run);
-  const { inside, outside } = untouchedCheck(run.worktree, touches, since);
-  const diff = diffOf(run.worktree, inside, since);
+  const { inside, outside } = untouchedCheck(auditCtx(run), touches, since);
+  const diff = diffOf(auditCtx(run), inside, since);
   const checks = readJson(join(runDir, 'tasks', taskId, `checks-${attempt}.json`));
   const parts = [
     `${DATA_NOTE}\n`,
@@ -242,7 +242,7 @@ export function buildDeciderPacket(runDir, what) {
     name = `decider-triage-${what.round}`;
     const worktree = run.worktree;
     if (!worktree) throw new Error('run has no worktree; run `factory start` first');
-    const paths = new Set([...git(worktree, 'diff', '--name-only', run.base_commit, 'HEAD').split('\n').filter(Boolean), ...changedFiles(worktree)]);
+    const paths = new Set([...git(worktree, 'diff', '--name-only', run.base_commit, 'HEAD').split('\n').filter(Boolean), ...changedFiles(auditCtx(run))]);
     parts = [
       section('Read', [
         bullets([join(runDir, 'spec.md'), join(runDir, 'scenarios.json'), join(runDir, 'final', `round-${what.round}.json`)]),

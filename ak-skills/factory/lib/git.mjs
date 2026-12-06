@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 
 export function git(cwd, ...args) {
   try {
@@ -15,14 +17,33 @@ export function head(cwd) {
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-// The runner for everything the audit reads. A worker controls the repository's config,
-// replace refs and exclude files, so this ignores all of them: no replace objects, no system or
-// global config, no fsmonitor or untracked cache, no excludes file, no hooks. Returns stdout
-// untouched and tolerates the listed exit codes.
+// ---- The audit's view of git ----
+//
+// A worker controls the repository's config, replace refs, exclude files and even the `.git`
+// file of its worktree, so everything the audit reads runs through `gitAudit`: no replace
+// objects, no system or global config, no fsmonitor or untracked cache, no excludes file, no
+// hooks, and, when the run recorded one, an explicit git dir and work tree. `ctx` is the
+// worktree path, or `{worktree, git_dir}` (see `auditCtx`).
+
 const AUDIT_FLAGS = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null'];
-export function gitAudit(cwd, args, okCodes = [0]) {
-  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-  const r = spawnSync('git', [...AUDIT_FLAGS, ...args], { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+const auditEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+const NO_EXTERNAL_DIFF = ['--no-ext-diff', '--no-textconv'];
+
+// What the audit passes for a run: its recorded git dir and worktree. A run started before the
+// git dir was recorded gets the plain worktree path.
+export function auditCtx(run) {
+  return run.git_dir ? { worktree: run.worktree, git_dir: run.git_dir } : run.worktree;
+}
+
+function whereOf(ctx) {
+  if (typeof ctx === 'string') return { cwd: ctx, pre: [] };
+  return { cwd: ctx.worktree, pre: ctx.git_dir ? [`--git-dir=${ctx.git_dir}`, `--work-tree=${ctx.worktree}`] : [] };
+}
+
+// Returns stdout untouched and tolerates the listed exit codes.
+export function gitAudit(ctx, args, okCodes = [0], input) {
+  const { cwd, pre } = whereOf(ctx);
+  const r = spawnSync('git', [...AUDIT_FLAGS, ...pre, ...args], { cwd, env: auditEnv(), encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 });
   if (r.error) throw r.error;
   if (!okCodes.includes(r.status)) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
   return r.stdout;
@@ -30,30 +51,84 @@ export function gitAudit(cwd, args, okCodes = [0]) {
 const gitRaw = gitAudit;
 
 // HEAD as the audit reads it.
-export function auditHead(cwd) {
-  return gitAudit(cwd, ['rev-parse', 'HEAD']).trim();
+export function auditHead(ctx) {
+  return gitAudit(ctx, ['rev-parse', 'HEAD']).trim();
 }
 
-// What a worker may have done to hide changes from the audit: replace refs, and lines in the
-// repository's info/exclude (which would hide new files from a plain status).
-export function tamperingIn(worktree) {
+// A hash of the local config, which a worker could edit to add filters, a work tree or includes.
+export function gitConfigHash(ctx, gitDir) {
+  const hash = createHash('sha256');
+  hash.update(gitAudit(ctx, ['config', '--local', '--list', '-z']));
+  const perWorktree = join(gitDir, 'config.worktree');
+  hash.update('\0worktree\0');
+  if (existsSync(perWorktree)) hash.update(readFileSync(perWorktree));
+  return hash.digest('hex');
+}
+
+// What a worker may have done to hide changes from the audit.
+export function tamperingIn(run) {
+  const ctx = auditCtx(run);
+  const worktree = run.worktree;
   const out = [];
-  for (const ref of gitAudit(worktree, ['for-each-ref', '--format=%(refname)', 'refs/replace/']).split('\n').filter(Boolean)) out.push(ref);
-  const path = resolve(worktree, gitAudit(worktree, ['rev-parse', '--git-path', 'info/exclude']).trim());
+  for (const ref of gitAudit(ctx, ['for-each-ref', '--format=%(refname)', 'refs/replace/']).split('\n').filter(Boolean)) out.push(ref);
+  const path = resolve(worktree, gitAudit(ctx, ['rev-parse', '--git-path', 'info/exclude']).trim());
   if (existsSync(path)) {
     for (const line of readFileSync(path, 'utf8').split('\n')) {
       if (line.trim() && !line.trimStart().startsWith('#')) out.push(`info/exclude: ${line.trim()}`);
     }
   }
+  if (run.git_dir) {
+    if (run.git_config_hash && gitConfigHash(ctx, run.git_dir) !== run.git_config_hash) out.push('git config changed since the run started');
+    if (!dotGitPointsTo(worktree, run.git_dir)) out.push('.git file does not point at the recorded git dir');
+  }
   return out;
+}
+
+function dotGitPointsTo(worktree, gitDir) {
+  try {
+    const dotGit = join(worktree, '.git');
+    if (!statSync(dotGit).isFile()) return false;
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+    return !!m && realpathSync(resolve(worktree, m[1])) === realpathSync(gitDir);
+  } catch { return false; }
+}
+
+// Ignore rules come only from the .gitignore files as committed at `since`: a worker's new or
+// edited .gitignore must not hide anything. Returns the subset of `paths` those rules ignore.
+function ignoredByApproved(ctx, since, paths) {
+  if (!paths.length) return new Set();
+  const dir = mkdtempSync(join(tmpdir(), 'factory-ignore-'));
+  try {
+    const env = auditEnv();
+    const init = spawnSync('git', [...AUDIT_FLAGS, 'init', '-q'], { cwd: dir, env, encoding: 'utf8' });
+    if (init.status !== 0) throw new Error(`git init failed: ${init.stderr}`);
+    const files = gitAudit(ctx, ['ls-tree', '-r', '-z', '--name-only', since]).split('\0').filter((f) => f === '.gitignore' || f.endsWith('/.gitignore'));
+    for (const f of files) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), gitAudit(ctx, ['cat-file', 'blob', `${since}:${f}`]));
+    }
+    const r = spawnSync('git', [...AUDIT_FLAGS, 'check-ignore', '--no-index', '--stdin', '-z'], {
+      cwd: dir, env, encoding: 'utf8', input: paths.join('\0') + '\0', maxBuffer: 256 * 1024 * 1024,
+    });
+    if (r.status !== 0 && r.status !== 1) throw new Error(`git check-ignore failed: ${r.stderr}`);
+    return new Set(r.stdout.split('\0').filter(Boolean));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Untracked paths the approved .gitignore files do not ignore.
+function untrackedFiles(ctx, since) {
+  const all = gitAudit(ctx, ['ls-files', '--others', '-z']).split('\0').filter(Boolean);
+  const ignored = ignoredByApproved(ctx, since, all);
+  return all.filter((p) => !ignored.has(p));
 }
 
 // Every path that differs between commit `since` and the working tree: committed, staged,
 // unstaged and untracked changes. A rename yields both paths. Ignored files are not listed.
-export function changedFiles(worktree, since = 'HEAD') {
-  const tracked = gitRaw(worktree, ['diff', '--name-only', '-z', '--no-renames', since, '--']).split('\0');
-  const untracked = gitRaw(worktree, ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z']).split('\0');
-  return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
+export function changedFiles(ctx, since = 'HEAD') {
+  const tracked = gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--name-only', '-z', '--no-renames', since, '--']).split('\0');
+  return [...new Set([...tracked, ...untrackedFiles(ctx, since)].filter(Boolean))].sort();
 }
 
 // Tracked paths whose index flag (skip-worktree or assume-unchanged) hides edits from git.
@@ -81,11 +156,12 @@ export function createWorktree(repoRoot, branch, baseCommit, dir) {
 // The patch of the given paths against `since` (default HEAD), untracked files included.
 export function diffOf(worktree, paths, since = 'HEAD') {
   if (!paths.length) return '';
-  const untracked = new Set(gitRaw(worktree, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-per-directory=.gitignore', '-z', '--', ...paths]).split('\0').filter(Boolean));
+  const wanted = new Set(paths);
+  const untracked = new Set(untrackedFiles(worktree, since).filter((p) => wanted.has(p)));
   const tracked = paths.filter((p) => !untracked.has(p));
-  let out = tracked.length ? gitRaw(worktree, ['--literal-pathspecs', 'diff', since, '--', ...tracked]) : '';
+  let out = tracked.length ? gitRaw(worktree, ['--literal-pathspecs', 'diff', ...NO_EXTERNAL_DIFF, since, '--', ...tracked]) : '';
   for (const p of paths.filter((x) => untracked.has(x))) {
-    out += gitRaw(worktree, ['diff', '--no-index', '--', '/dev/null', p], [0, 1]);
+    out += gitRaw(worktree, ['diff', ...NO_EXTERNAL_DIFF, '--no-index', '--', '/dev/null', p], [0, 1]);
   }
   return out;
 }
@@ -96,7 +172,7 @@ export function patchSince(worktree, since) {
   const hidden = hiddenFiles(worktree);
   if (hidden.length) gitRaw(worktree, ['--literal-pathspecs', 'update-index', '--no-skip-worktree', '--no-assume-unchanged', '--', ...hidden]);
   gitRaw(worktree, ['add', '-A']);
-  return gitRaw(worktree, ['diff', '--cached', '--binary', since, '--']);
+  return gitRaw(worktree, ['diff', ...NO_EXTERNAL_DIFF, '--cached', '--binary', since, '--']);
 }
 
 // Puts the working tree and the branch back to `commit`. Ignored files are left alone.

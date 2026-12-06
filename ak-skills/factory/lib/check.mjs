@@ -8,7 +8,7 @@ import { loadProfile } from './profile.mjs';
 import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditTask } from './audit.mjs';
-import { changedFiles, head } from './git.mjs';
+import { changedFiles, head, auditCtx } from './git.mjs';
 import { writeJsonAtomic } from './fsx.mjs';
 import { verifyLock } from './lock.mjs';
 
@@ -241,7 +241,7 @@ export function checkTask(runDir, taskId, attempt) {
   const profile = loadProfile(run.repo_root);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
-  const changed = changedFiles(worktree, approvedHead(run));
+  const changed = changedFiles(auditCtx(run), approvedHead(run));
   const state = { commit: head(worktree), dirty: changed.length > 0, final: false };
   const audit = auditTask(runDir, taskId);
   const items = taskChecks(runDir, taskId);
@@ -270,7 +270,7 @@ export function checkFinal(runDir, round) {
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
   const scenarios = loadScenarios(runDir);
-  const state = { commit: head(worktree), dirty: changedFiles(worktree).length > 0, final: true };
+  const state = { commit: head(worktree), dirty: changedFiles(auditCtx(run)).length > 0, final: true };
   const items = (Array.isArray(scenarios) ? scenarios : []).filter((s) => s && s.id)
     .map((s) => ({ check: { ...scenarioCheck(s), scenario: true }, expect: 'pass' }));
   const logDir = join(runDir, 'final', `round-${round}`);
