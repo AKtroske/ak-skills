@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
-import { auditCtx, auditHead, treeOf, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
+import { auditCtx, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree } from './git.mjs';
 import { auditTask } from './audit.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
@@ -92,17 +92,35 @@ function recoverPending(runDir, run, taskId) {
   const pending = run.pending_commit;
   if (!pending) return null;
   if (pending.task !== taskId) throw new Error(`task ${pending.task} has an unfinished commit; resolve it first`);
-  const current = auditHead(auditCtx(run));
+  const ctx = auditCtx(run);
+  const current = gitHookless(ctx, ['rev-parse', 'HEAD']);
   if (current === pending.parent) {
     const { pending_commit: _gone, ...rest } = run;
     saveRun(runDir, rest);
     return null;
   }
-  const { parents, tree } = commitShape(auditCtx(run), current);
-  if (parents.length !== 1 || parents[0] !== pending.parent || tree !== pending.tree) {
-    throw new Error(`HEAD ${current} is not the commit prepared for ${taskId} (pending parent ${pending.parent}, tree ${pending.tree}); nothing was adopted`);
+  const { parents, tree } = commitShape(ctx, current);
+  if (parents.length !== 1 || parents[0] !== pending.parent || tree !== pending.tree || !onBranchAt(ctx, run.branch, current)) {
+    throw new Error(`HEAD ${current} is not the commit prepared for ${taskId} on ${run.branch} (pending parent ${pending.parent}, tree ${pending.tree}); nothing was adopted`);
   }
+  gitHookless(ctx, ['reset', '-q']);
   return current;
+}
+
+// A crash after done.json but before the pending entry was cleared: the finished commit is
+// checked against the entry, then the entry goes, so it can never block another task.
+function settleFinished(runDir) {
+  const run = loadRun(runDir);
+  const pending = run.pending_commit;
+  if (!pending) return;
+  const done = readJson(join(runDir, 'tasks', pending.task, 'done.json'));
+  if (done?.state !== 'approved') return;
+  const { parents, tree } = commitShape(auditCtx(run), done.commit);
+  if (parents.length !== 1 || parents[0] !== pending.parent || tree !== pending.tree) {
+    throw new Error(`${pending.task} is approved at ${done.commit} but that commit is not the one that was prepared; resolve it by hand`);
+  }
+  const { pending_commit: _gone, ...rest } = run;
+  saveRun(runDir, { ...rest, approved_head: run.approved_head === pending.parent ? done.commit : run.approved_head });
 }
 
 // The pending entry goes last, so a crash anywhere in here is still recoverable.
@@ -120,6 +138,7 @@ function finishApproval(runDir, task, commit) {
 export function approveTask(runDir, taskId) {
   checkTaskId(taskId);
   const task = findTask(runDir, taskId);
+  settleFinished(runDir);
   const done = readJson(join(runDir, 'tasks', taskId, 'done.json'));
   if (done?.state === 'approved') return { commit: done.commit };
   if (done?.state === 'parked') throw new Error(`${taskId} is parked`);
@@ -136,10 +155,11 @@ export function approveTask(runDir, taskId) {
   if (!changedFiles(auditCtx(run), since).length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
   saveRun(runDir, { ...loadRun(runDir), pending_commit: { task: taskId, parent: since, tree } });
   // Commit exactly the tree that was checked, without hooks: commit-tree makes the commit, the
-  // old-value form of update-ref fails if HEAD moved, and reset brings the real index in line.
-  const commit = git(worktree, 'commit-tree', tree, '-p', since, '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`);
-  git(worktree, 'update-ref', 'HEAD', commit, since);
-  git(worktree, 'reset', '-q');
+  // old-value update-ref of the run branch fails if it moved, and reset brings the real index in line.
+  const ctx = auditCtx(run);
+  const commit = gitHookless(ctx, ['commit-tree', tree, '-p', since, '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`]);
+  gitHookless(ctx, ['update-ref', `refs/heads/${run.branch}`, commit, since]);
+  gitHookless(ctx, ['reset', '-q']);
   return finishApproval(runDir, task, commit);
 
 }
@@ -160,10 +180,12 @@ export function parkTask(runDir, taskId, reason) {
   if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
   const since = approvedHead(run);
   const patchPath = join(runDir, 'tasks', taskId, 'parked.patch');
-  const patch = patchSince(auditCtx(run), since);
+  const patch = parkPatch(run);
   // A repeat after a crash finds the tree already clean; it must not blank the saved patch.
   if (patch || !existsSync(patchPath)) writeTextAtomic(patchPath, patch);
-  resetTo(auditCtx(run), since);
+  restoreWorktree(run);
+  const { pending_commit: pendingNow, ...unpended } = loadRun(runDir);
+  if (pendingNow?.task === taskId) saveRun(runDir, unpended);
   const parked = [taskId];
   writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason });
   appendLog(runDir, logLine(runDir, task, 'parked', 0));

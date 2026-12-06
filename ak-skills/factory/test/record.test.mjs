@@ -224,7 +224,7 @@ test('approve runs the whole audit: protected paths, hidden files and tampering 
   assert.throws(() => approve(runDir, 'T-001'), /hidden/);
   sh(worktree, 'update-index', '--no-skip-worktree', 'src/keep.txt');
   sh(worktree, 'checkout', '--', 'src/keep.txt');
-  writeFileSync(resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'info/exclude')), 'src/zzz\n');
+  sh(worktree, 'config', 'filter.x.clean', 'cat');
   assert.throws(() => approve(runDir, 'T-001'), /tampered/);
   assert.equal(commitCount(worktree), before);
   assert.equal(existsSync(join(runDir, 'tasks/T-001/done.json')), false);
@@ -379,4 +379,68 @@ test('checkTask records the tree and approved head it checked', () => {
   const file = readJ(join(runDir, 'tasks/T-001/checks-1.json'));
   assert.equal(file.tree, treeOf(loadRun(runDir)));
   assert.equal(file.approved_head, loadRun(runDir).approved_head);
+});
+
+const markerHooks = (worktree, names) => {
+  const hooks = resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'hooks'));
+  mkdirSync(hooks, { recursive: true });
+  const marker = join(hooks, '..', 'hook-ran');
+  for (const name of names) writeFileSync(join(hooks, name), `#!/bin/sh\necho ${name} >> ${marker}\n`, { mode: 0o755 });
+  return marker;
+};
+
+test('approve moves the run branch by name, and no hook of any kind runs in approve or park', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] })]));
+  const marker = markerHooks(worktree, ['reference-transaction', 'post-index-change', 'post-checkout', 'post-commit', 'pre-commit']);
+  const branch = loadRun(runDir).branch;
+  put(worktree, 'src/a.js');
+  const { commit } = approve(runDir, 'T-001');
+  assert.equal(sh(worktree, 'rev-parse', `refs/heads/${branch}`), commit);
+  assert.equal(sh(worktree, 'symbolic-ref', 'HEAD'), `refs/heads/${branch}`);
+  put(worktree, 'lib/b.js');
+  parkTask(runDir, 'T-002', 'r');
+  assert.equal(existsSync(marker), false, existsSync(marker) ? readFileSync(marker, 'utf8') : '');
+});
+
+test('park keeps worker-hidden files in the patch, removes exactly them, and leaves approved-ignored files', () => {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n', '.gitignore': '*.log\n' });
+  const { runDir, worktree } = startedRun(repo, { tasks: tasksFile([task('T-001', { touches: ['src/'] })]) });
+  put(worktree, 'sub/.gitignore', '*\n'); put(worktree, 'sub/secret.js', 'SECRET\n');
+  put(worktree, '.gitignore', '*.log\nlost.js\n'); put(worktree, 'lost.js', 'LOST\n');
+  put(worktree, 'build.log', 'approved-ignored\n');
+  parkTask(runDir, 'T-001', 'r');
+  const patch = readFileSync(join(runDir, 'tasks/T-001/parked.patch'), 'utf8');
+  for (const needle of ['sub/secret.js', 'SECRET', 'lost.js', 'LOST', 'sub/.gitignore']) assert.ok(patch.includes(needle), needle);
+  assert.ok(!patch.includes('approved-ignored'));
+  assert.deepEqual(changedFiles(worktree, loadRun(runDir).approved_head), []);
+  assert.equal(existsSync(join(worktree, 'sub')), false, 'emptied directory removed');
+  assert.equal(existsSync(join(worktree, 'lost.js')), false);
+  assert.ok(existsSync(join(worktree, 'build.log')));
+});
+
+test('park puts HEAD back on the run branch at the approved head', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  const run = loadRun(runDir);
+  sh(worktree, 'checkout', '-q', '-b', 'other');
+  put(worktree, 'src/a.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'w');
+  parkTask(runDir, 'T-001', 'r');
+  assert.equal(sh(worktree, 'symbolic-ref', 'HEAD'), `refs/heads/${run.branch}`);
+  assert.equal(sh(worktree, 'rev-parse', 'HEAD'), run.approved_head);
+  assert.equal(sh(worktree, 'rev-parse', `refs/heads/${run.branch}`), run.approved_head);
+});
+
+test('a crash between done.json and clearing pending_commit does not block the next task', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] }), task('T-002', { touches: ['src/b.js'] })]));
+  const base = loadRun(runDir).approved_head;
+  put(worktree, 'src/a.js');
+  const { commit } = approve(runDir, 'T-001');
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...loadRun(runDir), pending_commit: { task: 'T-001', parent: base, tree: sh(worktree, 'rev-parse', `${commit}^{tree}`) } }));
+  put(worktree, 'src/b.js');
+  const second = approve(runDir, 'T-002');
+  assert.equal(sh(worktree, 'rev-parse', `${second.commit}^`), commit);
+  assert.equal(loadRun(runDir).pending_commit, undefined);
+  // and retrying the finished task itself settles it too
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...loadRun(runDir), pending_commit: { task: 'T-001', parent: base, tree: sh(worktree, 'rev-parse', `${commit}^{tree}`) } }));
+  assert.deepEqual(approveTask(runDir, 'T-001'), { commit });
+  assert.equal(loadRun(runDir).pending_commit, undefined);
 });

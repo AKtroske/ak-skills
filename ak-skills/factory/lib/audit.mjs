@@ -2,7 +2,7 @@ import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
 import { verifyLock } from './lock.mjs';
-import { changedFiles, hiddenFiles, auditHead, auditCtx, tamperingIn } from './git.mjs';
+import { changedFiles, hiddenFiles, onBranchAt, auditCtx, tamperingIn } from './git.mjs';
 
 // A protected entry names a file or a whole directory, with or without a trailing slash.
 function isProtected(file, paths) {
@@ -21,7 +21,7 @@ export function auditTask(runDir, taskId) {
   const ctx = auditCtx(run);
   const since = approvedHead(run);
   const changed = changedFiles(ctx, since);
-  const head_moved = auditHead(ctx) !== since;
+  const head_moved = !onBranchAt(ctx, run.branch, since);
   const hidden = hiddenFiles(ctx);
   const tampered = tamperingIn(run);
   const outside = changed.filter((f) => !matchesTouches(f, task.touches ?? []));

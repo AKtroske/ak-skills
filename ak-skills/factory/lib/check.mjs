@@ -298,7 +298,7 @@ export function summarize(file) {
     out.push({ id: r.id, result: r.result, reason: r.reason, output: tailLines(r.log, 20) });
   }
   if (file.audit && !file.audit.ok) {
-    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok, head_moved: file.audit.head_moved, hidden: file.audit.hidden }) });
+    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok, head_moved: file.audit.head_moved, hidden: file.audit.hidden, tampered: file.audit.tampered }) });
   }
   return out;
 }

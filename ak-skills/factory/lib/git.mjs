@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -26,7 +26,11 @@ export function head(cwd) {
 // worktree path, or `{worktree, git_dir}` (see `auditCtx`).
 
 const AUDIT_FLAGS = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null'];
-const auditEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+// The caller's own GIT_* variables (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*...) never reach the audit.
+const auditEnv = () => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))),
+  GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+});
 const NO_EXTERNAL_DIFF = ['--no-ext-diff', '--no-textconv'];
 
 // What the audit passes for a run: its recorded git dir and worktree. A run started before the
@@ -50,33 +54,52 @@ export function gitAudit(ctx, args, okCodes = [0], input, extraEnv = {}) {
 }
 const gitRaw = gitAudit;
 
+// For the few writes that need the user's normal config (a commit identity) but must never run
+// a hook: explicit git dir and work tree, hooks off, everything else as the user has it.
+export function gitHookless(ctx, args) {
+  const { cwd, pre } = whereOf(ctx);
+  const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...pre, ...args], { cwd, encoding: 'utf8' });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
+  return r.stdout.trim();
+}
+
+// True when HEAD is on refs/heads/<branch> and that branch is at `commit`.
+export function onBranchAt(ctx, branch, commit) {
+  const ref = gitAudit(ctx, ['symbolic-ref', '-q', 'HEAD'], [0, 1]).trim();
+  if (ref !== `refs/heads/${branch}`) return false;
+  const tip = gitAudit(ctx, ['rev-parse', '--verify', '-q', ref], [0, 1]).trim();
+  return tip === commit && auditHead(ctx) === commit;
+}
+
 // HEAD as the audit reads it.
 export function auditHead(ctx) {
   return gitAudit(ctx, ['rev-parse', 'HEAD']).trim();
 }
 
 // A hash of the local config, which a worker could edit to add filters, a work tree or includes.
+// Config keys that can change what a git read prints: filters, diff drivers, includes, and the
+// handful of core settings that move the work tree or the rules. Everything else (remotes,
+// upstreams, identity) is the user's to change during a run.
+const RELEVANT_KEY = /^(filter\.|diff\.|include\.|includeif\.|core\.(worktree|attributesfile|fsmonitor|excludesfile|hookspath|bare|sparsecheckout)$)/i;
+
 export function gitConfigHash(ctx, gitDir) {
   const hash = createHash('sha256');
-  hash.update(gitAudit(ctx, ['config', '--local', '--list', '-z']));
+  const entries = gitAudit(ctx, ['config', '--local', '--list', '-z']).split('\0').filter((e) => RELEVANT_KEY.test(e.split('\n')[0]));
+  hash.update(entries.map((e) => `${e.split('\n')[0].toLowerCase()}\n${e.slice(e.indexOf('\n') + 1)}`).sort().join('\0'));
   const perWorktree = join(gitDir, 'config.worktree');
   hash.update('\0worktree\0');
   if (existsSync(perWorktree)) hash.update(readFileSync(perWorktree));
   return hash.digest('hex');
 }
 
-// What a worker may have done to hide changes from the audit.
+// What a worker may have done to change what the audit sees. info/exclude and global excludes
+// need no check: ignore rules come only from the approved .gitignore files.
 export function tamperingIn(run) {
   const ctx = auditCtx(run);
   const worktree = run.worktree;
   const out = [];
   for (const ref of gitAudit(ctx, ['for-each-ref', '--format=%(refname)', 'refs/replace/']).split('\n').filter(Boolean)) out.push(ref);
-  const path = resolve(worktree, gitAudit(ctx, ['rev-parse', '--git-path', 'info/exclude']).trim());
-  if (existsSync(path)) {
-    for (const line of readFileSync(path, 'utf8').split('\n')) {
-      if (line.trim() && !line.trimStart().startsWith('#')) out.push(`info/exclude: ${line.trim()}`);
-    }
-  }
   if (run.git_dir) {
     if (run.git_config_hash && gitConfigHash(ctx, run.git_dir) !== run.git_config_hash) out.push('git config changed since the run started');
     if (!dotGitPointsTo(worktree, run.git_dir)) out.push('.git file does not point at the recorded git dir');
@@ -142,7 +165,7 @@ export function treeOf(run) {
     const env = { GIT_INDEX_FILE: join(dir, 'index') };
     gitAudit(ctx, ['read-tree', since], [0], undefined, env);
     const changed = changedFiles(ctx, since);
-    if (changed.length) gitAudit(ctx, ['--literal-pathspecs', 'add', '-A', '--', ...changed], [0], undefined, env);
+    if (changed.length) gitAudit(ctx, ['--literal-pathspecs', 'add', '-A', '-f', '--', ...changed], [0], undefined, env);
     return gitAudit(ctx, ['write-tree'], [0], undefined, env).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -184,19 +207,33 @@ export function diffOf(worktree, paths, since = 'HEAD') {
   return out;
 }
 
-// Everything that differs from commit `since`, untracked files and commits made since included,
-// as one binary patch. Stages the working tree to see it.
-export function patchSince(worktree, since) {
-  const hidden = hiddenFiles(worktree);
-  if (hidden.length) gitRaw(worktree, ['--literal-pathspecs', 'update-index', '--no-skip-worktree', '--no-assume-unchanged', '--', ...hidden]);
-  gitRaw(worktree, ['add', '-A']);
-  return gitRaw(worktree, ['diff', ...NO_EXTERNAL_DIFF, '--cached', '--binary', since, '--']);
+// Everything that differs from the approved head, as one binary patch: the diff against the
+// same tree `treeOf` builds, so it holds exactly the paths `changedFiles` reports.
+export function parkPatch(run) {
+  const ctx = auditCtx(run);
+  const since = run.approved_head ?? run.base_commit;
+  return gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--binary', since, treeOf(run), '--']);
 }
 
-// Puts the working tree and the branch back to `commit`. Ignored files are left alone.
-export function resetTo(worktree, commit) {
-  gitRaw(worktree, ['reset', '-q', '--hard', commit]);
-  gitRaw(worktree, ['clean', '-fdq']);
+// Puts HEAD back on the run branch at the approved head, resets tracked files, and deletes
+// exactly the untracked paths `changedFiles` reports (and directories that leaves empty).
+// Files the approved .gitignore files ignore are left alone; there is no `git clean`.
+export function restoreWorktree(run) {
+  const ctx = auditCtx(run);
+  const since = run.approved_head ?? run.base_commit;
+  const untracked = untrackedFiles(ctx, since);
+  const hidden = hiddenFiles(ctx);
+  if (hidden.length) gitAudit(ctx, ['--literal-pathspecs', 'update-index', '--no-skip-worktree', '--no-assume-unchanged', '--', ...hidden]);
+  gitAudit(ctx, ['update-ref', `refs/heads/${run.branch}`, since]);
+  gitAudit(ctx, ['symbolic-ref', 'HEAD', `refs/heads/${run.branch}`]);
+  gitAudit(ctx, ['reset', '-q', '--hard', since]);
+  for (const p of untracked) {
+    rmSync(join(run.worktree, p), { force: true });
+    for (let dir = dirname(join(run.worktree, p)); dir !== run.worktree && dir.startsWith(run.worktree); dir = dirname(dir)) {
+      if (readdirSync(dir).length) break;
+      rmdirSync(dir);
+    }
+  }
 }
 
 // The parents and tree of a commit, as the audit reads them.

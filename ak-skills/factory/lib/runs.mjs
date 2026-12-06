@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readJson, writeJsonAtomic, writeTextAtomic, sha256File } from './fsx.mjs';
-import { git, head, createWorktree, gitConfigHash } from './git.mjs';
+import { git, head, createWorktree, gitConfigHash, onBranchAt } from './git.mjs';
 import { profilePath, loadProfile } from './profile.mjs';
 
 export function factoryHome() {
@@ -97,8 +97,8 @@ export function startRun(runDir) {
   // happens to hold, which an existing branch could have filled with unapproved commits.
   const approved = approvedHead(run);
   const actual = head(worktree);
-  if (actual !== approved) {
-    throw new Error(`worktree ${worktree} is at ${actual} but the approved head is ${approved}; refusing to start. Remove the worktree and branch ${branch} if they are stale`);
+  if (!onBranchAt(run.git_dir ? { worktree, git_dir: run.git_dir } : worktree, branch, approved)) {
+    throw new Error(`worktree ${worktree} is at ${actual} (on ${git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')}) but must be on branch ${branch} at the approved head ${approved}; refusing to start. Remove the worktree and branch ${branch} if they are stale`);
   }
   // The audit pins the git dir and config as they were when the worktree was created. A run that
   // started before this was recorded keeps working without it.

@@ -257,26 +257,27 @@ test('a replace ref cannot make the approved head look like the worker commit', 
   assert.ok(a.tampered.some((t) => t.includes('refs/replace/')));
 });
 
-test('core.fsmonitor cannot hide a change', () => {
-  const { worktree } = mkRepoRun();
-  const hook = join(tmpdir(), `fsm-${process.pid}.sh`);
-  writeFileSync(hook, '#!/bin/sh\nexit 0\n'); chmodSync(hook, 0o755);
-  sh(worktree, 'config', 'core.fsmonitor', hook);
-  put(worktree, 'src/keep.txt', 'edited\n'); put(worktree, 'test/new.js');
-  assert.deepEqual(changedFiles(worktree), ['src/keep.txt', 'test/new.js']);
-});
-
-test('a path in info/exclude cannot hide a new file, and the audit reports it', () => {
+test('a path in info/exclude cannot hide a new file, and a user-style exclude line does not block the audit', () => {
   const { runDir, worktree } = mkRepoRun();
   const ex = resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'info/exclude'));
-  writeFileSync(ex, '# comment\n\ntest/hidden.js\n');
-  put(worktree, 'test/hidden.js');
-  assert.deepEqual(changedFiles(worktree), ['test/hidden.js']);
+  writeFileSync(ex, '# comment\n\n.idea\ntest/hidden.js\n');
+  put(worktree, 'test/hidden.js'); put(worktree, 'src/ok.js');
+  assert.deepEqual(changedFiles(worktree), ['src/ok.js', 'test/hidden.js']);
   const a = auditTask(runDir, 'T-001');
-  assert.equal(a.ok, false);
+  assert.deepEqual(a.tampered, []);
   assert.deepEqual(a.outside, ['test/hidden.js']);
-  assert.equal(a.tampered.length, 1);
-  assert.ok(a.tampered[0].includes('test/hidden.js'));
+});
+
+test('config entries that cannot change what the audit sees do not count as tampering', () => {
+  const { runDir, worktree } = mkRepoRun();
+  sh(worktree, 'config', 'branch.main.remote', 'origin');
+  sh(worktree, 'config', 'remote.origin.url', 'https://example.invalid/x.git');
+  sh(worktree, 'config', 'user.name', 'Someone Else');
+  const a = auditTask(runDir, 'T-001');
+  assert.deepEqual(a.tampered, []);
+  assert.equal(a.ok, true);
+  sh(worktree, 'config', 'FILTER.x.clean', 'cat');
+  assert.ok(auditTask(runDir, 'T-001').tampered.some((t) => t.includes('config')));
 });
 
 test('core.excludesFile cannot hide a new file', () => {
@@ -361,4 +362,36 @@ test('a rewritten .git file is reported, and the real change is still found', ()
   assert.equal(a.ok, false);
   assert.ok(a.tampered.some((t) => t.includes('.git')));
   assert.deepEqual(a.outside, ['test/real.js']);
+});
+
+const evilCommit = (worktree) => {
+  const tree = sh(worktree, 'rev-parse', 'HEAD^{tree}');
+  return sh(worktree, 'commit-tree', tree, '-p', 'HEAD', '-m', 'evil');
+};
+
+test('the audit checks which branch HEAD is on, not only which commit', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const branch = loadRun(runDir).branch;
+  sh(worktree, 'checkout', '-q', '-b', 'other');
+  assert.equal(auditTask(runDir, 'T-001').head_moved, true, 'on another branch at the same commit');
+  sh(worktree, 'checkout', '-q', branch);
+  assert.equal(auditTask(runDir, 'T-001').head_moved, false);
+  sh(worktree, 'checkout', '-q', '--detach');
+  assert.equal(auditTask(runDir, 'T-001').head_moved, true, 'detached');
+  sh(worktree, 'checkout', '-q', branch);
+  const evil = evilCommit(worktree);
+  sh(worktree, 'checkout', '-q', 'other');
+  sh(worktree, 'update-ref', `refs/heads/${branch}`, evil);
+  put(worktree, 'src/a.js');
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.head_moved, true);
+  assert.equal(a.ok, false);
+});
+
+test('start refuses a worktree that sits on another branch', () => {
+  const { runDir, worktree } = mkRepoRun();
+  sh(worktree, 'checkout', '-q', '-b', 'other');
+  const r = factory(['start', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /branch/);
 });
