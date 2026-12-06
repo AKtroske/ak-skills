@@ -19,8 +19,7 @@ This repository is a Claude Code **marketplace** containing one plugin,
 |------|------|--------------|
 | Skill | **mental-model** | Builds deep understanding of code through structured teaching + an adaptive quiz. Analyzes a branch diff, PR, directory, or whole repo; teaches with ASCII diagrams + bite-sized notes; then runs a Leitner-system spaced-repetition quiz. |
 
-Agents may be added under [`ak-skills/agents/`](ak-skills/agents/) later — the
-slot is scaffolded.
+The agents under [`ak-skills/agents/`](ak-skills/agents/) serve Factory runs.
 
 ## mental-model
 
@@ -54,7 +53,7 @@ ak-skills/                       # marketplace (this repo)
   ak-skills/                     # the plugin
     .claude-plugin/plugin.json
     skills/mental-model/SKILL.md
-    agents/                      # (placeholder)
+    agents/                      # Factory agents
 ```
 
 ## License
