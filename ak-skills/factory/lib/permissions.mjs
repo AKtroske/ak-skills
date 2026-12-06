@@ -22,7 +22,11 @@ export function allowRules(profile, home, repo) {
     const checker = profile.checkers?.[s.checker];
     if (prefixed.has(s.checker) || typeof checker?.cmd !== 'string') continue;
     const command = checker.cmd.replaceAll('{ref}', s.ref ?? '').replaceAll('{id}', s.id ?? '').trim();
-    if (!command || command.includes('{')) {
+    if (!command) {
+      notes.push(`standing check ${s.id}: its command is empty once {ref} and {id} are filled in, so no exact rule was made for it`);
+      continue;
+    }
+    if (command.includes('{')) {
       notes.push(`standing check ${s.id}: its command still has a placeholder after filling in {ref} and {id}, so no exact rule was made for it`);
       continue;
     }

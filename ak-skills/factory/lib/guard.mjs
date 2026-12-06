@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic } from './fsx.mjs';
 import { factoryHome, resolveRun } from './runs.mjs';
@@ -99,15 +99,23 @@ function realResolve(path) {
       todo = [...target.split(sep).filter(Boolean), ...todo];
     } else cur = next;
   }
-  return cur;
+  return onDiskCase(cur);
 }
-// Case-insensitive on every platform: the default macOS and Windows file systems are, and a
-// check that guessed the file system wrong would be a hole. Costs nothing on a case-sensitive one.
-const within = (root, path) => {
-  const r = root.toLowerCase();
-  const p = path.toLowerCase();
-  return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep);
-};
+
+// The deepest existing ancestor goes through realpath.native, which returns the casing the file
+// system stores; the part that does not exist yet is kept as written. On a case-insensitive file
+// system `/X/Work` and `/x/work` so become one path; on a case-sensitive one they stay two.
+function onDiskCase(path) {
+  let head = path;
+  const rest = [];
+  while (!existsSync(head) && head !== dirname(head)) { rest.unshift(basename(head)); head = dirname(head); }
+  return join(realpathSync.native(head), ...rest);
+}
+
+// Containment is case-SENSITIVE, on paths already put in on-disk case: it decides what is
+// allowed, so a path that differs only by case must not count as inside on a file system where
+// it is a different folder. (Rules that DENY on a match, owned names and `.git`, fold case.)
+const within = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 const relIn = (root, path) => path.slice(root.length).replace(/^[\\/]+/, '');
 
 // ---- Sessions ----
@@ -123,9 +131,10 @@ function boundRun(home, session) {
   const drop = () => { try { unlinkSync(file); } catch { /* already gone */ } return null; };
   let run_dir;
   try { run_dir = readJson(file)?.run_dir; } catch { return drop(); }
-  if (typeof run_dir !== 'string' || !existsSync(join(run_dir, 'run.json'))) return drop();
+  if (typeof run_dir !== 'string' || !existsSync(run_dir)) return drop();
   let run;
   try { run = readJson(join(run_dir, 'run.json')); } catch (e) { return { run_dir, run: null, broken: `run.json: ${e.message}` }; }
+  if (!run) return { run_dir, run: null, broken: 'run.json is missing' };
   if (run?.stage === 'done') return drop();
   return { run_dir, run };
 }
@@ -154,8 +163,9 @@ function bind(home, input, segments) {
   const target = bindTarget(input, segments);
   if (!target) return;
   const current = boundRun(home, input.session_id);
-  if (current && !current.broken && current.run?.stage === 'run' && current.run_dir !== target) {
-    logLine(current.run_dir, current.run.run_id, input, 'rebind ignored');
+  // An unreadable run.json keeps the binding too: it cannot be shown to be finished.
+  if (current && (current.broken || current.run?.stage === 'run') && current.run_dir !== target) {
+    logLine(current.run_dir, current.run?.run_id, input, 'rebind ignored');
     return;
   }
   writeJsonAtomic(bindingPath(home, input.session_id), { run_dir: target });
@@ -209,7 +219,7 @@ function checkWrite(input, ctx, run) {
   const worktree = typeof run.worktree === 'string' ? realResolve(run.worktree) : null;
   if (within(runReal, target) && isFactoryOwned(relIn(runReal, target))) return deny(`factory-owned file: ${target}`, ctx);
   if (worktree && within(worktree, target)) {
-    if (relIn(worktree, target).split(sep).some((p) => p.toLowerCase() === '.git')) return deny(`git metadata is off limits: ${target}`, ctx);
+    if (relIn(worktree, target).split(sep).some((p) => p.normalize('NFC').toLowerCase() === '.git')) return deny(`git metadata is off limits: ${target}`, ctx);
     return ALLOW;
   }
   if (within(runReal, target)) return ALLOW;

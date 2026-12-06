@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, lstatSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, lstatSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
 import { guardDecision, PLANNER_AGENT, SEARCHER_AGENT } from '../lib/guard.mjs';
@@ -336,8 +336,59 @@ test('factory-owned and git paths match case-insensitively', () => {
   denied(g(write(session, join(worktree, '.Git', 'config'))), /git/);
   allowed(g(write(session, join(worktree, 'SRC', 'x.txt'))));
   allowed(g(write(session, join(runDir, 'Design.md'))));
-  // the containment check ignores case too, so a re-cased run folder is still the run folder
-  denied(g(write(session, join(runDir, '..', loadRun(runDir).run_id.toUpperCase(), 'run.json'))), /factory-owned/);
+});
+
+// Does this machine's file system treat names that differ only by case as one?
+function caseInsensitiveFs() {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-case-'));
+  writeFileSync(join(dir, 'aB'), '');
+  return existsSync(join(dir, 'Ab'));
+}
+
+test('containment is case-sensitive on real paths: a re-cased folder is the worktree only where the file system says so', () => {
+  const { runDir, worktree, session } = bound();
+  const recased = (p) => join(dirname(p), basename(p).toUpperCase());
+  const insensitive = caseInsensitiveFs();
+  const wt2 = recased(worktree);
+  const run2 = recased(runDir);
+  if (insensitive) {
+    // the path resolves to the real worktree and run folder
+    allowed(g(write(session, join(wt2, 'src', 'x.txt'))));
+    denied(g(write(session, join(run2, 'RUN.JSON'))), /factory-owned/);
+    denied(g(write(session, join(wt2, '.GIT', 'config'))), /git/);
+  } else {
+    denied(g(write(session, join(wt2, 'src', 'x.txt'))), /outside the run/);
+    denied(g(write(session, join(run2, 'tasks.json'))), /outside the run/);
+    const sibling = `${worktree}x`;
+    denied(g(write(session, join(sibling, 'a.txt'))), /outside the run/);
+  }
+  // either way, a lookalike that is not the real folder is outside, and a new subfolder is inside
+  denied(g(write(session, join(dirname(worktree), `${basename(worktree)}-X`, 'a.txt'))), /outside the run/);
+  allowed(g(write(session, join(worktree, 'not', 'yet', 'there', 'a.txt'))));
+  denied(g(write(session, join(runDir, 'RUN.JSON'))), /factory-owned/);
+});
+
+test('a bound session whose run.json is unreadable keeps its binding and cannot be rebound', () => {
+  const { runDir, session } = bound();
+  const finished = bound('fin2');
+  saveRun(finished.runDir, { ...loadRun(finished.runDir), stage: 'done' });
+  const file = join(home(), 'sessions', `${session}.json`);
+  const before = readFileSync(file, 'utf8');
+  writeFileSync(join(runDir, 'run.json'), '{ not json');
+  denied(g(bash(session, `factory next --run ${finished.runDir} && git push origin main`)), /^guard error: /);
+  assert.equal(readFileSync(file, 'utf8'), before);
+  denied(g(bash(session, 'ls')), /^guard error: /);
+  // a run folder that is gone does unbind
+  rmSync(runDir, { recursive: true });
+  allowed(g(bash(session, 'git push')));
+  assert.equal(existsSync(file), false);
+});
+
+test('a standing check that resolves to an empty command gets its own note', () => {
+  const profile = { ...BASE_PROFILE, checkers: { raw: { cmd: '{ref}' } }, standing: [{ id: 'blank', checker: 'raw', ref: '', paths: [] }] };
+  const { rules, notes } = allowRules(profile, '/h', 'repo');
+  assert.ok(!rules.includes('Bash()'));
+  assert.equal(notes.filter((n) => /empty/.test(n) && !/placeholder/.test(n) && /blank/.test(n)).length, 1);
 });
 
 test('a session bound to a run in the run stage cannot be moved by a command that names another run', () => {
