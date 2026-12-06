@@ -227,3 +227,99 @@ test('hooks.json parses and its command runs cli.mjs guard', () => {
   assert.match(commands[0], /factory\/cli\.mjs" guard$/);
   assert.ok(commands[0].includes('${CLAUDE_PLUGIN_ROOT}'));
 });
+
+// ---- Skills, manifest and this repository's profile ----
+
+const SKILLS_DIR = join(PLUGIN, 'skills');
+const REPO = join(PLUGIN, '..');
+const SKILL_LIMITS = { 'factory-run': 45, 'factory-spec': 90 };
+
+function readSkill(name) {
+  const text = readFileSync(join(SKILLS_DIR, name, 'SKILL.md'), 'utf8');
+  const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
+  assert.ok(m, `${name} has no frontmatter block`);
+  const fm = {};
+  for (const line of m[1].split('\n')) {
+    const kv = /^([a-z-]+):\s*(.*)$/.exec(line);
+    assert.ok(kv, `${name}: frontmatter line ${JSON.stringify(line)} is not key: value`);
+    fm[kv[1]] = kv[2].trim();
+  }
+  return { text, fm, body: m[2] };
+}
+
+test('both skills have name and description frontmatter and stay within their line limits', () => {
+  for (const [name, limit] of Object.entries(SKILL_LIMITS)) {
+    const { text, fm } = readSkill(name);
+    assert.deepEqual(keys(fm), ['description', 'name'], name);
+    assert.equal(fm.name, name);
+    assert.match(fm.description, /^Use when /, name);
+    assert.match(fm.description, /Factory/, name);
+    const lines = text.replace(/\n+$/, '').split('\n').length;
+    assert.ok(lines <= limit, `${name} has ${lines} lines, limit ${limit}`);
+  }
+  assert.match(readSkill('factory-spec').fm.description, /locked spec/);
+  assert.match(readSkill('factory-run').fm.description, /run id/);
+});
+
+test('factory-run names every action kind and forbids editing, reading packets and asking the user', () => {
+  const { body } = readSkill('factory-run');
+  for (const re of [/`dispatch`/, /`exec`/, /`open_pr`/, /`done`/, /`refuse`/, /never edit/i, /never ask/i, /never read a packet/i]) assert.match(body, re);
+  // The fields the skill reads are the ones `next` prints.
+  for (const f of ['action', 'agent', 'model', 'packet', 'after', 'command', 'timeout_s', 'body', 'draft', 'reason', 'next', 'next_error']) assert.ok(body.includes(`\`${f}\``), f);
+  assert.ok(body.includes('Your packet is <packet>. Read it and do exactly what it says.'));
+});
+
+test('this repository\'s profile loads and every standing check names a known checker', async () => {
+  const { loadProfile } = await import('../lib/profile.mjs');
+  const profile = loadProfile(REPO);
+  const raw = JSON.parse(readFileSync(join(REPO, '.factory', 'profile.json'), 'utf8'));
+  assert.deepEqual(raw.branch, { pattern: 'factory/{run}', never_commit: ['main'] });
+  assert.deepEqual(raw.ladder, ['haiku', 'sonnet', 'opus']);
+  assert.deepEqual(raw.limits, {});
+  assert.deepEqual(raw.checkers, { cmd: { cmd: '{ref}', env: null, timeout_s: 600, alone: false } });
+  assert.deepEqual(raw.standing, [{ id: 'tests', checker: 'cmd', ref: 'node --test ak-skills/factory/test/*.test.mjs', paths: ['ak-skills/factory/'] }]);
+  assert.deepEqual(raw.environments, {});
+  assert.deepEqual(raw.protected, { paths: ['LICENSE', '.claude-plugin/'], commands: ['git push', 'gh pr merge', 'gh repo', 'npm publish'] });
+  assert.equal(raw.pull_request, 'git push -u origin {branch} && gh pr create --title {title} --body-file {body} {draft_flag}');
+  for (const s of profile.standing) assert.ok(s.checker in profile.checkers, s.id);
+  // A public repository: no absolute path and no home directory in any value.
+  const strings = JSON.stringify(raw).match(/"(?:[^"\\]|\\.)*"/g).map((s) => JSON.parse(s));
+  for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
+});
+
+test('plugin.json and marketplace.json agree on version 1.1.0', () => {
+  const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
+  const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
+  const entry = market.plugins.find((p) => p.name === 'ak-skills');
+  assert.equal(plugin.version, '1.1.0');
+  assert.equal(market.metadata.version, '1.1.0');
+  assert.equal(entry.version, '1.1.0');
+  assert.equal(entry.description, plugin.description);
+  for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
+  assert.match(plugin.description, /mental-model/);
+});
+
+const skillTexts = () => Object.keys(SKILL_LIMITS).map((n) => [n, readSkill(n).text]);
+
+test('every factory verb the skills name exists in the verb table', async () => {
+  const { verbs } = await import('../lib/verbs.mjs');
+  for (const [name, text] of skillTexts()) {
+    const named = [...text.matchAll(/\bfactory ([a-z][a-z-]*)/g)].map((m) => m[1]);
+    assert.ok(named.length > 0, name);
+    for (const v of named) assert.ok(Object.hasOwn(verbs, v), `${name} names factory ${v}, which is not a verb`);
+  }
+});
+
+test('every agent the skills name exists and is written in the namespaced form', () => {
+  for (const [name, text] of skillTexts()) {
+    for (const m of text.matchAll(/ak-skills:([a-z][a-z-]*)/g)) assert.ok(existsSync(join(AGENTS_DIR, `${m[1]}.md`)), `${name} names ak-skills:${m[1]}`);
+    for (const agent of NAMES) assert.ok(!new RegExp(`\`${agent}\``).test(text), `${name} names \`${agent}\` without its namespace`);
+  }
+  assert.match(readSkill('factory-spec').text, /`ak-skills:searcher`/);
+  assert.match(readSkill('factory-spec').text, /`ak-skills:spec-reviewer`/);
+  assert.match(readSkill('factory-spec').text, /`ak-skills:planner`/);
+});
+
+test('neither skill uses ${CLAUDE_PLUGIN_ROOT}', () => {
+  for (const [name, text] of skillTexts()) assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), name);
+});

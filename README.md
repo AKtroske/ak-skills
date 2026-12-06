@@ -18,6 +18,8 @@ This repository is a Claude Code **marketplace** containing one plugin,
 | Type | Name | What it does |
 |------|------|--------------|
 | Skill | **mental-model** | Builds deep understanding of code through structured teaching + an adaptive quiz. Analyzes a branch diff, PR, directory, or whole repo; teaches with ASCII diagrams + bite-sized notes; then runs a Leitner-system spaced-repetition quiz. |
+| Skill | **factory-spec** | Turns a product request into a locked spec for a Factory run, in conversation with you. |
+| Skill | **factory-run** | Carries out a locked Factory run, unattended, and opens a pull request. |
 
 The agents under [`ak-skills/agents/`](ak-skills/agents/) serve Factory runs.
 
@@ -45,6 +47,34 @@ insight), then quizzes you with a three-round Leitner box system — promoting
 notes you know and re-teaching the ones you miss — and finally offers to save
 your notes for later.
 
+## Factory
+
+Factory turns a request into a reviewed pull request in two stages. In the spec stage you and
+Claude write the behaviour, its scenarios and their checks, close the gaps reviewers find, and
+lock the spec once you approve its page. In the run stage a fresh session plans tasks, has
+agents build and review each one against its checks, runs a final pass, and opens a pull request
+with the evidence, asking nobody anything on the way.
+
+```
+/factory-spec <request>   # spec stage: a conversation that ends with a locked run id
+/factory-run <run-id>     # run stage: unattended, in a new session
+```
+
+Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
+per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
+commands, `pull_request` (the command that pushes and opens the pull request), and optionally
+`models`, `plan`, `review` and `context`. This repository's own profile is at
+[`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
+`~/.factory` (or `$FACTORY_HOME`).
+
+A run ends in one of three states: **verified** (every scenario's evidence counted at the head
+commit; a ready pull request), **needs-human** (decisions made without you or work left
+outstanding; a draft pull request that lists them), or **blocked** (no pull request).
+`factory permissions` prints allow rules for an unattended run; you add them to your own
+settings. The run's guard is a seatbelt, not a sandbox: see [factory guard](#factory-guard).
+The full design is in
+[docs/superpowers/specs/2026-12-05-factory-loop-design.html](docs/superpowers/specs/2026-12-05-factory-loop-design.html).
+
 ## Layout
 
 ```
@@ -53,7 +83,11 @@ ak-skills/                       # marketplace (this repo)
   ak-skills/                     # the plugin
     .claude-plugin/plugin.json
     skills/mental-model/SKILL.md
+    skills/factory-spec/SKILL.md
+    skills/factory-run/SKILL.md
     agents/                      # Factory agents
+    factory/                     # the factory CLI, checklists and tests
+  .factory/profile.json          # this repository's Factory profile
 ```
 
 ## License
