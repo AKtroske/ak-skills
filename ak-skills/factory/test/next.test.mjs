@@ -606,3 +606,29 @@ test('a task id read from tasks.json that is not a task id is refused before any
   assert.equal(a.agent, 'planner', 'validation catches it first');
   assert.ok(!existsSync(join(runDir, '..', 'evil')));
 });
+
+test('a failing scenario with no item in a triage that leads to the gate is outstanding as not triaged', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park', 'S-1')] });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  const out = readJ(join(runDir, 'final', 'outstanding.json'));
+  assert.deepEqual(out.map((o) => o.scenario), ['S-1', 'S-2']);
+  assert.equal(out[1].text, 'not triaged');
+});
+
+test('a halt triage and a failed round at the repair limit also list untriaged failures', () => {
+  const a = setup();
+  done(a.runDir, 'T-001');
+  putJson(join(a.runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-3']));
+  putJson(join(a.runDir, 'final', 'triage-1.json'), { items: [item('halt', 'S-1')] });
+  assert.match(nextAction(a.runDir).command, /^factory gate /);
+  assert.deepEqual(readJ(join(a.runDir, 'final', 'outstanding.json')).map((o) => [o.scenario, o.text]), [['S-3', 'not triaged']]);
+
+  const b = setup([task('T-001')], { limits: { repair_rounds: 0 } });
+  done(b.runDir, 'T-001');
+  putJson(join(b.runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1']));
+  assert.match(nextAction(b.runDir).command, /^factory gate /);
+  assert.deepEqual(readJ(join(b.runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: null, where: [], text: 'not triaged' }]);
+});

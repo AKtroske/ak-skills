@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, startRun, factoryHome } from './runs.mjs';
@@ -17,6 +18,9 @@ import { statusInfo, statusText } from './status.mjs';
 import { renderPage } from './render.mjs';
 
 import { allowRules } from './permissions.mjs';
+
+// The gap-review checklists that ship with the plugin, beside the CLI.
+const CHECKLISTS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'checklists');
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 export class Exit extends Error {
@@ -55,7 +59,7 @@ export const verbs = {
     const root = git(cwd, 'rev-parse', '--show-toplevel');
     loadProfile(root);
     const { runId, runDir } = createRun({ cwd: root, request: flags.request });
-    return { run_id: runId, run_dir: runDir };
+    return { run_id: runId, run_dir: runDir, checklists: CHECKLISTS_DIR };
   },
   validate({ flags, positionals }) {
     if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');
@@ -148,8 +152,9 @@ export const verbs = {
   gate({ flags }) {
     const runDir = resolveRun(flags.run);
     if (!existsSync(join(runDir, 'lock.json'))) throw new Error('run is not locked');
-    const next = writeGate(runDir);
-    return { state: loadRun(runDir).end_state, next };
+    const report = {};
+    const next = writeGate(runDir, report);
+    return { state: loadRun(runDir).end_state, next, ...report };
   },
   status({ flags }) {
     const runDir = resolveRun(flags.run);

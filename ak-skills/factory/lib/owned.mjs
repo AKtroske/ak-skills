@@ -7,8 +7,9 @@ export const OWNED_RUN_FILES = [
   'decisions.md', 'outstanding.md', 'pr-body.md', 'facts.json', 'gaps.json', 'spec.html',
 ];
 
-// Packets the CLI assembles at the top of the run folder for the planner and the decider.
-export const OWNED_RUN_PATTERNS = [/^(planner|decider)-[\w.-]+\.md$/];
+// Packets the CLI assembles at the top of the run folder for the planner and the decider, and
+// the cached output of the profile's context command.
+export const OWNED_RUN_PATTERNS = [/^(planner|decider)-[\w.-]+\.md$/, /^context-[0-9a-f]{16}\.md$/];
 
 // Folders the CLI fills: final-round results and logs, and the evidence the checkers record.
 export const OWNED_RUN_DIRS = ['final', 'evidence'];

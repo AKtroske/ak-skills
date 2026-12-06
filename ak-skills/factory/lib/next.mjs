@@ -237,37 +237,55 @@ function outstanding(runDir, c) {
       }
     }
   }
-  const path = join(runDir, 'final', 'outstanding.json');
-  if (JSON.stringify(readJson(path)) !== JSON.stringify(out)) writeJsonAtomic(path, out);
   return out;
+}
+
+// The scenarios that failed in round `n` and that neither the list so far nor the latest triage
+// names. Called only on the way to the gate, so nothing else will ever look at them.
+function untriaged(runDir, n, listed, t) {
+  const named = new Set(listed.map((o) => o.scenario));
+  for (const item of t > 0 ? readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [] : []) named.add(item?.scenario);
+  const round = readJson(join(runDir, 'final', `round-${n}.json`));
+  return (round?.results ?? []).filter((r) => r?.result === 'fail' && !named.has(r.id))
+    .map((r) => ({ round: n, scenario: r.id, cause: null, where: [], text: 'not triaged' }));
 }
 
 function finalAction(runDir, c) {
   const t = triageFiles(runDir).length;
+  const listed = t > 0 ? outstanding(runDir, c) : [];
+  // `failedRound` is set when the action leads to the gate: the round whose failures go with it.
+  const { action, failedRound } = finalStep(runDir, c, t, listed);
+  const all = failedRound ? [...listed, ...untriaged(runDir, failedRound, listed, t)] : listed;
+  const path = join(runDir, 'final', 'outstanding.json');
+  if ((t > 0 || all.length) && JSON.stringify(readJson(path)) !== JSON.stringify(all)) writeJsonAtomic(path, all);
+  return action;
+}
+
+function finalStep(runDir, c, t, parked) {
   const r = t + 1;
   const roundFile = join(runDir, 'final', `round-${r}.json`);
-  const parked = t > 0 ? outstanding(runDir, c) : [];
+  const step = (action, failedRound = null) => ({ action, failedRound });
   if (t > 0 && !existsSync(roundFile)) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
     if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
-      return plannerAction(runDir, c, 'repair', null, t);
+      return step(plannerAction(runDir, c, 'repair', null, t));
     }
     const stop = items.find((i) => i.action === 'halt');
-    if (stop) return halt(runDir, 'triage', stop.scenario);
+    if (stop) return step(halt(runDir, 'triage', stop.scenario), t);
     // Nothing was sent to repair, so another round would check unchanged code.
-    if (!items.some((i) => i.action === 'repair')) return gate(runDir);
+    if (!items.some((i) => i.action === 'repair')) return step(gate(runDir), t);
   }
   const round = readJson(roundFile);
-  if (!round) return execAction(factoryCmd(runDir, 'check', '--final'), 'check');
-  if (round.verdict === 'pass') return gate(runDir);
-  if (round.verdict === 'blocked') return halt(runDir, 'blocked', `final round ${r}`);
+  if (!round) return step(execAction(factoryCmd(runDir, 'check', '--final'), 'check'));
+  if (round.verdict === 'pass') return step(gate(runDir));
+  if (round.verdict === 'blocked') return step(halt(runDir, 'blocked', `final round ${r}`));
   const failing = failingIds(round);
-  if (failing.length && failing.every((id) => parked.some((p) => p.scenario === id))) return gate(runDir);
+  if (failing.length && failing.every((id) => parked.some((p) => p.scenario === id))) return step(gate(runDir));
   if (t < c.profile.limits.repair_rounds) {
     const packet = buildDeciderPacket(runDir, { kind: 'triage', round: r });
-    return dispatch('decider', c.profile.models.strong, packet, null, null, factoryCmd(runDir, 'record', 'triage', '--round', r));
+    return step(dispatch('decider', c.profile.models.strong, packet, null, null, factoryCmd(runDir, 'record', 'triage', '--round', r)));
   }
-  return gate(runDir);
+  return step(gate(runDir), r);
 }
 
 // ---- The plan ----

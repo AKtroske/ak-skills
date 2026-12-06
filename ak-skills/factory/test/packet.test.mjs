@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
@@ -223,10 +223,13 @@ const ODD = "docs/it's here.md";
 function pathsRun() {
   const r = setup({ profile: ECHO_ARGS });
   const root = loadRun(r.runDir).repo_root;
-  put(root, 'src/a.js', 'a\n');
-  put(root, 'lib/b.js', 'b\n');
-  put(root, ODD, 'odd\n');
-  mkdirSync(join(root, 'src', 'dir'), { recursive: true });
+  // In both trees: design mode looks paths up in the repository, the others in the worktree.
+  for (const at of [root, r.worktree]) {
+    put(at, 'src/a.js', 'a\n');
+    put(at, 'lib/b.js', 'b\n');
+    put(at, ODD, 'odd\n');
+    mkdirSync(join(at, 'src', 'dir'), { recursive: true });
+  }
   return { ...r, root };
 }
 
@@ -369,4 +372,63 @@ test('packet --rung without a positive integer is refused', () => {
     assert.match(r.stderr, /--rung/);
   }
   assert.equal(factory(['packet', 'T-001', '--attempt', '1', '--run', runDir, '--rung', '2']).code, 0);
+});
+
+// ---- Caching and the worktree (review fixes) ----
+
+// A context command that appends a line to `counter` each time it runs, then prints its args.
+const counting = (counter) => ({ ...BASE_PROFILE, context: `f() { echo ran >> ${counter}; printf '[%s]\\n' "$@"; }; f` });
+const runs = (counter) => (existsSync(counter) ? read(counter).split('\n').filter(Boolean).length : 0);
+
+test('the context command runs once per command and path list; a rebuilt packet reuses the cached output', async () => {
+  const { isFactoryOwned } = await import('../lib/owned.mjs');
+  const counter = join(mkdtempSync(join(tmpdir(), 'ctx-count-')), 'n');
+  const { runDir } = setup({ profile: counting(counter) });
+  put(runDir, 'grounding.md', '- `src/keep.txt:1` the kept file\n');
+  const first = read(buildPlannerPacket(runDir, 'design'));
+  const second = read(buildPlannerPacket(runDir, 'design'));
+  assert.equal(runs(counter), 1);
+  assert.equal(first, second);
+  assert.deepEqual(argsOf(second), ['src/keep.txt']);
+  const cached = readdirSync(runDir).filter((f) => /^context-/.test(f));
+  assert.equal(cached.length, 1);
+  assert.ok(isFactoryOwned(cached[0]), `${cached[0]} is factory-owned`);
+  // Another path list is another key.
+  put(loadRun(runDir).repo_root, 'src/other.txt', 'o\n');
+  put(runDir, 'grounding.md', '- `src/keep.txt:1` kept\n- `src/other.txt` other\n');
+  assert.deepEqual(argsOf(read(buildPlannerPacket(runDir, 'design'))), ['src/keep.txt', 'src/other.txt']);
+  assert.equal(runs(counter), 2);
+});
+
+test('a failed context command is not cached', () => {
+  const counter = join(mkdtempSync(join(tmpdir(), 'ctx-count-')), 'n');
+  const { runDir } = setup({ profile: { ...BASE_PROFILE, context: `f() { echo ran >> ${counter}; exit 4; }; f` } });
+  put(runDir, 'grounding.md', 'src/keep.txt\n');
+  buildPlannerPacket(runDir, 'design');
+  buildPlannerPacket(runDir, 'design');
+  assert.equal(runs(counter), 2);
+});
+
+test('a path that starts with - is passed as ./<path>', () => {
+  const { runDir, root } = pathsRun();
+  put(root, '-dash.md', 'x\n');
+  put(runDir, 'grounding.md', '- `-dash.md` a file named like an option\n- `src/a.js` the handler\n');
+  assert.deepEqual(argsOf(read(buildPlannerPacket(runDir, 'design'))), ['./-dash.md', 'src/a.js']);
+});
+
+test('tasks and repair packets look paths up in the worktree and run the command there; design uses the repository root', () => {
+  const r = setup({ profile: { ...BASE_PROFILE, context: "f() { pwd; printf '[%s]\\n' \"$@\"; }; f" } });
+  const root = loadRun(r.runDir).repo_root;
+  put(root, 'only-root.js', 'r\n');
+  put(r.worktree, 'only-tree.js', 't\n');
+  put(r.runDir, 'design.md', '# Design\n\n## A-1 One\nServes: S-1\nFiles: only-root.js, only-tree.js\n\nstatus: complete\n');
+  const tasksText = read(buildPlannerPacket(r.runDir, 'tasks'));
+  assert.deepEqual(argsOf(tasksText), ['only-tree.js']);
+  assert.ok(contextOf(tasksText).includes(realpathSync(r.worktree)));
+  putJson(r.runDir, 'final/triage-1.json', { items: [{ scenario: 'S-1', cause: 'code', action: 'repair', where: ['only-tree.js'], text: 't' }] });
+  assert.deepEqual(argsOf(read(buildPlannerPacket(r.runDir, 'repair', { round: 1 }))), ['only-tree.js']);
+  put(r.runDir, 'grounding.md', '- `only-root.js` root\n- `only-tree.js` tree\n');
+  const designText = read(buildPlannerPacket(r.runDir, 'design'));
+  assert.deepEqual(argsOf(designText), ['only-root.js']);
+  assert.ok(contextOf(designText).includes(realpathSync(root)));
 });

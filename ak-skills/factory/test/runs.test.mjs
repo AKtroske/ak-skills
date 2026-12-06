@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { tmpRepo, factory, BASE_PROFILE } from './helpers.mjs';
 import { readJson, writeJsonAtomic, proseComplete } from '../lib/fsx.mjs';
@@ -136,4 +137,14 @@ test('a pull_request template with a placeholder that is not a whole shell word 
   }
   const ok = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: '{title}' });
   assert.doesNotThrow(() => loadProfile(ok));
+});
+
+test('init names the plugin checklist directory by absolute path', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const r = factory(['init', '--request', 'Checklists'], { cwd: repo });
+  assert.equal(r.code, 0, r.stderr);
+  const expected = join(dirname(fileURLToPath(import.meta.url)), '..', 'checklists');
+  assert.equal(r.json.checklists, expected);
+  assert.ok(isAbsolute(r.json.checklists));
+  for (const n of ['experience', 'checks', 'technical']) assert.ok(existsSync(join(r.json.checklists, `${n}.md`)), n);
 });

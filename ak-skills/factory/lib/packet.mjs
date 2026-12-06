@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -234,20 +235,33 @@ function contextFiles(runDir, root, mode, round) {
   return repoFiles(root, tokens);
 }
 
-// Runs the profile's context command from the repository root with each file as its own
-// argument, and returns the section body: what it printed, or, when it failed, its exit code and
-// the last lines it printed. The packet is built either way. With no files the command is not
-// run. Output goes through a temporary file, never into the run folder.
-function repositoryContext(cmd, cwd, files) {
+// The file a context command's output is cached in: one per command and path list.
+export function contextCacheName(cmd, files) {
+  const key = createHash('sha256').update(JSON.stringify([cmd, [...files].sort()])).digest('hex').slice(0, 16);
+  return `context-${key}.md`;
+}
+
+// Runs the profile's context command from `cwd` with each file as its own argument, and returns
+// the section body: what it printed, or, when it failed, its exit code and the last lines it
+// printed. The packet is built either way. With no files the command is not run. A body from a
+// run that succeeded is cached in the run folder, keyed by the command and the path list, and a
+// later build with the same key reuses it; a failure is not cached, so the next build runs the
+// command again. The command's raw output goes through a temporary file.
+function repositoryContext(runDir, cmd, cwd, files) {
   if (!files.length) return 'There were no files to look up, so the context command was not run.';
+  const cache = join(runDir, contextCacheName(cmd, files));
+  if (existsSync(cache)) return readFileSync(cache, 'utf8');
   const given = files.slice(0, CONTEXT_PATH_LIMIT);
   const head = files.length > given.length
     ? `The context command was given ${given.length} of ${files.length} files; the list was cut.\n\n`
     : `The context command was given ${given.length} file${given.length === 1 ? '' : 's'}.\n\n`;
+  // A path that starts with `-` would be read as an option.
+  const args = given.map((f) => (f.startsWith('-') ? `./${f}` : f));
   const dir = mkdtempSync(join(tmpdir(), 'factory-context-'));
+  let body;
   try {
     const log = join(dir, 'out.log');
-    const r = execShell(`${cmd} ${given.map(shellQuote).join(' ')}`, { cwd, logPath: log, timeoutS: ENV_COMMAND_LIMIT_S });
+    const r = execShell(`${cmd} ${args.map(shellQuote).join(' ')}`, { cwd, logPath: log, timeoutS: ENV_COMMAND_LIMIT_S });
     if (r.exit !== 0) {
       const why = r.timedOut ? `timed out after ${ENV_COMMAND_LIMIT_S} s` : `failed with exit code ${r.exit}`;
       const tail = tailLines(log, 20);
@@ -257,11 +271,12 @@ function repositoryContext(cmd, cwd, files) {
     let text = buf.subarray(0, CONTEXT_OUTPUT_LIMIT).toString('utf8');
     const cut = buf.length > CONTEXT_OUTPUT_LIMIT;
     if (cut) text = text.replace(/\uFFFD+$/, '');
-    if (!text.trim()) return `${head}It printed nothing.`;
-    return `${head}${fence(text)}${cut ? `\n\nThe output was cut at ${CONTEXT_OUTPUT_LIMIT} bytes.` : ''}`;
+    body = text.trim() ? `${head}${fence(text)}${cut ? `\n\nThe output was cut at ${CONTEXT_OUTPUT_LIMIT} bytes.` : ''}` : `${head}It printed nothing.`;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  writeTextAtomic(cache, body);
+  return body;
 }
 
 const SIZE_RULE = (limit) => `A task is the smallest slice that has its own check. If you cannot list \`touches\`, the task is too vague: split it. Keep \`touches\` to at most ${limit} entries.`;
@@ -304,8 +319,11 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     );
   }
   if (profile.context) {
-    const files = contextFiles(runDir, run.repo_root, mode, extra.round);
-    parts.push(section('Repository context', repositoryContext(profile.context, run.repo_root, files)));
+    // The design is made against the repository; tasks and repairs against the run's worktree,
+    // where earlier tasks of the run have already added and changed files.
+    const where = mode !== 'design' && run.worktree ? run.worktree : run.repo_root;
+    const files = contextFiles(runDir, where, mode, extra.round);
+    parts.push(section('Repository context', repositoryContext(runDir, profile.context, where, files)));
   }
   parts.push(section('Return', `When done, return JSON in this shape:\n\n${fence(PLANNER, 'json')}`));
   const path = at(`${name}.md`);

@@ -8,6 +8,7 @@ import { loadTasks } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditCtx, onBranchAt } from './git.mjs';
 import { execShell } from './check.mjs';
+import { renderPage } from './render.mjs';
 
 const STOP_TIMEOUT_S = 120;
 const COUNTED = new Set(['pass', 'flaky']);
@@ -177,10 +178,12 @@ function stopEnvironments(run, profile) {
   }
 }
 
-// Decides the end state, writes outstanding.md and pr-body.md, stops the environments, and
-// records the end state. It never pushes and never opens a pull request. A second call on a
-// finished run changes nothing and returns the same action.
-export function writeGate(runDir) {
+// Decides the end state, writes outstanding.md and pr-body.md, stops the environments, records
+// the end state and renders the run page again, so it shows the decisions made during the run.
+// A page that cannot be rendered never fails the gate: its error is set on `report.render_error`.
+// It never pushes and never opens a pull request. A second call on a finished run changes
+// nothing and returns the same action.
+export function writeGate(runDir, report = {}) {
   const run = loadRun(runDir);
   if (run.end_state) return finishedAction(runDir);
   const g = computeGate(runDir);
@@ -188,5 +191,9 @@ export function writeGate(runDir) {
   if (g.state !== 'blocked') writeTextAtomic(join(runDir, 'pr-body.md'), prBody(g));
   stopEnvironments(run, loadProfile(run.repo_root));
   saveRun(runDir, { ...loadRun(runDir), end_state: g.state, stage: 'done' });
+  try { renderPage(runDir); } catch (e) {
+    process.stderr.write(`render: ${e.message}\n`);
+    report.render_error = e.message;
+  }
   return finishedAction(runDir);
 }

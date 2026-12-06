@@ -360,3 +360,23 @@ test('status prints the error in place of the lock line when lock.json is corrup
   assert.match(text, /lock: /);
   assert.match(text, /JSON|Unexpected|Expected/);
 });
+
+test('the gate re-renders the run page, so it shows the decisions made during the run', () => {
+  const { runDir } = setup();
+  appendDecision(runDir, 'Use polling', 'PAGE-DECISION-TEXT', []);
+  const r = factory(['gate', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.render_error, undefined);
+  assert.ok(read(join(runDir, 'spec.html')).includes('PAGE-DECISION-TEXT'));
+});
+
+test('a page that cannot be rendered does not fail the gate; the output says why', () => {
+  const { runDir } = setup();
+  mkdirSync(join(runDir, 'spec.html'), { recursive: true });
+  writeFileSync(join(runDir, 'spec.html', 'x'), 'x');
+  const r = factory(['gate', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.state, 'verified');
+  assert.equal(r.json.next.action, 'open_pr');
+  assert.equal(typeof r.json.render_error, 'string');
+});
