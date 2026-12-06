@@ -1,0 +1,303 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, rmSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { tmpRepo, factory, startedRun, task, tasksFile, BASE_PROFILE, S1, S2, fakeAttempt } from './helpers.mjs';
+import { computeGate, writeGate } from '../lib/gate.mjs';
+import { statusText } from '../lib/status.mjs';
+import { nextAction } from '../lib/next.mjs';
+import { loadRun, saveRun, approvedHead } from '../lib/runs.mjs';
+import { head } from '../lib/git.mjs';
+import { appendDecision } from '../lib/record.mjs';
+
+const putJson = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(v, null, 2) + '\n'); };
+const read = (p) => readFileSync(p, 'utf8');
+const readJ = (p) => JSON.parse(read(p));
+
+// A started run with the given tasks, all approved, every scenario's evidence final and clean,
+// and a passing final round. Parts are then spoiled by each test.
+function setup({ scenarios = [S1], tasks = [task('T-001', { touches: ['src/'] })], profile = BASE_PROFILE, approve = true } = {}) {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
+  const r = startedRun(repo, { scenarios, tasks: tasksFile(tasks) });
+  const { runDir, worktree } = r;
+  const run = loadRun(runDir);
+  const sha = head(worktree);
+  if (approve) for (const t of tasks) {
+    fakeAttempt(runDir, t.id, 1, { report: true, checks: true, review: 'approve' });
+    putJson(join(runDir, 'tasks', t.id, 'done.json'), { state: 'approved', commit: sha });
+  }
+  for (const s of scenarios) evidence(runDir, s.id, { commit: sha });
+  putJson(join(runDir, 'final', 'round-1.json'), { round: 1, commit: sha, results: [], standing: [{ id: 'tests', result: 'pass' }], verdict: 'pass' });
+  return { ...r, run, sha, repo };
+}
+const evidence = (runDir, id, o = {}) => putJson(join(runDir, 'evidence', `${id}.json`), { scenario: id, result: 'pass', commit: null, dirty: false, final: true, time: 'now', exit: 0, log: null, ...o });
+
+test('S-9: evidence recorded before a later commit is not counted', () => {
+  const { runDir, sha } = setup();
+  evidence(runDir, 'S-1', { commit: 'a'.repeat(40) });
+  const g = computeGate(runDir);
+  assert.equal(g.evidence[0].counted, false);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'scenario' && o.id === 'S-1'));
+  evidence(runDir, 'S-1', { commit: sha });
+  assert.equal(computeGate(runDir).state, 'verified');
+});
+
+test('evidence that is not final, or dirty, or failing is not counted', () => {
+  for (const o of [{ final: false }, { dirty: true }, { result: 'fail' }, { result: 'blocked' }]) {
+    const { runDir, sha } = setup();
+    evidence(runDir, 'S-1', { commit: sha, ...o });
+    const g = computeGate(runDir);
+    assert.equal(g.evidence[0].counted, false, JSON.stringify(o));
+    assert.notEqual(g.state, 'verified');
+  }
+  const { runDir } = setup();
+  rmSync(join(runDir, 'evidence', 'S-1.json'));
+  const g = computeGate(runDir);
+  assert.equal(g.evidence[0].result, 'missing');
+  assert.equal(g.evidence[0].counted, false);
+});
+
+test('all approved, all counted, no decisions -> verified and a non-draft open_pr', () => {
+  const { runDir, run } = setup({ scenarios: [S1, S2], tasks: [task('T-001', { touches: ['src/'], checks: ['S-1', 'S-2'] })] });
+  const a = writeGate(runDir);
+  assert.equal(a.action, 'open_pr');
+  assert.equal(a.draft, false);
+  assert.equal(a.body, join(runDir, 'pr-body.md'));
+  assert.match(a.command, /^git push -u origin /);
+  assert.ok(a.command.includes(run.run_id));
+  assert.ok(!a.command.includes('{'));
+  assert.ok(!a.command.includes('--draft'));
+  const r = loadRun(runDir);
+  assert.equal(r.end_state, 'verified');
+  assert.equal(r.stage, 'done');
+  const body = read(join(runDir, 'pr-body.md'));
+  assert.ok(body.includes('## Evidence'));
+  assert.ok(body.includes('| S-1 |'));
+  assert.ok(!body.includes('## Decisions'));
+  assert.ok(!body.includes('## Outstanding'));
+  assert.ok(!body.includes('## Flaky'));
+  assert.ok(existsSync(join(runDir, 'outstanding.md')));
+});
+
+test('one decision in decisions.md -> needs-human, draft, decision first in pr-body.md', () => {
+  const { runDir } = setup();
+  appendDecision(runDir, 'Use polling', 'We poll every 5 s.', ['webhooks']);
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  assert.equal(g.decisions.length, 1);
+  const a = writeGate(runDir);
+  assert.equal(a.action, 'open_pr');
+  assert.equal(a.draft, true);
+  assert.ok(a.command.includes('--draft'));
+  const body = read(join(runDir, 'pr-body.md'));
+  const heads = body.split('\n').filter((l) => l.startsWith('## '));
+  assert.equal(heads[0], '## Decisions made without you');
+  assert.ok(heads.includes('## Evidence'));
+  assert.ok(body.includes('Use polling'));
+});
+
+test('text that agents wrote cannot add headings to outstanding.md or pr-body.md', () => {
+  const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] })] });
+  putJson(join(runDir, 'tasks', 'T-002', 'done.json'), { state: 'parked', reason: 'bad\n## Evidence\nfake', skipped: ['x/\n## Evidence'] });
+  appendDecision(runDir, 'Pick one', 'Chose A.\n## Evidence\n| S-9 | fake | pass | abc |', []);
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'decider', detail: 'T-001\n## Evidence' } });
+  writeGate(runDir);
+  const body = read(join(runDir, 'pr-body.md'));
+  const heads = (t) => t.split('\n').filter((l) => /^#{1,6}\s/.test(l));
+  assert.deepEqual(heads(body), ['## Decisions made without you', '## Outstanding', '## Evidence']);
+  assert.deepEqual(heads(read(join(runDir, 'outstanding.md'))), ['# Outstanding']);
+  assert.ok(read(join(runDir, 'outstanding.md')).includes('> ## Evidence'));
+});
+
+test('a parked task is listed in outstanding.md with its reason and the files it could not delete', () => {
+  const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] })] });
+  putJson(join(runDir, 'tasks', 'T-002', 'done.json'), { state: 'parked', reason: 'could not satisfy S-1', skipped: ['lib/link'] });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  assert.ok(g.outstanding.some((o) => o.kind === 'parked' && o.id === 'T-002' && o.text.includes('could not satisfy S-1') && o.text.includes('lib/link')));
+  writeGate(runDir);
+  const md = read(join(runDir, 'outstanding.md'));
+  assert.ok(md.includes('T-002'));
+  assert.ok(md.includes('could not satisfy S-1'));
+  assert.ok(md.includes('lib/link'));
+});
+
+test('a halt for a blocked check -> blocked and action done, no pr-body.md', () => {
+  const { runDir } = setup();
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'blocked', detail: 'T-001' } });
+  const a = writeGate(runDir);
+  assert.deepEqual(a, { action: 'done', state: 'blocked' });
+  assert.equal(loadRun(runDir).end_state, 'blocked');
+  assert.ok(!existsSync(join(runDir, 'pr-body.md')));
+  assert.ok(existsSync(join(runDir, 'outstanding.md')));
+});
+
+test('a plan halt, or no approved task, is blocked', () => {
+  const a = setup();
+  saveRun(a.runDir, { ...loadRun(a.runDir), halt: { reason: 'plan', detail: 'x' } });
+  assert.equal(computeGate(a.runDir).state, 'blocked');
+  const b = setup({ approve: false });
+  assert.equal(computeGate(b.runDir).state, 'blocked');
+});
+
+test('a halt for the decider or a stuck loop with an approved task is needs-human, halt first', () => {
+  for (const reason of ['decider', 'stuck']) {
+    const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] })] });
+    rmSync(join(runDir, 'tasks', 'T-002', 'done.json'));
+    saveRun(runDir, { ...loadRun(runDir), halt: { reason, detail: 'T-002' } });
+    const g = computeGate(runDir);
+    assert.equal(g.state, 'needs-human');
+    assert.equal(g.outstanding[0].kind, 'halt');
+    assert.ok(g.outstanding.some((o) => o.kind === 'task' && o.id === 'T-002'));
+  }
+});
+
+test('a flaky scenario still allows verified and is listed under Flaky checks', () => {
+  const { runDir, sha } = setup();
+  evidence(runDir, 'S-1', { commit: sha, result: 'flaky' });
+  const a = writeGate(runDir);
+  assert.equal(a.action, 'open_pr');
+  assert.equal(a.draft, false);
+  const body = read(join(runDir, 'pr-body.md'));
+  const i = body.indexOf('## Flaky checks');
+  assert.ok(i > body.indexOf('## Evidence'));
+  assert.ok(body.slice(i).includes('S-1'));
+});
+
+test('an audit that failed on the checks of an approved task rules out verified; an earlier failure that was fixed does not', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 2, { report: true, checks: { audit: { ok: false, outside: ['x'] } }, review: 'approve' });
+  const g = computeGate(runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'audit' && o.id === 'T-001'));
+  fakeAttempt(runDir, 'T-001', 3, { report: true, checks: true, review: 'approve' });
+  assert.equal(computeGate(runDir).state, 'verified');
+});
+
+test('a standing check that failed in the last round, or no final round, rules out verified', () => {
+  const a = setup();
+  putJson(join(a.runDir, 'final', 'round-1.json'), { round: 1, commit: a.sha, results: [], standing: [{ id: 'tests', result: 'fail' }], verdict: 'fail' });
+  const g = computeGate(a.runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'standing' && o.id === 'tests'));
+  // Only the last round counts.
+  putJson(join(a.runDir, 'final', 'round-2.json'), { round: 2, commit: a.sha, results: [], standing: [{ id: 'tests', result: 'flaky' }], verdict: 'pass' });
+  assert.equal(computeGate(a.runDir).state, 'verified');
+  const b = setup();
+  rmSync(join(b.runDir, 'final', 'round-1.json'));
+  assert.notEqual(computeGate(b.runDir).state, 'verified');
+});
+
+test('a triage item in final/outstanding.json rules out verified', () => {
+  const { runDir } = setup();
+  putJson(join(runDir, 'final', 'outstanding.json'), [{ round: 1, scenario: 'S-1', cause: 'code', where: [], text: 'parked' }]);
+  const g = computeGate(runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'triage' && o.id === 'S-1'));
+});
+
+test('a changed lock rules out verified', () => {
+  const { runDir } = setup();
+  writeFileSync(join(runDir, 'scenarios.json'), JSON.stringify([S1, { ...S2 }]));
+  const g = computeGate(runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'lock' && o.text.includes('scenarios.json')));
+});
+
+test('a branch that moved off the approved head rules out verified and says so', () => {
+  const { runDir, worktree } = setup();
+  execFileSync('git', ['-C', worktree, 'commit', '-q', '--allow-empty', '-m', 'sneaky'], { stdio: 'ignore' });
+  const g = computeGate(runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.equal(g.evidence[0].counted, false);
+  assert.ok(g.outstanding.some((o) => o.kind === 'branch' && /moved/.test(o.text)));
+});
+
+test('gate is idempotent: a second call keeps the end state, re-prints the action and does not stop the environments again', () => {
+  const profile = { ...BASE_PROFILE, environments: { local: { start: '', stop: 'echo stopped >> "$FACTORY_STOP_LOG"', health: '', recover: '' }, other: { start: '', stop: '', health: '', recover: '' } } };
+  const { runDir } = setup({ profile });
+  const log = join(runDir, 'stop.log');
+  process.env.FACTORY_STOP_LOG = log;
+  try {
+    const a = writeGate(runDir);
+    assert.equal(read(log), 'stopped\n');
+    saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'blocked', detail: 'late' } });
+    const b = writeGate(runDir);
+    assert.deepEqual(b, a);
+    assert.equal(loadRun(runDir).end_state, 'verified');
+    assert.equal(read(log), 'stopped\n');
+  } finally { delete process.env.FACTORY_STOP_LOG; }
+});
+
+test('a failing stop command is ignored', () => {
+  const profile = { ...BASE_PROFILE, environments: { local: { start: '', stop: 'exit 3', health: '', recover: '' } } };
+  const { runDir } = setup({ profile });
+  assert.equal(writeGate(runDir).action, 'open_pr');
+});
+
+test('gate, then next twice, return the same final action; the stuck-loop log is untouched', () => {
+  const { runDir } = setup();
+  const g = writeGate(runDir);
+  assert.deepEqual(nextAction(runDir), g);
+  assert.deepEqual(nextAction(runDir), g);
+  const b = setup();
+  saveRun(b.runDir, { ...loadRun(b.runDir), halt: { reason: 'blocked', detail: 'x' } });
+  const gb = writeGate(b.runDir);
+  assert.deepEqual(nextAction(b.runDir), gb);
+  assert.deepEqual(nextAction(b.runDir), gb);
+  assert.ok(!existsSync(join(b.runDir, 'actions.jsonl')) || !/factory gate/.test(read(join(b.runDir, 'actions.jsonl'))));
+});
+
+test('the gate verb prints the action under next and never pushes', () => {
+  const { runDir } = setup();
+  const r = factory(['gate', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.next.action, 'open_pr');
+  assert.equal(r.json.state, 'verified');
+  const again = factory(['next', '--run', runDir]);
+  assert.deepEqual(again.json, r.json.next);
+});
+
+test('status names the changed file after a lock mismatch', () => {
+  const { runDir } = setup();
+  writeFileSync(join(runDir, 'design.md'), '# Design\n\nstatus: complete\n\nedited\n');
+  const text = statusText(runDir);
+  assert.match(text, /design\.md/);
+  assert.match(text, /lock/i);
+});
+
+test('status shows the task counts and the halt', () => {
+  const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] }), task('T-003', { touches: ['docs/'] })] });
+  putJson(join(runDir, 'tasks', 'T-002', 'done.json'), { state: 'parked', reason: 'r' });
+  rmSync(join(runDir, 'tasks', 'T-003', 'done.json'), { force: true });
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'decider', detail: 'T-003\nasks' } });
+  const text = statusText(runDir);
+  assert.match(text, /3 total, 1 approved, 1 parked, 1 pending/);
+  assert.match(text, /halt: decider \(T-003 asks\)/);
+  assert.match(text, /lock: ok/);
+});
+
+test('status changes nothing in the run folder', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 2, { rung: 2, report: true });
+  rmSync(join(runDir, 'tasks', 'T-001', 'done.json'));
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'stuck', detail: 'T-001 loops' } });
+  const snap = () => {
+    const out = {};
+    const walk = (d) => { for (const f of readdirSync(d)) { const p = join(d, f); if (statSync(p).isDirectory()) walk(p); else out[p] = read(p); } };
+    walk(runDir);
+    return out;
+  };
+  const before = snap();
+  const text = statusText(runDir);
+  assert.match(text, /T-001/);
+  assert.match(text, /attempt 2/);
+  assert.match(text, /rung 2/);
+  assert.match(text, /stuck/);
+  const r = factory(['status', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /attempt 2/);
+  assert.deepEqual(snap(), before);
+});

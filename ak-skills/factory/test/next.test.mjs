@@ -77,8 +77,8 @@ test('an end state is done, and a halt goes to the gate', () => {
   const g = nextAction(runDir);
   assert.equal(g.action, 'exec');
   assert.match(g.command, /^factory gate /);
-  saveRun(runDir, { ...loadRun(runDir), end_state: 'verified' });
-  assert.deepEqual(nextAction(runDir), { action: 'done', state: 'verified' });
+  saveRun(runDir, { ...loadRun(runDir), end_state: 'blocked' });
+  assert.deepEqual(nextAction(runDir), { action: 'done', state: 'blocked' });
 });
 
 test('invalid tasks send the planner back with the errors; three failed validations halt the run', () => {

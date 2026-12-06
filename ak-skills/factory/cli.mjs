@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
@@ -14,6 +14,8 @@ import { approveTask, parkTask } from './lib/commit.mjs';
 import { checkTask, checkFinal, nextFinalRound, summarize } from './lib/check.mjs';
 import { nextAction, resumeRun } from './lib/next.mjs';
 import { appendLine } from './lib/fsx.mjs';
+import { writeGate } from './lib/gate.mjs';
+import { statusInfo, statusText } from './lib/status.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 class Exit extends Error {
@@ -152,6 +154,17 @@ const verbs = {
     const action = nextAction(runDir);
     if (action.action === 'refuse') throw new Exit(1, action, `refused: ${action.reason}${action.files.length ? `: ${action.files.join(', ')}` : ''}`);
     return action;
+  },
+  gate({ flags }) {
+    const runDir = resolveRun(flags.run);
+    if (!existsSync(join(runDir, 'lock.json'))) throw new Error('run is not locked');
+    const next = writeGate(runDir);
+    return { state: loadRun(runDir).end_state, next };
+  },
+  status({ flags }) {
+    const runDir = resolveRun(flags.run);
+    process.stdout.write(`${statusText(runDir)}\n`);
+    return statusInfo(runDir);
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);

@@ -20,7 +20,7 @@ const BLOCKED_EXIT = 75;
 // Runs `sh -c cmd` in its own process group with output going straight to a file.
 // The whole group is killed on timeout and, unless killGroupAfter is false (environment
 // commands may leave a server running), again afterwards, so nothing is left behind.
-function execShell(cmd, { cwd, logPath, append = false, timeoutS, killGroupAfter = true }) {
+export function execShell(cmd, { cwd, logPath, append = false, timeoutS, killGroupAfter = true }) {
   if (logPath) mkdirSync(dirname(logPath), { recursive: true });
   const fd = openSync(logPath ?? devNull, append ? 'a' : 'w');
   const started = Date.now();

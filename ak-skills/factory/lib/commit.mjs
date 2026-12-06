@@ -188,7 +188,7 @@ export function parkTask(runDir, taskId, reason) {
   const { pending_commit: pendingNow, ...unpended } = loadRun(runDir);
   if (pendingNow?.task === taskId) saveRun(runDir, unpended);
   const parked = [taskId];
-  writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason });
+  writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason, ...(skipped.length ? { skipped } : {}) });
   appendLog(runDir, logLine(runDir, task, 'parked', 0));
   for (const id of dependents(file.tasks, taskId)) {
     const doneFile = join(runDir, 'tasks', id, 'done.json');

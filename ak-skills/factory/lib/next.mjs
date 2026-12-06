@@ -8,6 +8,7 @@ import { loadTasks, validateTasks, checkTaskId } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
+import { finishedAction } from './gate.mjs';
 
 // Seconds an `exec` action may take. A check can run many commands; the rest are short.
 const EXEC_TIMEOUT_S = { check: 3600, other: 120 };
@@ -281,7 +282,7 @@ function decide(runDir) {
   if (!existsSync(join(runDir, 'lock.json'))) return { action: 'refuse', reason: 'run is not locked', files: [] };
   const lock = verifyLock(runDir);
   if (!lock.ok) return { action: 'refuse', reason: 'lock changed', files: lock.changed };
-  if (run.end_state) return { action: 'done', state: run.end_state };
+  if (run.end_state) return finishedAction(runDir);
   if (run.halt) return gate(runDir);
   if (run.stage === 'locked') return execAction(factoryCmd(runDir, 'start'));
   const profile = loadProfile(run.repo_root);

@@ -1,0 +1,40 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadRun } from './runs.mjs';
+import { verifyLock } from './lock.mjs';
+import { loadTasks } from './tasks.mjs';
+import { taskState } from './next.mjs';
+
+const oneLine = (s, max = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+// What a run looks like right now. Only reads: nothing in the run folder or the worktree changes.
+export function statusInfo(runDir) {
+  const run = loadRun(runDir);
+  const counts = { approved: 0, parked: 0, pending: 0 };
+  let inProgress = null;
+  const tasks = existsSync(join(runDir, 'tasks.json')) ? loadTasks(runDir).tasks : [];
+  for (const t of tasks) {
+    const s = taskState(runDir, t);
+    counts[s.state]++;
+    if (s.state === 'pending' && s.attempt > 0 && !inProgress) inProgress = { task: t.id, attempt: s.attempt, rung: s.rung };
+  }
+  let lockChanged = [];
+  const locked = existsSync(join(runDir, 'lock.json'));
+  if (locked) lockChanged = verifyLock(runDir).changed;
+  return {
+    run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
+    in_progress: inProgress, halt: run.halt ?? null, locked, lock_changed: lockChanged,
+  };
+}
+
+export function statusText(runDir) {
+  const s = statusInfo(runDir);
+  const lines = [`run ${s.run_id}`, `stage: ${s.stage}${s.end_state ? ` (${s.end_state})` : ''}`];
+  lines.push(`tasks: ${s.total_tasks} total, ${s.tasks.approved} approved, ${s.tasks.parked} parked, ${s.tasks.pending} pending`);
+  if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
+  if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
+  if (!s.locked) lines.push('lock: not locked');
+  else if (s.lock_changed.length) lines.push(`lock: CHANGED since locking: ${s.lock_changed.join(', ')}`);
+  else lines.push('lock: ok');
+  return lines.join('\n');
+}
