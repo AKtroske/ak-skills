@@ -157,7 +157,7 @@ export function approveTask(runDir, taskId) {
   // Commit exactly the tree that was checked, without hooks: commit-tree makes the commit, the
   // old-value update-ref of the run branch fails if it moved, and reset brings the real index in line.
   const ctx = auditCtx(run);
-  const commit = gitHookless(ctx, ['commit-tree', tree, '-p', since, '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`]);
+  const commit = gitHookless(ctx, ['commit-tree', '--no-gpg-sign', tree, '-p', since, '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`]);
   gitHookless(ctx, ['update-ref', `refs/heads/${run.branch}`, commit, since]);
   gitHookless(ctx, ['reset', '-q']);
   return finishApproval(runDir, task, commit);
@@ -183,7 +183,7 @@ export function parkTask(runDir, taskId, reason) {
   const patch = parkPatch(run);
   // A repeat after a crash finds the tree already clean; it must not blank the saved patch.
   if (patch || !existsSync(patchPath)) writeTextAtomic(patchPath, patch);
-  restoreWorktree(run);
+  const { skipped } = restoreWorktree(run);
   const { pending_commit: pendingNow, ...unpended } = loadRun(runDir);
   if (pendingNow?.task === taskId) saveRun(runDir, unpended);
   const parked = [taskId];
@@ -196,5 +196,5 @@ export function parkTask(runDir, taskId, reason) {
     appendLog(runDir, logLine(runDir, file.tasks.find((t) => t.id === id), 'parked', 0));
     parked.push(id);
   }
-  return { parked };
+  return { parked, skipped };
 }

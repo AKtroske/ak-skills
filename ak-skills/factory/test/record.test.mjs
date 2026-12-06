@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, rmSync, unlinkSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { tmpRepo, factory, startedRun, task, tasksFile } from './helpers.mjs';
 import { extractJson, recordResult } from '../lib/record.mjs';
 import { approveTask, parkTask } from '../lib/commit.mjs';
@@ -443,4 +444,37 @@ test('a crash between done.json and clearing pending_commit does not block the n
   writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...loadRun(runDir), pending_commit: { task: 'T-001', parent: base, tree: sh(worktree, 'rev-parse', `${commit}^{tree}`) } }));
   assert.deepEqual(approveTask(runDir, 'T-001'), { commit });
   assert.equal(loadRun(runDir).pending_commit, undefined);
+});
+
+test('park leaves an approved file that was only removed from the index', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  sh(worktree, 'rm', '-q', '--cached', 'src/keep.txt');
+  put(worktree, 'src/new.js');
+  parkTask(runDir, 'T-001', 'r');
+  assert.equal(readFileSync(join(worktree, 'src/keep.txt'), 'utf8'), 'keep\n');
+  assert.deepEqual(changedFiles(worktree, loadRun(runDir).approved_head), []);
+  assert.equal(existsSync(join(worktree, 'src/new.js')), false);
+});
+
+test('park never deletes through a symlink the reset restores', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'factory-outside-'));
+  writeFileSync(join(outside, 'new.txt'), 'OUTSIDE\n');
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' });
+  symlinkSync(outside, join(repo, 'link'));
+  sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'link');
+  const { runDir, worktree } = startedRun(repo, { tasks: tasksFile([task('T-001', { touches: ['src/', 'link/'] })]) });
+  unlinkSync(join(worktree, 'link'));
+  put(worktree, 'link/new.txt', 'worker\n');
+  const r = parkTask(runDir, 'T-001', 'r');
+  assert.equal(readFileSync(join(outside, 'new.txt'), 'utf8'), 'OUTSIDE\n');
+  assert.ok(lstatSync(join(worktree, 'link')).isSymbolicLink());
+  assert.ok(Array.isArray(r.skipped));
+});
+
+test('approve survives a local commit-signing config', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] })]));
+  sh(worktree, 'config', 'commit.gpgsign', 'true');
+  sh(worktree, 'config', 'gpg.program', '/nonexistent/gpg');
+  put(worktree, 'src/a.js');
+  assert.ok(approve(runDir, 'T-001').commit);
 });

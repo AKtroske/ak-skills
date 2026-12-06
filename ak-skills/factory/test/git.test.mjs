@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, seedRun, startedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
 import { head, changedFiles, diffOf } from '../lib/git.mjs';
 import { tmpdir } from 'node:os';
-import { chmodSync } from 'node:fs';
+import { chmodSync, statSync, utimesSync } from 'node:fs';
 import { loadRun } from '../lib/runs.mjs';
 import { auditTask } from '../lib/audit.mjs';
 
@@ -394,4 +394,23 @@ test('start refuses a worktree that sits on another branch', () => {
   const r = factory(['start', '--run', runDir]);
   assert.equal(r.code, 1);
   assert.match(r.stderr, /branch/);
+});
+
+test('weakened stat settings cannot hide a same-size edit whose mtime was put back', () => {
+  const repo = tmpRepo({ 'src/keep.txt': 'aaaa\n' });
+  const { worktree } = startedRun(repo, { tasks: T });
+  const base = head(worktree);
+  const old = new Date(Date.now() - 3600_000);
+  utimesSync(join(worktree, 'src/keep.txt'), old, old);
+  sh(worktree, 'update-index', '--refresh');
+  sh(worktree, 'config', 'core.checkStat', 'minimal');
+  sh(worktree, 'config', 'core.trustctime', 'false');
+  const file = join(worktree, 'src/keep.txt');
+  const { atime, mtime } = statSync(file);
+  // ctime is compared at one-second granularity, so edit in a later second than the refresh.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+  writeFileSync(file, 'bbbb\n');
+  utimesSync(file, atime, mtime);
+  // Guard: if this machine's git never trusted the weakened stat data, the test cannot fail before the fix.
+  assert.deepEqual(changedFiles(worktree, base), ['src/keep.txt']);
 });

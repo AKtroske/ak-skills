@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export function git(cwd, ...args) {
   try {
@@ -25,7 +25,9 @@ export function head(cwd) {
 // hooks, and, when the run recorded one, an explicit git dir and work tree. `ctx` is the
 // worktree path, or `{worktree, git_dir}` (see `auditCtx`).
 
-const AUDIT_FLAGS = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null'];
+const AUDIT_FLAGS = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null',
+  // Stat-comparison settings a worker could weaken to make an edit look unchanged.
+  '-c', 'core.checkStat=default', '-c', 'core.trustctime=true', '-c', 'core.ignoreStat=false'];
 // The caller's own GIT_* variables (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_*...) never reach the audit.
 const auditEnv = () => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))),
@@ -215,25 +217,45 @@ export function parkPatch(run) {
   return gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--binary', since, treeOf(run), '--']);
 }
 
-// Puts HEAD back on the run branch at the approved head, resets tracked files, and deletes
-// exactly the untracked paths `changedFiles` reports (and directories that leaves empty).
-// Files the approved .gitignore files ignore are left alone; there is no `git clean`.
+// Is `path`'s parent directory really inside the worktree (no symlink leads out of it)?
+function parentInside(worktree, path) {
+  try {
+    const root = realpathSync(worktree);
+    const parent = realpathSync(dirname(join(worktree, path)));
+    return parent === root || parent.startsWith(root + sep);
+  } catch { return false; }
+}
+
+// Puts HEAD back on the run branch at the approved head, resets tracked files, and deletes the
+// paths `changedFiles` reports that the approved tree does not contain, whatever the index says,
+// and the directories that leaves empty. The deletes come first, and none follows a symlink out
+// of the worktree: such a path is skipped and returned. Files the approved .gitignore files
+// ignore are left alone; there is no `git clean`.
 export function restoreWorktree(run) {
   const ctx = auditCtx(run);
   const since = run.approved_head ?? run.base_commit;
-  const untracked = untrackedFiles(ctx, since);
+  const approved = new Set(gitAudit(ctx, ['ls-tree', '-r', '--name-only', '-z', since]).split('\0').filter(Boolean));
+  const doomed = changedFiles(ctx, since).filter((p) => !approved.has(p));
+  const skipped = [];
+  for (const p of doomed) {
+    if (!existsSync(join(run.worktree, p)) && !lstatOk(join(run.worktree, p))) continue;
+    if (!parentInside(run.worktree, p)) { skipped.push(p); continue; }
+    rmSync(join(run.worktree, p), { force: true });
+    for (let dir = dirname(join(run.worktree, p)); dir !== run.worktree; dir = dirname(dir)) {
+      if (!parentInside(run.worktree, relative(run.worktree, dir)) || lstatSync(dir).isSymbolicLink() || readdirSync(dir).length) break;
+      rmdirSync(dir);
+    }
+  }
   const hidden = hiddenFiles(ctx);
   if (hidden.length) gitAudit(ctx, ['--literal-pathspecs', 'update-index', '--no-skip-worktree', '--no-assume-unchanged', '--', ...hidden]);
   gitAudit(ctx, ['update-ref', `refs/heads/${run.branch}`, since]);
   gitAudit(ctx, ['symbolic-ref', 'HEAD', `refs/heads/${run.branch}`]);
   gitAudit(ctx, ['reset', '-q', '--hard', since]);
-  for (const p of untracked) {
-    rmSync(join(run.worktree, p), { force: true });
-    for (let dir = dirname(join(run.worktree, p)); dir !== run.worktree && dir.startsWith(run.worktree); dir = dirname(dir)) {
-      if (readdirSync(dir).length) break;
-      rmdirSync(dir);
-    }
-  }
+  return { skipped };
+}
+
+function lstatOk(path) {
+  try { lstatSync(path); return true; } catch { return false; }
 }
 
 // The parents and tree of a commit, as the audit reads them.
