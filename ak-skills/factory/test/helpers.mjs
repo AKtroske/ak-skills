@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRun } from '../lib/runs.mjs';
+import { addGaps } from '../lib/spec.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs');
 
@@ -61,7 +63,48 @@ export function factory(args, { cwd, input, env } = {}) {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
 }
 
-// Added to in later tasks.
-export function seedRun(repo, parts = {}) {
-  throw new Error('seedRun is not implemented yet');
+export const SPEC = `# Spec
+
+## R-1 Withdraw a request
+A buyer can withdraw a pending request.
+
+## R-2 Empty state
+With no requests the list says "No requests".
+`;
+
+export const S1 = {
+  id: 'S-1', title: 'Withdraw a pending request', kind: 'happy',
+  given: 'a pending request', when: 'the buyer withdraws it', then: ['the request is gone'],
+  check: { checker: 'cmd', ref: 'true' }, red_first: false, artifact: 'evidence/S-1.json',
+};
+
+export const S2 = {
+  id: 'S-2', title: 'Empty list', kind: 'edge',
+  given: 'no requests', when: 'the list opens', then: ['it says "No requests"'],
+  check: { checker: 'cmd', ref: 'true' }, red_first: false, artifact: 'evidence/S-2.json',
+};
+
+export const DESIGN = `# Design
+
+## A-1 Request list
+Serves: S-1, S-2
+Files: src/requests.js, src/ui/
+
+status: complete
+`;
+
+export const LOCKED = { spec: SPEC, scenarios: [S1], design: DESIGN, lock: true };
+
+// Creates a run in `repo`, writes the given files, adds gaps, optionally locks it.
+export function seedRun(repo, { spec, scenarios, design, gaps, lock } = {}) {
+  const { runDir } = createRun({ cwd: repo, request: 'seeded run' });
+  if (spec !== undefined) writeFileSync(join(runDir, 'spec.md'), spec);
+  if (scenarios !== undefined) writeFileSync(join(runDir, 'scenarios.json'), JSON.stringify(scenarios, null, 2) + '\n');
+  if (design !== undefined) writeFileSync(join(runDir, 'design.md'), design);
+  for (const g of gaps || []) addGaps(runDir, g.perspective, [g]);
+  if (lock) {
+    const r = factory(['lock', '--run', runDir]);
+    if (r.code !== 0) throw new Error(`seedRun: lock failed: ${r.stderr}`);
+  }
+  return runDir;
 }

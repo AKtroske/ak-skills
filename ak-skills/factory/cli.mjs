@@ -3,7 +3,20 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
-import { createRun } from './lib/runs.mjs';
+import { createRun, resolveRun, loadRun } from './lib/runs.mjs';
+import { validateSpec, closeGap } from './lib/spec.mjs';
+import { lockRun, LockRefused } from './lib/lock.mjs';
+
+// Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
+class Exit extends Error {
+  constructor(code, out, note) { super(note || ''); this.code = code; this.out = out; }
+}
+
+function runContext(flags) {
+  const runDir = resolveRun(flags.run);
+  const run = loadRun(runDir);
+  return { runDir, run, profile: loadProfile(run.repo_root) };
+}
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
@@ -33,6 +46,30 @@ const verbs = {
     const { runId, runDir } = createRun({ cwd: root, request: flags.request });
     return { run_id: runId, run_dir: runDir };
   },
+  validate({ flags, positionals }) {
+    if (positionals[0] !== 'spec') throw new Error('validate needs a target: spec');
+    const { runDir, profile } = runContext(flags);
+    const findings = validateSpec(runDir, profile);
+    const out = { ok: findings.length === 0, findings };
+    if (!out.ok) throw new Exit(1, out, findings.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));
+    return out;
+  },
+  gap({ flags, positionals }) {
+    if (positionals[0] !== 'close' || !positionals[1]) throw new Error('usage: gap close <G-id> --by <how> --reason <text> --run <run>');
+    const { runDir } = runContext(flags);
+    closeGap(runDir, positionals[1], flags.by, flags.reason);
+    return { id: positionals[1], state: 'closed', closed_by: flags.by };
+  },
+  lock({ flags }) {
+    const { runDir, profile } = runContext(flags);
+    try {
+      const lock = lockRun(runDir, profile);
+      return { ok: true, locked_at: lock.locked_at, files: Object.keys(lock.files) };
+    } catch (e) {
+      if (e instanceof LockRefused) throw new Exit(1, { ok: false, findings: e.findings, gaps: e.gaps.map((g) => g.id) }, e.message);
+      throw e;
+    }
+  },
 };
 
 function main() {
@@ -43,8 +80,9 @@ function main() {
     const out = verbs[verb]({ flags, positionals: positionals.slice(1) });
     if (out !== undefined) process.stdout.write(JSON.stringify(out) + '\n');
   } catch (e) {
+    if (e instanceof Exit) process.stdout.write(JSON.stringify(e.out) + '\n');
     process.stderr.write(`${e.message}\n`);
-    process.exit(1);
+    process.exit(e instanceof Exit ? e.code : 1);
   }
 }
 
