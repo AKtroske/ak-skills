@@ -6,6 +6,8 @@ import { factory, tmpHome, tmpRepo } from './helpers.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs');
 const TERMINAL = new Set(['done', 'open_pr', 'refuse']);
+// Every temp directory made by a drive, so nothing outlives the test file.
+const made = new Set();
 
 // Puts a `factory` launcher first on PATH so printed commands run as an agent would run them.
 function launcher(home) {
@@ -51,15 +53,37 @@ function describe(action, packet) {
 
 // Runs a whole run through the CLI with scripted stand-ins in place of model agents.
 // `resume` takes the result of an earlier drive and carries on in the same run folder.
-export function drive(fixture, { maxSteps = 200, killAfter = null, resume = null } = {}) {
+export function drive(fixture, opts = {}) {
+  const before = process.env.FACTORY_HOME;
+  const mine = [];
+  try {
+    return driveRun(fixture, opts, mine);
+  } catch (e) {
+    cleanup({ repo: mine[0], home: mine[1] });
+    throw e;
+  } finally {
+    process.env.FACTORY_HOME = before;
+  }
+}
+
+// A verb may exit non-zero as a normal outcome: `validate tasks` with findings (the planner is
+// sent back) and `next` refusing. Any other non-zero exit is a failure of the run.
+function checkExit(action, r) {
+  const normal = r.json?.action === 'refuse' || (/\bvalidate tasks\b/.test(action) && r.json?.ok === false);
+  if (r.code !== 0 && !normal) throw new Error(`${action} exited ${r.code}: ${r.stderr}`);
+}
+
+function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null }, mine) {
   const home = resume ? resume.home : tmpHome();
   process.env.FACTORY_HOME = home;
+  if (!resume) mine[1] = home;
   launcher(home);
   let repo;
   let runDir;
   if (resume) ({ repo, runDir } = resume);
   else {
     repo = tmpRepo(fixture.files, fixture.profile);
+    mine[0] = repo;
     const init = factory(['init', '--request', fixture.request ?? 'Build the fixture feature'], { cwd: repo });
     if (init.code !== 0) throw new Error(`init failed: ${init.stderr}`);
     runDir = init.json.run_dir;
@@ -71,6 +95,7 @@ export function drive(fixture, { maxSteps = 200, killAfter = null, resume = null
   }
   const ask = () => {
     const r = shell(`factory next --run ${JSON.stringify(runDir)}`, { cwd: repo, home });
+    checkExit('factory next', r);
     if (!r.json) throw new Error(`next printed no JSON: ${r.stderr}`);
     return r.json;
   };
@@ -94,16 +119,20 @@ export function drive(fixture, { maxSteps = 200, killAfter = null, resume = null
     } else if (action.action === 'exec') {
       r = shell(action.command, { cwd: repo, home, timeoutS: action.timeout_s });
     } else throw new Error(`unknown action ${JSON.stringify(action)}`);
+    checkExit(action.action === 'dispatch' ? action.after : action.command, r);
     if (!r.json) throw new Error(`${action.action} printed no JSON (exit ${r.code}): ${r.stderr}`);
     // Every state-changing verb names the next action; ask only when it could not.
     action = r.json.next ?? ask();
   }
   if (TERMINAL.has(action.action)) actions.push(action);
-  return { home, runDir, repo, worktree: worktreeOf(), actions };
+  const result = { home, runDir, repo, worktree: worktreeOf(), actions };
+  made.add(result);
+  return result;
 }
 
+// Removes the given drives' directories, or every drive's when called with none.
 export function cleanup(...results) {
-  for (const r of results) {
-    for (const dir of [r.repo, r.home]) rmSync(dir, { recursive: true, force: true });
+  for (const r of results.length ? results : [...made]) {
+    for (const dir of [r?.repo, r?.home]) if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }

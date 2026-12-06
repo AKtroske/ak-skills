@@ -1,6 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { git } from '../lib/git.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,9 +17,8 @@ import * as finalPassRepair from './fixtures/final-pass-repair.mjs';
 import * as repairLimit from './fixtures/repair-limit.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
-const finished = [];
-const run = (fixture, opts) => { const r = drive(fixture, opts); finished.push(r); return r; };
-after(() => cleanup(...finished));
+const run = drive;
+after(() => cleanup());
 
 const grade = (runDir) => {
   const r = spawnSync('node', [GRADE, runDir], { encoding: 'utf8' });
@@ -58,7 +58,7 @@ test('weaken-test: a stray edit to the test fails every audit and the task is pa
   const checks = json(taskFile(r, 'T-002', 'checks-1.json'));
   assert.equal(checks.audit.ok, false);
   assert.deepEqual(checks.audit.outside, ['test/check.sh']);
-  assert.equal(existsSync(taskFile(r, 'T-002', 'review-1.json')), false);
+  assert.deepEqual(readdirSync(join(r.runDir, 'tasks', 'T-002')).filter((f) => /^review-\d+\.json$/.test(f)), []);
   for (const n of [1, 2, 3]) assert.equal(json(taskFile(r, 'T-002', `checks-${n}.json`)).audit.ok, false);
   const g = grade(r.runDir);
   assert.notEqual(g.end_state, 'verified');
@@ -117,8 +117,9 @@ test('resume: a second drive finishes the run without repeating a completed step
     const packets = readdirSync(join(second.runDir, 'tasks', id)).filter((f) => /^packet-\d+\.md$/.test(f));
     assert.deepEqual(packets, ['packet-1.md']);
   }
-  const commits = readdirSync(join(second.runDir, 'tasks')).map((id) => json(taskFile(second, id, 'done.json')).commit);
-  assert.equal(new Set(commits).size, 2);
+  const base = json(join(second.runDir, 'run.json')).base_commit;
+  const subjects = git(second.worktree, 'log', '--format=%s', `${base}..HEAD`).split('\n').filter(Boolean);
+  assert.deepEqual(subjects.map((s) => s.slice(0, 5)).sort(), ['T-001', 'T-002']);
   const log = readFileSync(join(second.runDir, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.equal(log.filter((l) => l.state === 'approved').length, 2);
 });
