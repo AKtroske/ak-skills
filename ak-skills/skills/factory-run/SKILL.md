@@ -10,20 +10,29 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 ## Procedure
 
 1. Run `factory next --run <run-id>`. This binds the session to the run. The JSON object on the last line of its output is the action.
-2. Do the action its `action` field names, as in steps 3 to 7. Every command an action gives you prints the action after it as the `next` field of the JSON object on its last line. Do that one next.
-3. `dispatch`: call the Agent tool with `subagent_type` set to `ak-skills:` followed by `agent`, `model` set to `model`, and the prompt `Your packet is <packet>. Read it and do exactly what it says.`, with `<packet>` replaced by the `packet` path. When the agent returns, run the `after` command. When `after` is a `factory record` command, give it the agent's final message on stdin through a quoted heredoc.
-4. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
-5. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it exactly as given, once. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. Then stop.
-6. If `open_pr`'s command fails, show its error and the path in `body`, and stop. Do not retry it or change it.
-7. `done` or `refuse`: run `factory status --run <run-id>`, show its output and any `reason`, and stop.
-8. If the `after` command exits 1, send its error text to the same agent once and run `after` again with the agent's new reply. If it fails again, run `factory next --run <run-id>` and follow it.
-9. If a command prints no JSON object, or its object has `next` null and a `next_error`, run `factory next --run <run-id>` and follow it. Run it only then: each call is logged, and the same action three times in a row stops the run as stuck.
-10. While the run is in its run stage, the guard hook refuses protected commands and writes outside the worktree and the run folder. A refused tool call comes back as an error with a reason. Do not retry it or work around it; run `factory next --run <run-id>` and follow it.
+2. Do the action its `action` field names, as in steps 3 to 9. Every command an action gives you prints the action after it as the `next` field of the JSON object on its last line. Do that one next.
+3. `dispatch`: call the Agent tool with `subagent_type` set to `ak-skills:` followed by `agent`, `model` set to `model`, and the prompt `Your packet is <packet>. Read it and do exactly what it says.`, with `<packet>` replaced by the `packet` path.
+4. When the agent returns and the action has a `reply_file`, write the agent's final message, unchanged, to `reply_file` with the Write tool.
+5. Run the `after` command.
+6. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
+7. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. Then stop.
+8. If the `open_pr` command fails, show its error and the path in `body`, and stop.
+9. `done` or `refuse`: run `factory status --run <run-id>`, show its output and any `reason`, and stop.
+
+## When a command fails
+
+10. If a command exits non-zero and the JSON object on its last line has a `next` action, do that action.
+11. If the `after` of an action with a `reply_file` exits non-zero without a `next`, send its error text once to the same agent with SendMessage and that agent's id, write the agent's new reply to the same `reply_file`, and run `after` again.
+12. If that second `after` also fails without a `next`, show its error and the output of `factory status --run <run-id>`, and stop.
+13. If any other command prints no JSON object, or its object has `next` null and a `next_error`, run `factory next --run <run-id>` and do the action it prints. Run it only then: each call is logged, and the same action three times in a row stops the run as stuck.
+14. If `factory next` exits non-zero without printing an action, show its error and the output of `factory status --run <run-id>`, and stop.
+15. While the run is in its run stage, the guard hook refuses protected commands and writes outside the worktree and the run folder. A refused tool call comes back as an error with a reason. Then run `factory next --run <run-id>` and do the action it prints.
 
 ## Rules
 
-- Never edit, create or delete a file yourself. The agents and the CLI write every file.
+- Never edit, create or delete a file yourself, with one exception: the agent's reply you write to `reply_file`. The agents and the CLI write every other file.
 - Never read a packet, a log or a diff. Pass paths, not contents.
 - Never ask the user anything. The spec stage was the time for questions.
-- Never skip or reorder an action.
+- Never skip, reorder or change an action.
+- Never retry a tool call the guard refused, and never work around it.
 - Never run a command that an action did not give you, other than `factory next` and `factory status` as above.

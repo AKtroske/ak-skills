@@ -323,3 +323,25 @@ test('every agent the skills name exists and is written in the namespaced form',
 test('neither skill uses ${CLAUDE_PLUGIN_ROOT}', () => {
   for (const [name, text] of skillTexts()) assert.ok(!text.includes('${CLAUDE_PLUGIN_ROOT}'), name);
 });
+
+test('agent replies reach factory record through a file: no heredoc, no stdin, a reply_file or a replies/ path', () => {
+  for (const [name, text] of skillTexts()) {
+    assert.ok(!text.includes('<<'), `${name} has a heredoc marker`);
+    assert.ok(!/stdin/i.test(text), `${name} mentions stdin`);
+    assert.match(text, /--from|`reply_file`/, name);
+  }
+  const run = readSkill('factory-run').body;
+  assert.match(run, /`reply_file` with the Write tool/);
+  assert.match(run, /one exception: the agent's reply you write to `reply_file`/);
+  const spec = readSkill('factory-spec').body;
+  assert.ok(spec.includes('replies/gaps-<perspective>.json') && spec.includes('replies/planner-design.json'));
+  assert.match(spec, /record gaps [^\n]*--from/);
+  assert.match(spec, /record planner [^\n]*--from/);
+});
+
+test('factory-run follows a failed command\'s next, resends a bad reply once, and stops when next itself fails', () => {
+  const run = readSkill('factory-run').body;
+  assert.match(run, /exits non-zero and the JSON object on its last line has a `next` action, do that action/);
+  assert.match(run, /without a `next`, send its error text once to the same agent with SendMessage/);
+  assert.match(run, /If `factory next` exits non-zero without printing an action, show its error and the output of `factory status --run <run-id>`, and stop/);
+});
