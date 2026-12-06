@@ -1,10 +1,12 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRun } from '../lib/runs.mjs';
 import { addGaps } from '../lib/spec.mjs';
+import { loadRun, approvedHead } from '../lib/runs.mjs';
+import { treeOf } from '../lib/git.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs');
 
@@ -129,4 +131,68 @@ export function startedRun(repo, parts = {}) {
   const r = factory(['start', '--run', runDir]);
   if (r.code !== 0) throw new Error(`startedRun: start failed: ${r.stderr}`);
   return { runDir, worktree: r.json.worktree, branch: r.json.branch };
+}
+
+// ---- Seeded task attempts ----
+
+const AUDIT_OK = { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [], tampered: [] };
+const REPORT_OK = { changed: [], could_not_do: [], context_missing: [], facts: [], question: null, status: 'done' };
+
+function putJson(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
+}
+
+// Files of attempt n get a time in the past, ordered by n, so a decision seeded after them is
+// newer than they are and a file the tool writes now is newer than the decision.
+const EPOCH = Date.now() - 3600 * 1000;
+function stampTime(path, n, extra = 0) {
+  const t = new Date(EPOCH + n * 10_000 + extra);
+  utimesSync(path, t, t);
+}
+
+function attemptFiles(dir) {
+  return readdirSync(dir).filter((f) => !/^decision-/.test(f)).map((f) => join(dir, f)).filter((p) => statSync(p).isFile());
+}
+
+// Writes the files attempt `n` of a task leaves behind, with the shapes the real verbs write.
+// `report`, `checks` and `review` are omitted, `true`/a verdict string, or an object of overrides.
+export function fakeAttempt(runDir, taskId, n, { rung = 1, report, checks, review } = {}) {
+  const dir = join(runDir, 'tasks', taskId);
+  const written = [];
+  const put = (name, value) => { putJson(join(dir, name), value); written.push(join(dir, name)); };
+  mkdirSync(dir, { recursive: true });
+  const packet = join(dir, `packet-${n}.md`);
+  writeFileSync(packet, `<!-- rung: ${rung} -->\n\n# Packet ${n}\n`);
+  written.push(packet);
+  if (report !== undefined) put(`report-${n}.json`, { ...REPORT_OK, ...(report === true ? {} : report) });
+  if (checks !== undefined) {
+    const o = typeof checks === 'string' ? { verdict: checks } : checks === true ? {} : checks;
+    const run = loadRun(runDir);
+    let tree = null;
+    try { tree = treeOf(run); } catch { /* no worktree yet */ }
+    put(`checks-${n}.json`, {
+      task: taskId, attempt: n, approved_head: approvedHead(run), tree, commit: null, dirty: false,
+      results: [], standing: [], audit: { ...AUDIT_OK, ...(o.audit || {}) },
+      verdict: 'pass', summary: [], fingerprint: `fp-${taskId}-${n}`,
+      ...Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'audit')),
+    });
+  }
+  if (review !== undefined) {
+    const o = typeof review === 'string' ? { verdict: review } : review;
+    put(`review-${n}.json`, { verdict: 'approve', findings: [], question: null, ...o });
+  }
+  for (const p of written) stampTime(p, n);
+}
+
+// Writes the next decision file of a task, dated after every attempt file already there.
+export function fakeDecision(runDir, taskId, decision) {
+  const dir = join(runDir, 'tasks', taskId);
+  mkdirSync(dir, { recursive: true });
+  const j = readdirSync(dir).filter((f) => /^decision-\d+\.json$/.test(f)).length + 1;
+  const path = join(dir, `decision-${j}.json`);
+  putJson(path, { cause: 'code', action: 'decide', text: 'try another way', rejected: [], ...decision });
+  const newest = Math.max(EPOCH, ...attemptFiles(dir).map((p) => statSync(p).mtimeMs));
+  const t = new Date(newest + 5_000);
+  utimesSync(path, t, t);
 }

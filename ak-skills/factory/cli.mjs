@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
@@ -11,6 +12,8 @@ import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './lib/
 import { recordResult } from './lib/record.mjs';
 import { approveTask, parkTask } from './lib/commit.mjs';
 import { checkTask, checkFinal, nextFinalRound, summarize } from './lib/check.mjs';
+import { nextAction, resumeRun } from './lib/next.mjs';
+import { appendLine } from './lib/fsx.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 class Exit extends Error {
@@ -25,7 +28,7 @@ function runContext(flags) {
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review', 'park']);
+export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review', 'park', 'resume']);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -40,6 +43,17 @@ export function parseArgs(argv) {
     } else positionals.push(a);
   }
   return { flags, positionals };
+}
+
+// Adds what the run does next to a verb's output. The verb has already changed state, so a
+// failure to work out the next step is reported in the output, not thrown.
+function withNext(out, runDir) {
+  try {
+    return { ...out, next: nextAction(runDir) };
+  } catch (e) {
+    process.stderr.write(`next: ${e.message}\n`);
+    return { ...out, next: null, next_error: e.message };
+  }
 }
 
 // A flag that must be a positive integer; absent gives the fallback.
@@ -64,7 +78,9 @@ const verbs = {
     const { runDir, profile } = runContext(flags);
     if (positionals[0] === 'tasks') {
       const { errors, warnings } = validateTasks(runDir, profile);
-      const out = { ok: errors.length === 0, errors, warnings, next: null };
+      // `next` reads these lines: three failures in a row stop the planning loop.
+      appendLine(join(runDir, 'plan-attempts.jsonl'), JSON.stringify({ ok: errors.length === 0, at: new Date().toISOString() }));
+      const out = withNext({ ok: errors.length === 0, errors, warnings }, runDir);
       if (!out.ok) throw new Exit(1, out, errors.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));
       return out;
     }
@@ -80,8 +96,9 @@ const verbs = {
     return { id: positionals[1], state: 'closed', closed_by: flags.by };
   },
   start({ flags }) {
-    const { branch, worktree } = startRun(resolveRun(flags.run));
-    return { branch, worktree, next: null };
+    const runDir = resolveRun(flags.run);
+    const { branch, worktree } = startRun(runDir);
+    return withNext({ branch, worktree }, runDir);
   },
   check({ flags, positionals }) {
     const runDir = resolveRun(flags.run);
@@ -92,7 +109,7 @@ const verbs = {
       const attempt = positive(flags, 'attempt', 1);
       file = checkTask(runDir, checkTaskId(positionals[0]), attempt);
     }
-    return { verdict: file.verdict, summary: summarize(file), next: null };
+    return withNext({ verdict: file.verdict, summary: summarize(file) }, runDir);
   },
   packet({ flags, positionals }) {
     const runDir = resolveRun(flags.run);
@@ -117,7 +134,7 @@ const verbs = {
       perspective: flags.perspective, mode: flags.mode,
     };
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
-    return { ...recordResult(runDir, kind, opts, text), next: null };
+    return withNext(recordResult(runDir, kind, opts, text), runDir);
   },
   commit({ flags, positionals }) {
     if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text>] --run <run>');
@@ -125,9 +142,16 @@ const verbs = {
     checkTaskId(positionals[0]);
     if (flags.park === true) {
       if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--park needs --reason <text>');
-      return { ...parkTask(runDir, positionals[0], flags.reason), next: null };
+      return withNext(parkTask(runDir, positionals[0], flags.reason), runDir);
     }
-    return { ...approveTask(runDir, positionals[0]), next: null };
+    return withNext(approveTask(runDir, positionals[0]), runDir);
+  },
+  next({ flags }) {
+    const runDir = resolveRun(flags.run);
+    if (flags.resume === true) resumeRun(runDir);
+    const action = nextAction(runDir);
+    if (action.action === 'refuse') throw new Exit(1, action, `refused: ${action.reason}${action.files.length ? `: ${action.files.join(', ')}` : ''}`);
+    return action;
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);

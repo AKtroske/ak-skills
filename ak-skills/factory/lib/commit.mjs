@@ -15,7 +15,8 @@ function findTask(runDir, taskId) {
   return task;
 }
 
-function rungOf(packetPath) {
+// The rung an attempt ran at, from the first-line comment of its packet.
+export function rungOf(packetPath) {
   const first = readFileSync(packetPath, 'utf8').split('\n', 1)[0];
   const m = /^<!-- rung: (\d+) -->$/.exec(first.trim());
   return m ? Number(m[1]) : null;

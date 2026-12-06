@@ -10,7 +10,9 @@ const codes = (r) => r.json.errors.map((e) => e.code);
 test('a single default task passes', () => {
   const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')]))]);
   assert.equal(r.code, 0);
-  assert.deepEqual(r.json, { ok: true, errors: [], warnings: [], next: null });
+  const { next, ...rest } = r.json;
+  assert.deepEqual(rest, { ok: true, errors: [], warnings: [] });
+  assert.equal(next.action, 'exec', 'a locked run that is not started is told to start');
 });
 
 test('S-11: two unordered tasks sharing a write path fail, and both are named', () => {

@@ -164,7 +164,9 @@ test('check --final writes evidence at head for every scenario with final true a
   const { runDir } = setup({ scenarios: [sc(S1, 'true'), sc(S2, 'true')] });
   const r = factory(['check', '--final', '--run', runDir]);
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(r.json, { verdict: 'pass', summary: [], next: null });
+  const { next, ...rest } = r.json;
+  assert.deepEqual(rest, { verdict: 'pass', summary: [] });
+  assert.equal(typeof next.action, 'string');
   const round = readJson(join(runDir, 'final', 'round-1.json'));
   assert.equal(round.round, 1);
   assert.equal(round.results.length, 2);
@@ -200,7 +202,7 @@ test('an audit failure makes the task verdict fail even when every check passes'
   const r = factory(['check', 'T-001', '--attempt', '1', '--run', runDir]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.verdict, 'fail');
-  assert.equal(r.json.next, null);
+  assert.equal(typeof r.json.next.action, 'string');
   assert.equal(r.json.summary.at(-1).id, 'audit');
   const file = readJson(join(runDir, 'tasks', 'T-001', 'checks-1.json'));
   assert.deepEqual(file.audit.outside, ['stray/file.txt']);

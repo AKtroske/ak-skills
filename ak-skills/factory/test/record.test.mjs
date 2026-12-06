@@ -50,7 +50,7 @@ test('Review Focus 4: record accepts JSON wrapped in prose, and rejects a bad ve
   const { runDir } = setup();
   const ok = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir], { input: 'Here it is:\n```json\n{"verdict":"approve","findings":[]}\n```' });
   assert.equal(ok.code, 0);
-  assert.equal(ok.json.next, null);
+  assert.equal(typeof ok.json.next.action, 'string');
   assert.deepEqual(readJ(join(runDir, 'tasks/T-001/review-1.json')), { verdict: 'approve', findings: [] });
   const bad = factory(['record', 'review', '--task', 'T-001', '--attempt', '2', '--run', runDir], { input: '{"verdict":"lgtm","findings":[]}' });
   assert.equal(bad.code, 1);
@@ -294,7 +294,7 @@ test('park saves a patch, cleans the tree and parks dependents', () => {
   const r = factory(['commit', 'T-001', '--park', '--reason', 'cannot be done', '--run', runDir]);
   assert.equal(r.code, 0);
   assert.deepEqual(r.json.parked, ['T-001', 'T-002', 'T-004']);
-  assert.equal(r.json.next, null);
+  assert.equal(typeof r.json.next.action, 'string');
   assert.deepEqual(changedFiles(worktree), []);
   assert.equal(readFileSync(join(worktree, 'src/keep.txt'), 'utf8'), 'keep\n');
   assert.ok(existsSync(join(worktree, 'build.log')), 'ignored files are left alone');
@@ -339,7 +339,7 @@ test('CLI commit prints the commit and next', () => {
   const r = factory(['commit', 'T-001', '--run', runDir]);
   assert.equal(r.code, 0);
   assert.equal(r.json.commit, head(worktree));
-  assert.equal(r.json.next, null);
+  assert.equal(typeof r.json.next.action, 'string');
   assert.equal(readdirSync(join(runDir, 'tasks/T-001')).includes('done.json'), true);
 });
 

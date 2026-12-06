@@ -1,0 +1,492 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision } from './helpers.mjs';
+import { nextAction, taskState, resumeRun } from '../lib/next.mjs';
+import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
+
+const put = (path, body) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, body); };
+const putJson = (path, v) => put(path, JSON.stringify(v, null, 2) + '\n');
+const readJ = (p) => JSON.parse(readFileSync(p, 'utf8'));
+const jsonl = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+const profileWith = (limits = {}, extra = {}) => ({ ...BASE_PROFILE, limits: { ...BASE_PROFILE.limits, ...limits }, ...extra });
+
+// A started run with the given tasks.
+function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder } = {}) {
+  const profile = profileWith(limits, ladder ? { ladder } : {});
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
+  // The library start, not the verb: the verb would already have asked for the first action.
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile(tasks) });
+  const { worktree, branch } = startRun(runDir);
+  return { runDir, worktree, branch, repo };
+}
+
+const done = (runDir, id, state = 'approved') => putJson(join(runDir, 'tasks', id, 'done.json'), state === 'approved' ? { state, commit: 'abc' } : { state, reason: 'r' });
+const halt = (runDir) => loadRun(runDir).halt;
+
+test('S-3: scenarios.json edited after the lock makes next refuse and name the file', () => {
+  const repo = tmpRepo();
+  const runDir = seedRun(repo, LOCKED);
+  writeFileSync(join(runDir, 'scenarios.json'), '[]\n');
+  assert.deepEqual(nextAction(runDir), { action: 'refuse', reason: 'lock changed', files: ['scenarios.json'] });
+  const r = factory(['next', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.equal(r.json.action, 'refuse');
+  assert.deepEqual(r.json.files, ['scenarios.json']);
+});
+
+test('S-18: design.md edited after the lock makes next refuse', () => {
+  const repo = tmpRepo();
+  const runDir = seedRun(repo, LOCKED);
+  writeFileSync(join(runDir, 'design.md'), '# Design\n\nstatus: complete\n');
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'refuse');
+  assert.deepEqual(a.files, ['design.md']);
+});
+
+test('a run that is not locked is refused with a reason', () => {
+  const repo = tmpRepo();
+  const runDir = seedRun(repo, {});
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'refuse');
+  assert.match(a.reason, /not locked/);
+});
+
+test('a fresh locked run starts, then asks the planner for tasks', () => {
+  const repo = tmpRepo();
+  const runDir = seedRun(repo, LOCKED);
+  const first = nextAction(runDir);
+  assert.equal(first.action, 'exec');
+  assert.match(first.command, /^factory start /);
+  assert.equal(typeof first.timeout_s, 'number');
+  const started = factory(['start', '--run', runDir]);
+  assert.equal(started.code, 0);
+  assert.equal(started.json.next.agent, 'planner');
+  const a = nextAction(runDir);
+  assert.deepEqual({ ...a, packet: undefined }, { action: 'dispatch', agent: 'planner', model: 'opus', packet: undefined, task: null, attempt: null, after: a.after });
+  assert.match(a.after, /factory validate tasks/);
+  assert.ok(existsSync(a.packet));
+  assert.match(readFileSync(a.packet, 'utf8'), /Planner: tasks/);
+});
+
+test('an end state is done, and a halt goes to the gate', () => {
+  const { runDir } = setup();
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'x', detail: null } });
+  const g = nextAction(runDir);
+  assert.equal(g.action, 'exec');
+  assert.match(g.command, /^factory gate /);
+  saveRun(runDir, { ...loadRun(runDir), end_state: 'verified' });
+  assert.deepEqual(nextAction(runDir), { action: 'done', state: 'verified' });
+});
+
+test('invalid tasks send the planner back with the errors; three failed validations halt the run', () => {
+  const { runDir } = setup();
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.match(readFileSync(a.packet, 'utf8'), /scenario-uncovered/);
+  const plan = join(runDir, 'plan-attempts.jsonl');
+  put(plan, '{"ok":false}\n{"ok":false}\n{"ok":false}\n');
+  const g = nextAction(runDir);
+  assert.match(g.command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'plan');
+});
+
+test('factory validate tasks appends its outcome to plan-attempts.jsonl and prints the next action', () => {
+  const { runDir } = setup();
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
+  const bad = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(bad.code, 1);
+  assert.equal(bad.json.next.agent, 'planner');
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001')]));
+  const ok = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(ok.code, 0);
+  assert.equal(ok.json.next.agent, 'worker');
+  assert.deepEqual(jsonl(join(runDir, 'plan-attempts.jsonl')).map((l) => l.ok), [false, true]);
+});
+
+test('a new task dispatches a worker at its start rung with the ladder model', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'] })]);
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'dispatch');
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.model, 'haiku');
+  assert.equal(a.attempt, 1);
+  assert.equal(a.task, 'T-001');
+  assert.match(a.after, /check T-001 --attempt 1/);
+  assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 1 -->/);
+  assert.deepEqual(taskState(runDir, { id: 'T-001' }), { state: 'pending', attempt: 1, rung: 1, exhausted: false });
+});
+
+test('a task that starts on rung 2 gets the second ladder model', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 2 })]);
+  const a = nextAction(runDir);
+  assert.equal(a.model, 'sonnet');
+  assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 2 -->/);
+});
+
+test('a failed check moves up one rung', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 2);
+  assert.equal(a.model, 'sonnet');
+  assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 2 -->/);
+  assert.match(a.after, /check T-001 --attempt 2/);
+});
+
+test('a passing check whose audit is not ok counts as a failed check', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: { verdict: 'pass', audit: { ok: false, outside: ['x'] } } });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 2);
+});
+
+test('the same fingerprint twice skips to the top rung', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: { verdict: 'fail', fingerprint: 'same' } });
+  fakeAttempt(runDir, 'T-001', 2, { rung: 2, report: true, checks: { verdict: 'fail', fingerprint: 'same' } });
+  const a = nextAction(runDir);
+  assert.equal(a.attempt, 3);
+  assert.equal(a.model, 'opus');
+  assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 3 -->/);
+});
+
+test('two review rejections with passing checks do not count as a stall', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'] })], { ladder: ['haiku', 'sonnet', 'opus', 'fable'] });
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: false }] } });
+  fakeAttempt(runDir, 'T-001', 2, { rung: 2, report: true, checks: 'pass', review: { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: false }] } });
+  const a = nextAction(runDir);
+  assert.equal(a.attempt, 3);
+  assert.equal(a.model, 'opus', 'one rung up, not the top of four');
+});
+
+test('repeat-marked reviews in a row skip to the top rung', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'] })], { ladder: ['haiku', 'sonnet', 'opus', 'fable'] });
+  const rev = { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: true }] };
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: rev });
+  fakeAttempt(runDir, 'T-001', 2, { rung: 2, report: true, checks: 'pass', review: rev });
+  // attempt 2 is below the top rung; its stalled review sends the next attempt to the top
+  const a = nextAction(runDir);
+  assert.equal(a.attempt, 3);
+  assert.equal(a.model, 'fable');
+});
+
+test('two repeat-marked reviews at the top rung exhaust the task and call the decider', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 3 })]);
+  const rev = { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: true }] };
+  fakeAttempt(runDir, 'T-001', 1, { rung: 3, report: true, checks: 'pass', review: rev });
+  fakeAttempt(runDir, 'T-001', 2, { rung: 3, report: true, checks: 'pass', review: rev });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'decider');
+  assert.equal(a.model, 'opus');
+  assert.equal(a.task, 'T-001');
+  assert.match(a.after, /record decision --task T-001/);
+  assert.ok(existsSync(a.packet));
+  assert.equal(taskState(runDir, { id: 'T-001' }).exhausted, true);
+});
+
+test('three failed attempts on a three-rung ladder call the decider', () => {
+  const { runDir } = setup();
+  for (const n of [1, 2, 3]) fakeAttempt(runDir, 'T-001', n, { rung: n, report: true, checks: 'fail' });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'decider');
+  assert.match(readFileSync(a.packet, 'utf8'), /Decider: stuck/);
+});
+
+test('a report with a question calls the decider before any check', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: { question: 'which table?' } });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'decider');
+  assert.match(a.after, /record decision --task T-001/);
+});
+
+test('a report without a checks file asks for the check (resume)', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true });
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory check T-001 --attempt 1 /);
+  assert.equal(typeof a.timeout_s, 'number');
+});
+
+test('a packet without a report dispatches the same attempt again (resume)', () => {
+  const { runDir } = setup();
+  const first = nextAction(runDir);
+  const again = nextAction(runDir);
+  assert.deepEqual(again, first);
+  assert.match(readFileSync(first.packet, 'utf8'), /The tree may hold partial work from an interrupted attempt\./);
+  nextAction(runDir);
+  const text = readFileSync(first.packet, 'utf8');
+  assert.equal(text.split('The tree may hold partial work').length, 2, 'the line is added once');
+});
+
+test('a blocked check halts the run', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'blocked' });
+  const a = nextAction(runDir);
+  assert.match(a.command, /^factory gate /);
+  assert.deepEqual(halt(runDir), { reason: 'blocked', detail: 'T-001' });
+});
+
+test('a passing check dispatches the reviewer; an approval asks for the commit', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  const r = nextAction(runDir);
+  assert.equal(r.agent, 'reviewer');
+  assert.equal(r.model, 'opus');
+  assert.equal(r.attempt, 1);
+  assert.match(r.after, /record review --task T-001 --attempt 1/);
+  assert.match(readFileSync(r.packet, 'utf8'), /Task/);
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: 'approve' });
+  const c = nextAction(runDir);
+  assert.equal(c.action, 'exec');
+  assert.match(c.command, /^factory commit T-001 --run /);
+  assert.ok(!/--park/.test(c.command));
+});
+
+test('an approval is not committed when the tree moved since the check; the check runs again', () => {
+  const { runDir, worktree } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: 'approve' });
+  writeFileSync(join(worktree, 'src', 'late.js'), 'late\n');
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory check T-001 --attempt 1 /);
+});
+
+test('an open-question review calls the decider', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: { verdict: 'open-question', question: 'why?' } });
+  assert.equal(nextAction(runDir).agent, 'decider');
+});
+
+test('a decide decision gives one more attempt at the top rung while allowance remains', () => {
+  const { runDir } = setup();
+  for (const n of [1, 2, 3]) fakeAttempt(runDir, 'T-001', n, { rung: n, report: true, checks: 'fail' });
+  fakeDecision(runDir, 'T-001', { action: 'decide', text: 'use the cache table' });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 4);
+  assert.equal(a.model, 'opus');
+  const packet = readFileSync(a.packet, 'utf8');
+  assert.match(packet, /^<!-- rung: 3 -->/);
+  assert.match(packet, /use the cache table/);
+});
+
+test('a decide decision with no allowance left parks the task', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'] })], { limits: { decisions: 1 } });
+  for (const n of [1, 2, 3]) fakeAttempt(runDir, 'T-001', n, { rung: n, report: true, checks: 'fail' });
+  fakeDecision(runDir, 'T-001', { action: 'decide', text: 'first try' });
+  fakeAttempt(runDir, 'T-001', 4, { rung: 3, report: true, checks: 'fail' });
+  fakeDecision(runDir, 'T-001', { action: 'decide', text: 'second try' });
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory commit T-001 --park --reason /);
+});
+
+test('a park decision parks the task with its text; a halt decision halts the run', () => {
+  const { runDir } = setup();
+  for (const n of [1, 2, 3]) fakeAttempt(runDir, 'T-001', n, { rung: n, report: true, checks: 'fail' });
+  fakeDecision(runDir, 'T-001', { action: 'park', text: 'needs a product call' });
+  const p = nextAction(runDir);
+  assert.match(p.command, /^factory commit T-001 --park --reason 'needs a product call' /);
+  fakeDecision(runDir, 'T-001', { action: 'halt', text: 'stop' });
+  const h = nextAction(runDir);
+  assert.match(h.command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'decider');
+});
+
+test('a task whose dependency is parked is parked', () => {
+  const { runDir } = setup([task('T-001'), task('T-002', { after: ['T-001'] })]);
+  done(runDir, 'T-001', 'parked');
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory commit T-002 --park --reason 'depends on parked task' /);
+});
+
+test('the first ready task in file order is the one worked on', () => {
+  const { runDir } = setup([task('T-001'), task('T-002'), task('T-003', { after: ['T-001'] })]);
+  done(runDir, 'T-001');
+  assert.equal(nextAction(runDir).task, 'T-002');
+});
+
+test('when all tasks are done the final pass is requested; a pass leads to gate', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory check --final /);
+  putJson(join(runDir, 'final', 'round-1.json'), { round: 1, verdict: 'pass', results: [], standing: [] });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('a blocked final round halts the run', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), { round: 1, verdict: 'blocked', results: [], standing: [] });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'blocked');
+});
+
+const FAILED_ROUND = (round, ids = ['S-1']) => ({ round, verdict: 'fail', results: ids.map((id) => ({ id, result: 'fail', reason: null })), standing: [] });
+
+test('a failed round under the repair limit dispatches the decider for triage', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'decider');
+  assert.equal(a.model, 'opus');
+  assert.match(a.after, /record triage --round 1/);
+  assert.match(readFileSync(a.packet, 'utf8'), /Decider: triage/);
+});
+
+const item = (action, scenario = 'S-1') => ({ scenario, cause: 'code', action, where: [], text: `${action} it` });
+
+test('a repair triage dispatches the planner; finished repair tasks start round 2', () => {
+  const { runDir } = setup([task('T-001')]);
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair')] });
+  const p = nextAction(runDir);
+  assert.equal(p.agent, 'planner');
+  assert.match(p.after, /factory validate tasks/);
+  assert.match(readFileSync(p.packet, 'utf8'), /Planner: repair/);
+  // the planner adds a repair task for round 1
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  const w = nextAction(runDir);
+  assert.equal(w.agent, 'worker');
+  assert.equal(w.task, 'T-002');
+  done(runDir, 'T-002');
+  const r2 = nextAction(runDir);
+  assert.match(r2.command, /^factory check --final /);
+});
+
+test('a triage with only park and decide items starts the next round and writes the parked scenarios', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park', 'S-1'), item('decide', 'S-2')] });
+  const a = nextAction(runDir);
+  assert.match(a.command, /^factory check --final /);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-1']);
+});
+
+test('a decide item with no allowance left is treated as park', () => {
+  const { runDir } = setup([task('T-001')], { limits: { decisions: 0 } });
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-2']));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('decide', 'S-2')] });
+  nextAction(runDir);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-2']);
+});
+
+test('a triage with a halt item halts the run', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair'), item('halt', 'S-2')] });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'triage');
+});
+
+test('a failed round at the repair limit goes to gate', () => {
+  const { runDir } = setup([task('T-001')], { limits: { repair_rounds: 2 } });
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park')] });
+  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2, ['S-2']));
+  putJson(join(runDir, 'final', 'triage-2.json'), { items: [item('park', 'S-2')] });
+  putJson(join(runDir, 'final', 'round-3.json'), FAILED_ROUND(3, ['S-3']));
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('a failed round whose failures are all outstanding goes to gate without another triage', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park')] });
+  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2));
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('the same dispatch returned a fourth time with no new file halts the run as stuck', () => {
+  const { runDir } = setup();
+  const seen = [nextAction(runDir), nextAction(runDir), nextAction(runDir)];
+  assert.ok(seen.every((a) => a.agent === 'worker'));
+  assert.deepEqual(seen[1], seen[0]);
+  const fourth = nextAction(runDir);
+  assert.match(fourth.command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'stuck');
+  assert.equal(jsonl(join(runDir, 'actions.jsonl')).length, 3);
+  // the gate that follows a halt is not itself counted as a repeat
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  assert.equal(halt(runDir).reason, 'stuck');
+});
+
+test('a changing action is not stuck', () => {
+  const { runDir } = setup();
+  nextAction(runDir);
+  nextAction(runDir);
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true });
+  nextAction(runDir);
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  assert.equal(nextAction(runDir).agent, 'reviewer');
+  assert.equal(halt(runDir), null);
+});
+
+test('resume clears the halt and deletes blocked checks files only', () => {
+  const { runDir } = setup([task('T-001'), task('T-002')]);
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'blocked' });
+  fakeAttempt(runDir, 'T-001', 2, { rung: 1, report: true, checks: 'fail' });
+  fakeAttempt(runDir, 'T-002', 1, { rung: 1, report: true, checks: 'pass' });
+  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'stuck', detail: 'x' } });
+  const r = factory(['next', '--resume', '--run', runDir]);
+  assert.equal(r.code, 0);
+  assert.equal(loadRun(runDir).halt, null);
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/checks-1.json')), false);
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/checks-2.json')), true);
+  assert.equal(existsSync(join(runDir, 'tasks/T-002/checks-1.json')), true);
+  assert.notEqual(r.json.action, 'exec', 'the run is not still halted');
+});
+
+test('after a stuck halt, resume lets the same dispatch go out again', () => {
+  const { runDir } = setup();
+  for (let i = 0; i < 4; i++) nextAction(runDir);
+  assert.equal(halt(runDir).reason, 'stuck');
+  resumeRun(runDir);
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(halt(runDir), null);
+});
+
+test('state-changing verbs print the next action', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true });
+  const c = factory(['check', 'T-001', '--attempt', '1', '--run', runDir]);
+  assert.equal(c.code, 0);
+  assert.equal(typeof c.json.next.action, 'string');
+  const rec = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir], { input: '{"verdict":"approve","findings":[]}' });
+  assert.equal(rec.code, 0);
+  assert.equal(typeof rec.json.next.action, 'string');
+});
+
+test('the next verb prints the action as its last line and exits 0', () => {
+  const { runDir } = setup();
+  const r = factory(['next', '--run', runDir]);
+  assert.equal(r.code, 0);
+  assert.equal(r.json.agent, 'worker');
+});
+
+test('a task id read from tasks.json that is not a task id is refused before any path is built', () => {
+  const { runDir } = setup();
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('../evil')]));
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner', 'validation catches it first');
+  assert.ok(!existsSync(join(runDir, '..', 'evil')));
+});
