@@ -122,3 +122,11 @@ export function task(id, overrides = {}) {
 export function tasksFile(tasks, extra = {}) {
   return { checks: [], tasks, not_built: [], ...extra };
 }
+
+// Seeds a locked run (LOCKED plus `parts`), runs `start`, returns where it landed.
+export function startedRun(repo, parts = {}) {
+  const runDir = seedRun(repo, { ...LOCKED, ...parts });
+  const r = factory(['start', '--run', runDir]);
+  if (r.code !== 0) throw new Error(`startedRun: start failed: ${r.stderr}`);
+  return { runDir, worktree: r.json.worktree, branch: r.json.branch };
+}

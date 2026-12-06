@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
-import { createRun, resolveRun, loadRun } from './lib/runs.mjs';
+import { createRun, resolveRun, loadRun, startRun } from './lib/runs.mjs';
 import { validateSpec, closeGap } from './lib/spec.mjs';
 import { validateTasks } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
@@ -66,6 +66,10 @@ const verbs = {
     const { runDir } = runContext(flags);
     closeGap(runDir, positionals[1], flags.by, flags.reason);
     return { id: positionals[1], state: 'closed', closed_by: flags.by };
+  },
+  start({ flags }) {
+    const { branch, worktree } = startRun(resolveRun(flags.run));
+    return { branch, worktree, next: null };
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);

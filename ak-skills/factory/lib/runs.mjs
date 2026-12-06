@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readJson, writeJsonAtomic, writeTextAtomic, sha256File } from './fsx.mjs';
-import { git, head } from './git.mjs';
-import { profilePath } from './profile.mjs';
+import { git, head, createWorktree } from './git.mjs';
+import { profilePath, loadProfile } from './profile.mjs';
 
 export function factoryHome() {
   return process.env.FACTORY_HOME || join(homedir(), '.factory');
@@ -74,4 +74,20 @@ export function loadRun(runDir) {
 
 export function saveRun(runDir, run) {
   writeJsonAtomic(join(runDir, 'run.json'), run);
+}
+
+// Creates the run's branch and worktree from the base commit and moves the run to
+// stage `run`. Calling it again returns the same values.
+export function startRun(runDir) {
+  const run = loadRun(runDir);
+  if (run.stage !== 'locked' && run.stage !== 'run') throw new Error(`cannot start a run in stage ${run.stage}; lock it first`);
+  const profile = loadProfile(run.repo_root);
+  const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
+  if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
+  const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
+  if (!existsSync(worktree)) createWorktree(run.repo_root, branch, run.base_commit, worktree);
+  if (run.stage !== 'run' || run.branch !== branch || run.worktree !== worktree) {
+    saveRun(runDir, { ...run, stage: 'run', branch, worktree });
+  }
+  return { branch, worktree };
 }
