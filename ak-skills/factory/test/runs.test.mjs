@@ -110,3 +110,10 @@ test('loadProfile fills default limits', () => {
   assert.deepEqual(p.limits, { decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, tasks_at_once: 1 });
   assert.equal(p.plan.design, true);
 });
+
+test('loadProfile rejects a protected path that is absolute or contains ..', () => {
+  for (const bad of ['/etc', '../x', 'a/../b']) {
+    const repo = tmpRepo({}, { ...BASE_PROFILE, protected: { paths: ['.github/', bad], commands: [] } });
+    assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && e.message.includes(bad));
+  }
+});

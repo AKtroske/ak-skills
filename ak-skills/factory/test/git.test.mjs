@@ -112,3 +112,38 @@ test('audit reports lock_ok false when scenarios.json changed after the lock', (
   assert.equal(a.lock_ok, false);
   assert.equal(a.ok, false);
 });
+
+test('createWorktree reuses an existing branch that holds task commits on top of the base', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runDir, worktree, branch } = startedRun(repo, { tasks: T });
+  put(worktree, 'src/a.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'task');
+  sh(repo, 'worktree', 'remove', '--force', worktree);
+  const again = factory(['start', '--run', runDir]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(sh(again.json.worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), branch);
+  assert.ok(existsSync(join(again.json.worktree, 'src/a.js')));
+});
+
+test('createWorktree refuses an existing branch that does not contain the base commit', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const runDir = seedRun(repo, { ...LOCKED, tasks: T });
+  const base = loadRun(runDir).base_commit;
+  sh(repo, 'checkout', '-q', '--orphan', 'other');
+  put(repo, 'z.txt'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'unrelated');
+  const branch = `factory/${loadRun(runDir).run_id}`;
+  sh(repo, 'branch', '-f', branch, 'other');
+  sh(repo, 'checkout', '-q', 'main');
+  const r = factory(['start', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes(branch), r.stderr);
+  assert.notEqual(head(repo), base + 'x');
+});
+
+test('diffOf treats paths literally, so [id].js matches only itself', () => {
+  const repo = tmpRepo({ 'src/[id].js': 'a\n', 'src/i.js': 'a\n' });
+  const { worktree } = startedRun(repo, { tasks: T });
+  put(worktree, 'src/[id].js', 'b\n'); put(worktree, 'src/i.js', 'b\n');
+  const d = diffOf(worktree, ['src/[id].js']);
+  assert.match(d, /\[id\]\.js/);
+  assert.doesNotMatch(d, /src\/i\.js/);
+});

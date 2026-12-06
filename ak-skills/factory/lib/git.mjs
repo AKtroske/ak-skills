@@ -43,16 +43,20 @@ export function changedFiles(worktree) {
 export function createWorktree(repoRoot, branch, baseCommit, dir) {
   mkdirSync(dirname(dir), { recursive: true });
   const exists = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repoRoot }).status === 0;
-  if (exists) git(repoRoot, 'worktree', 'add', dir, branch);
+  if (exists) {
+    const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', baseCommit, `refs/heads/${branch}`], { cwd: repoRoot }).status === 0;
+    if (!ancestor) throw new Error(`branch ${branch} already exists and does not contain base commit ${baseCommit}`);
+    git(repoRoot, 'worktree', 'add', dir, branch);
+  }
   else git(repoRoot, 'worktree', 'add', '-b', branch, dir, baseCommit);
 }
 
 // The patch of the given paths against HEAD, untracked files included.
 export function diffOf(worktree, paths) {
   if (!paths.length) return '';
-  const untracked = new Set(gitRaw(worktree, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...paths]).split('\0').filter(Boolean));
+  const untracked = new Set(gitRaw(worktree, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...paths]).split('\0').filter(Boolean));
   const tracked = paths.filter((p) => !untracked.has(p));
-  let out = tracked.length ? gitRaw(worktree, ['diff', 'HEAD', '--', ...tracked]) : '';
+  let out = tracked.length ? gitRaw(worktree, ['--literal-pathspecs', 'diff', 'HEAD', '--', ...tracked]) : '';
   for (const p of paths.filter((x) => untracked.has(x))) {
     out += gitRaw(worktree, ['diff', '--no-index', '--', '/dev/null', p], [0, 1]);
   }

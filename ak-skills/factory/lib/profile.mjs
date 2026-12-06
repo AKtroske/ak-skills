@@ -29,6 +29,12 @@ export function loadProfile(repoRoot) {
   }
   const missing = REQUIRED_SECTIONS.filter((s) => raw == null || raw[s] === undefined || raw[s] === null);
   if (missing.length) throw new ProfileError(`profile is missing required sections: ${missing.join(', ')}`, missing);
+  for (const entry of raw.protected?.paths ?? []) {
+    const s = typeof entry === 'string' ? entry.replaceAll('\\', '/') : '';
+    if (!s || s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.split('/').includes('..')) {
+      throw new ProfileError(`profile protected.paths entry ${JSON.stringify(entry)} must be a relative path without ..`, []);
+    }
+  }
   return {
     ...raw,
     limits: { ...DEFAULT_LIMITS, ...raw.limits },

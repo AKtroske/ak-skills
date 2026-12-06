@@ -130,7 +130,7 @@ export function validateTasks(runDir, profile) {
     bad(t.cites, (r) => known.has(r), 'cites');
     bad(t.checks, (r) => scenarioIds.has(r) || checkIds.has(r), 'checks');
     bad(t.after, (r) => taskIds.has(r), 'after');
-    if ((t.touches?.length ?? 0) > profile.limits.files_per_task) {
+    if (Array.isArray(t.touches) && t.touches.length > profile.limits.files_per_task) {
       warnings.push({ code: 'oversize', id: t.id, message: `${t.id} touches ${t.touches.length} paths; the limit is ${profile.limits.files_per_task}` });
     }
   }

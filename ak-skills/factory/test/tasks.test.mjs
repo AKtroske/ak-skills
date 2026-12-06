@@ -127,3 +127,9 @@ test('normalizeTouch collapses repeated slashes and dot segments', () => {
   assert.equal(normalizeTouch('./a///b'), 'a/b');
   assert.throws(() => normalizeTouch('./.'));
 });
+
+test('oversize does not fire when touches is not an array', () => {
+  const t = task('T-001'); t.touches = 'x'.repeat(40);
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([t]))]);
+  assert.deepEqual(r.json.warnings.filter((w) => w.code === 'oversize'), []);
+});
