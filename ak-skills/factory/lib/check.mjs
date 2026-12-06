@@ -12,7 +12,7 @@ import { changedFiles, head, auditCtx, treeOf } from './git.mjs';
 import { writeJsonAtomic } from './fsx.mjs';
 import { verifyLock } from './lock.mjs';
 
-const ENV_COMMAND_LIMIT_S = 120;
+export const ENV_COMMAND_LIMIT_S = 120;
 const BLOCKED_EXIT = 75;
 
 // ---- Process handling ----

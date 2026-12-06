@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readJson, writeTextAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
@@ -6,7 +7,7 @@ import { loadProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
 import { loadScenarios, parseSections } from './spec.mjs';
 import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
-import { summarize, taskCheckCommands } from './check.mjs';
+import { ENV_COMMAND_LIMIT_S, execShell, summarize, tailLines, taskCheckCommands } from './check.mjs';
 
 // ---- Shapes the agents must return ----
 
@@ -149,6 +150,15 @@ function untouchedCheck(worktree, touches, since) {
   return { inside: changed.filter((f) => matchesTouches(f, touches)), outside: changed.filter((f) => !matchesTouches(f, touches)) };
 }
 
+// The findings of each review of attempts before `attempt`, oldest first.
+function earlierFindings(runDir, taskId, attempt) {
+  const dir = join(runDir, 'tasks', taskId);
+  return numbered(dir, /^review-(\d+)\.json$/).filter(({ n }) => n < attempt)
+    .map(({ f, n }) => ({ n, findings: readJson(join(dir, f))?.findings }))
+    .filter(({ findings }) => Array.isArray(findings) && findings.length)
+    .map(({ n, findings }) => `### Attempt ${n}\n\n${json(findings)}`);
+}
+
 export function buildReviewPacket(runDir, taskId, attempt) {
   const { run, task } = context(runDir, taskId);
   const touches = (task.touches ?? []).map(normalizeTouch);
@@ -156,6 +166,7 @@ export function buildReviewPacket(runDir, taskId, attempt) {
   const { inside, outside } = untouchedCheck(auditCtx(run), touches, since);
   const diff = diffOf(auditCtx(run), inside, since);
   const checks = readJson(join(runDir, 'tasks', taskId, `checks-${attempt}.json`));
+  const earlier = earlierFindings(runDir, taskId, attempt);
   const parts = [
     `${DATA_NOTE}\n`,
     section('Task', json(task)),
@@ -165,6 +176,7 @@ export function buildReviewPacket(runDir, taskId, attempt) {
     section('Diff', diff.trim() ? fence(diff, 'diff') : 'No changes under touches.'),
     section('Changed outside touches', outside.length ? outside.map((f) => `- ${JSON.stringify(f)}`).join('\n') : 'None.'),
     section('Check results', checks ? json(checks) : `No checks file for attempt ${attempt}.`),
+    section('Findings from earlier attempts', earlier.length ? earlier.join('\n\n') : 'None.'),
     section('Return', `Return JSON in this shape:\n\n${fence(REVIEW)}`),
   ];
   const path = join(runDir, 'tasks', taskId, `review-packet-${attempt}.md`);
@@ -173,6 +185,34 @@ export function buildReviewPacket(runDir, taskId, attempt) {
 }
 
 // ---- Planner ----
+
+// The most of the context command's output a design packet carries: the same 64 KiB that
+// `tailLines` reads of a check log.
+export const CONTEXT_OUTPUT_LIMIT = 64 * 1024;
+
+// Runs the profile's context command from the repository root and returns the section body:
+// what it printed, or, when it failed, its exit code and the last lines it printed. The packet is
+// built either way. Output goes through a temporary file, never into the run folder.
+function repositoryContext(cmd, cwd) {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-context-'));
+  try {
+    const log = join(dir, 'out.log');
+    const r = execShell(cmd, { cwd, logPath: log, timeoutS: ENV_COMMAND_LIMIT_S });
+    if (r.exit !== 0) {
+      const why = r.timedOut ? `timed out after ${ENV_COMMAND_LIMIT_S} s` : `failed with exit code ${r.exit}`;
+      const tail = tailLines(log, 20);
+      return `The context command ${why}. Its last lines:\n\n${fence(tail || '(no output)')}`;
+    }
+    const buf = readFileSync(log);
+    let text = buf.subarray(0, CONTEXT_OUTPUT_LIMIT).toString('utf8');
+    const cut = buf.length > CONTEXT_OUTPUT_LIMIT;
+    if (cut) text = text.replace(/\uFFFD+$/, '');
+    if (!text.trim()) return 'The context command printed nothing.';
+    return `${fence(text)}${cut ? `\n\nThe output was cut at ${CONTEXT_OUTPUT_LIMIT} bytes.` : ''}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const SIZE_RULE = (limit) => `A task is the smallest slice that has its own check. If you cannot list \`touches\`, the task is too vague: split it. Keep \`touches\` to at most ${limit} entries.`;
 const CHECKS_FIRST = 'For every scenario with `red_first: true`, a task with `role: "check"` writes the test first, touching only test paths. Build tasks that follow must come `after` it and must not list those test paths in `touches`.';
@@ -197,9 +237,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
         fence('## A-1 <title>\nServes: S-1, S-2\nFiles: src/a.js, src/ui/\n<what changes and why>\n\nstatus: complete', 'markdown'),
       ].join('\n')),
     );
-    if (profile.context) {
-      parts.push(section('Context', `Run \`${profile.context}\` with the candidate file paths as arguments and read the documents it prints.`));
-    }
+    if (profile.context) parts.push(section('Repository context', repositoryContext(profile.context, run.repo_root)));
   } else if (mode === 'tasks') {
     parts.push(
       section('Read', bullets([at('spec.md'), at('design.md'), at('scenarios.json')])),
