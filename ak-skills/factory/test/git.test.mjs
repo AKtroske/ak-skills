@@ -55,7 +55,7 @@ test('audit passes when every changed file is inside touches', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const { runDir, worktree } = startedRun(repo, { tasks: T });
   put(worktree, 'src/a.js');
-  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true });
+  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [] });
 });
 
 test('audit lists a file outside touches', () => {
@@ -144,4 +144,66 @@ test('diffOf treats paths literally, so [id].js matches only itself', () => {
   const d = diffOf(worktree, ['src/[id].js']);
   assert.match(d, /\[id\]\.js/);
   assert.doesNotMatch(d, /src\/i\.js/);
+});
+
+test('start records approved_head as the worktree HEAD, and an old run without it falls back to base_commit', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  const run = loadRun(runDir);
+  assert.equal(run.approved_head, head(worktree));
+  assert.equal(run.approved_head, run.base_commit);
+  const old = { ...run };
+  delete old.approved_head;
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify(old));
+  put(worktree, 'src/a.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'sneaky');
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.head_moved, true);
+  assert.equal(a.ok, false);
+  assert.equal(factory(['start', '--run', runDir]).code, 0);
+  assert.equal(loadRun(runDir).approved_head ?? old.base_commit, old.base_commit);
+});
+
+test('changedFiles(worktree, since) lists committed, staged, unstaged and untracked paths, and both sides of a rename', () => {
+  const repo = tmpRepo({ 'src/old.txt': 'one\ntwo\nthree\nfour\n', 'src/edit.txt': 'a\n' });
+  const { worktree } = startedRun(repo, { tasks: T });
+  const base = head(worktree);
+  put(worktree, 'src/committed.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'c');
+  assert.deepEqual(changedFiles(worktree), []);
+  assert.deepEqual(changedFiles(worktree, base), ['src/committed.js']);
+  sh(worktree, 'mv', 'src/old.txt', 'src/new.txt');
+  put(worktree, 'src/edit.txt', 'b\n');
+  put(worktree, 'src/untracked.js');
+  put(worktree, 'src/staged.js'); sh(worktree, 'add', 'src/staged.js');
+  put(worktree, 'ignored.log'); put(worktree, '.gitignore', '*.log\n');
+  assert.deepEqual(changedFiles(worktree, base), ['.gitignore', 'src/committed.js', 'src/edit.txt', 'src/new.txt', 'src/old.txt', 'src/staged.js', 'src/untracked.js']);
+});
+
+test('audit: a change the worker committed itself is not clean', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  put(worktree, 'src/a.js'); put(worktree, 'test/sneaky.js');
+  sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'worker commit');
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.head_moved, true);
+  assert.equal(a.ok, false);
+  assert.deepEqual(a.outside, ['test/sneaky.js']);
+});
+
+test('audit: files hidden with skip-worktree or assume-unchanged are reported and fail the audit', () => {
+  const repo = tmpRepo({ 'src/skip.txt': 'x\n', 'src/assume.txt': 'x\n', 'src/plain.txt': 'x\n' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  assert.deepEqual(auditTask(runDir, 'T-001').hidden, []);
+  sh(worktree, 'update-index', '--skip-worktree', 'src/skip.txt');
+  sh(worktree, 'update-index', '--assume-unchanged', 'src/assume.txt');
+  put(worktree, 'src/skip.txt', 'changed\n'); put(worktree, 'src/assume.txt', 'changed\n');
+  const a = auditTask(runDir, 'T-001');
+  assert.deepEqual(a.hidden, ['src/assume.txt', 'src/skip.txt']);
+  assert.equal(a.ok, false);
+});
+
+test('audit leaves git-ignored files out by design', () => {
+  const repo = tmpRepo({ '.gitignore': 'build/\n' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  put(worktree, 'build/out.js');
+  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [] });
 });

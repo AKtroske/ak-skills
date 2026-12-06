@@ -1,8 +1,8 @@
-import { loadRun } from './runs.mjs';
+import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
 import { verifyLock } from './lock.mjs';
-import { changedFiles } from './git.mjs';
+import { changedFiles, hiddenFiles, head } from './git.mjs';
 
 // A protected entry names a file or a whole directory, with or without a trailing slash.
 function isProtected(file, paths) {
@@ -18,9 +18,13 @@ export function auditTask(runDir, taskId) {
   const task = loadTasks(runDir).tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   const profile = loadProfile(run.repo_root);
-  const changed = changedFiles(run.worktree);
+  const since = approvedHead(run);
+  const changed = changedFiles(run.worktree, since);
+  const head_moved = head(run.worktree) !== since;
+  const hidden = hiddenFiles(run.worktree);
   const outside = changed.filter((f) => !matchesTouches(f, task.touches ?? []));
   const protectedFiles = changed.filter((f) => isProtected(f, profile.protected.paths ?? []));
   const lock_ok = verifyLock(runDir).ok;
-  return { ok: outside.length === 0 && protectedFiles.length === 0 && lock_ok, outside, protected: protectedFiles, lock_ok };
+  const ok = outside.length === 0 && protectedFiles.length === 0 && lock_ok && !head_moved && hidden.length === 0;
+  return { ok, outside, protected: protectedFiles, lock_ok, head_moved, hidden };
 }

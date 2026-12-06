@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { devNull } from 'node:os';
 import { join, dirname } from 'node:path';
-import { loadRun } from './runs.mjs';
+import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
@@ -191,22 +191,31 @@ function artifactsDirFor(runDir, logDir, check) {
   return check.scenario ? join(runDir, 'evidence', check.id) : join(logDir, `${check.id}.artifacts`);
 }
 
-// Each check of a task with the command `checkTask` runs for it in the given attempt.
-export function taskCheckCommands(runDir, taskId, attempt) {
-  const run = loadRun(runDir);
-  const profile = loadProfile(run.repo_root);
+// The checks of a task, in order: for each the check to run and what outcome is wanted.
+// The one place that works this out; `checkTask` and `taskCheckCommands` both read it.
+export function taskChecks(runDir, taskId) {
   const file = loadTasks(runDir);
   const task = file.tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   const scenarios = loadScenarios(runDir);
-  const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
+  const scenarioList = Array.isArray(scenarios) ? scenarios : [];
   return (task.checks ?? []).map((id) => {
-    const s = (Array.isArray(scenarios) ? scenarios : []).find((x) => x && x.id === id);
-    const c = s ? null : file.checks.find((x) => x.id === id);
-    const check = s ? { ...scenarioCheck(s), scenario: true } : { id, checker: c?.checker, ref: c?.ref };
-    const artifactsDir = artifactsDirFor(runDir, logDir, check);
-    return { id, command: resolveCommand(profile, check, { worktree: run.worktree, artifactsDir }) };
+    const s = scenarioList.find((x) => x && x.id === id);
+    if (s) return { check: { ...scenarioCheck(s), scenario: true }, expect: task.role === 'check' && s.red_first ? 'fail' : 'pass' };
+    const c = file.checks.find((x) => x.id === id);
+    return { check: { id, checker: c?.checker, ref: c?.ref }, expect: 'pass' };
   });
+}
+
+// Each check of a task with the command `checkTask` runs for it in the given attempt.
+export function taskCheckCommands(runDir, taskId, attempt) {
+  const run = loadRun(runDir);
+  const profile = loadProfile(run.repo_root);
+  const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
+  return taskChecks(runDir, taskId).map(({ check }) => ({
+    id: check.id,
+    command: resolveCommand(profile, check, { worktree: run.worktree, artifactsDir: artifactsDirFor(runDir, logDir, check) }),
+  }));
 }
 
 function runList(runDir, profile, worktree, items, logDir, envs, state) {
@@ -230,24 +239,12 @@ export function checkTask(runDir, taskId, attempt) {
   requireLock(runDir);
   const run = loadRun(runDir);
   const profile = loadProfile(run.repo_root);
-  const file = loadTasks(runDir);
-  const task = file.tasks.find((t) => t.id === taskId);
-  if (!task) throw new Error(`no task ${taskId}`);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
-  const scenarios = loadScenarios(runDir);
-  const scenarioList = Array.isArray(scenarios) ? scenarios : [];
-
-  const changed = changedFiles(worktree);
+  const changed = changedFiles(worktree, approvedHead(run));
   const state = { commit: head(worktree), dirty: changed.length > 0, final: false };
   const audit = auditTask(runDir, taskId);
-
-  const items = (task.checks ?? []).map((id) => {
-    const s = scenarioList.find((x) => x && x.id === id);
-    if (s) return { check: { ...scenarioCheck(s), scenario: true }, expect: task.role === 'check' && s.red_first ? 'fail' : 'pass' };
-    const c = file.checks.find((x) => x.id === id);
-    return { check: { id, checker: c?.checker, ref: c?.ref }, expect: 'pass' };
-  });
+  const items = taskChecks(runDir, taskId);
   const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
   const envs = new Map();
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
@@ -300,7 +297,7 @@ export function summarize(file) {
     out.push({ id: r.id, result: r.result, reason: r.reason, output: tailLines(r.log, 20) });
   }
   if (file.audit && !file.audit.ok) {
-    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok }) });
+    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok, head_moved: file.audit.head_moved, hidden: file.audit.hidden }) });
   }
   return out;
 }

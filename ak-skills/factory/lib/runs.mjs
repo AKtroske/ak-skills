@@ -78,6 +78,12 @@ export function saveRun(runDir, run) {
 
 // Creates the run's branch and worktree from the base commit and moves the run to
 // stage `run`. Calling it again returns the same values.
+// The commit the audit measures a task against: where approved work ends. A run started
+// before the field existed has approved nothing yet, so it falls back to the base commit.
+export function approvedHead(run) {
+  return run.approved_head ?? run.base_commit;
+}
+
 export function startRun(runDir) {
   const run = loadRun(runDir);
   if (run.stage !== 'locked' && run.stage !== 'run') throw new Error(`cannot start a run in stage ${run.stage}; lock it first`);
@@ -85,9 +91,11 @@ export function startRun(runDir) {
   const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
   if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
   const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
-  if (!existsSync(worktree)) createWorktree(run.repo_root, branch, run.base_commit, worktree);
-  if (run.stage !== 'run' || run.branch !== branch || run.worktree !== worktree) {
-    saveRun(runDir, { ...run, stage: 'run', branch, worktree });
+  const fresh = !existsSync(worktree);
+  if (fresh) createWorktree(run.repo_root, branch, run.base_commit, worktree);
+  const approved = fresh ? head(worktree) : approvedHead(run);
+  if (run.stage !== 'run' || run.branch !== branch || run.worktree !== worktree || run.approved_head !== approved) {
+    saveRun(runDir, { ...run, stage: 'run', branch, worktree, approved_head: approved });
   }
   return { branch, worktree };
 }

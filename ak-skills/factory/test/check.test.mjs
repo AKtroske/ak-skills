@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, BASE_PROFILE } from './helpers.mjs';
-import { runChecker, fingerprint, checkTask, checkFinal } from '../lib/check.mjs';
+import { runChecker, fingerprint, checkTask, checkFinal, taskChecks, taskCheckCommands } from '../lib/check.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const put = (root, rel, body = 'x') => {
@@ -284,4 +284,32 @@ test('fingerprint drops a trailing empty line first and replaces the worktree re
   symlinkSync(real, link);
   assert.equal(fingerprint('S-1', 1, `at ${realpathSync(link)}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
   assert.equal(fingerprint('S-1', 1, `at ${link}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
+});
+
+test('checkTask and taskCheckCommands share one list of the checks of a task', () => {
+  const c1 = { id: 'C-1', checker: 'cmd', ref: 'echo c1' };
+  const { runDir } = setup({
+    scenarios: [S1, S2], checks: [c1],
+    t: { role: 'check', checks: ['S-1', 'C-1', 'S-2'] },
+  });
+  const items = taskChecks(runDir, 'T-001');
+  assert.deepEqual(items.map((i) => i.check.id), ['S-1', 'C-1', 'S-2']);
+  assert.deepEqual(items.map((i) => i.check.scenario === true), [true, false, true]);
+  const cmds = taskCheckCommands(runDir, 'T-001', 1);
+  assert.deepEqual(cmds.map((c) => c.id), ['S-1', 'C-1', 'S-2']);
+  assert.equal(cmds[1].command, 'echo c1');
+  const ran = checkTask(runDir, 'T-001', 1);
+  assert.deepEqual(ran.results.map((r) => r.id), cmds.map((c) => c.id));
+});
+
+test('dirty and standing checks are measured against approved_head, so a worker commit still counts', () => {
+  const { runDir, worktree } = setup();
+  put(worktree, 'src/t-001/a.js');
+  spawnSync('git', ['add', '-A'], { cwd: worktree });
+  spawnSync('git', ['commit', '-q', '-m', 'worker'], { cwd: worktree });
+  const r = checkTask(runDir, 'T-001', 1);
+  assert.equal(r.dirty, true);
+  assert.equal(r.audit.head_moved, true);
+  assert.equal(r.verdict, 'fail');
+  assert.equal(r.standing.length, 1);
 });

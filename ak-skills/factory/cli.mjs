@@ -97,7 +97,10 @@ const verbs = {
     if (!Number.isInteger(attempt) || attempt < 1) throw new Error('--attempt must be a positive integer');
     if (flags.review === true) return { packet: buildReviewPacket(runDir, positionals[0], attempt) };
     const opts = {};
-    if (flags.rung !== undefined) opts.rung = Number(flags.rung);
+    if (flags.rung !== undefined) {
+      if (typeof flags.rung !== 'string' || !/^[1-9]\d*$/.test(flags.rung)) throw new Error('--rung must be a positive integer');
+      opts.rung = Number(flags.rung);
+    }
     return { packet: buildWorkerPacket(runDir, positionals[0], attempt, opts) };
   },
   lock({ flags }) {
