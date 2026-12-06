@@ -29,6 +29,8 @@ function checksBody(runDir, id, verdict = 'pass') {
 function passing(runDir, id = 'T-001') {
   const f = join(runDir, 'tasks', id, 'checks-1.json');
   if (!existsSync(f)) putJson(runDir, `tasks/${id}/checks-1.json`, checksBody(runDir, id));
+  const r = join(runDir, 'tasks', id, 'review-1.json');
+  if (!existsSync(r)) putJson(runDir, `tasks/${id}/review-1.json`, { verdict: 'approve', findings: [], question: null, tree: readJ(f).tree });
 }
 const approve = (runDir, id) => { passing(runDir, id); return approveTask(runDir, id); };
 
@@ -152,6 +154,7 @@ test('the log line counts attempts, rungs, context gaps and failed audits from t
   putJson(runDir, 'tasks/T-001/checks-1.json', { audit: { ok: false }, verdict: 'fail', approved_head: loadRun(runDir).approved_head, tree: 'x' });
   put(worktree, 'src/a.js'); put(worktree, 'src/b.js');
   putJson(runDir, 'tasks/T-001/checks-2.json', checksBody(runDir, 'T-001'));
+  putJson(runDir, 'tasks/T-001/review-2.json', { verdict: 'approve', findings: [], question: null, tree: treeOf(loadRun(runDir)) });
   approve(runDir, 'T-001');
   assert.deepEqual(lines(join(runDir, 'log.jsonl'))[0], {
     task: 'T-001', role: 'build', state: 'approved', start_rung: 1, final_rung: 2, attempts: 2, files: 2,
@@ -239,6 +242,7 @@ test('approve needs the latest checks file to pass', () => {
   putJson(runDir, 'tasks/T-001/checks-2.json', checksBody(runDir, 'T-001', 'fail'));
   assert.throws(() => approveTask(runDir, 'T-001'), /checks-2/);
   putJson(runDir, 'tasks/T-001/checks-3.json', checksBody(runDir, 'T-001'));
+  putJson(runDir, 'tasks/T-001/review-3.json', { verdict: 'approve', findings: [], question: null, tree: treeOf(loadRun(runDir)) });
   assert.ok(approveTask(runDir, 'T-001').commit);
 });
 
@@ -494,4 +498,27 @@ test('record stamps a decision with the attempt the task is on', () => {
   const d = { cause: 'code', action: 'park', text: 'Park.', rejected: [] };
   factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify(d) });
   assert.equal(readJ(join(runDir, 'tasks/T-001/decision-1.json')).attempt, 2);
+});
+
+test('approve needs a review of the checked tree: missing, not approving, or of another tree', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  put(worktree, 'src/a.js');
+  putJson(runDir, 'tasks/T-001/checks-1.json', checksBody(runDir, 'T-001'));
+  assert.throws(() => approveTask(runDir, 'T-001'), /review-1\.json/);
+  const tree = readJ(join(runDir, 'tasks/T-001/checks-1.json')).tree;
+  putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'request-changes', findings: [], question: null, tree });
+  assert.throws(() => approveTask(runDir, 'T-001'), /review-1\.json.*request-changes/);
+  putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'approve', findings: [], question: null, tree: 'f'.repeat(40) });
+  assert.throws(() => approveTask(runDir, 'T-001'), /review-1\.json.*different tree/);
+  putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'approve', findings: [], question: null, tree });
+  assert.ok(approveTask(runDir, 'T-001').commit);
+});
+
+test('the review must be for the attempt of the latest checks file', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  put(worktree, 'src/a.js');
+  putJson(runDir, 'tasks/T-001/checks-1.json', { ...checksBody(runDir, 'T-001'), verdict: 'fail' });
+  putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'approve', findings: [], question: null, tree: treeOf(loadRun(runDir)) });
+  putJson(runDir, 'tasks/T-001/checks-2.json', { ...checksBody(runDir, 'T-001'), attempt: 2 });
+  assert.throws(() => approveTask(runDir, 'T-001'), /review-2\.json/);
 });

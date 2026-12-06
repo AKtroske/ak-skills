@@ -71,6 +71,12 @@ function requirePassingChecks(runDir, run, taskId) {
   if (checks.tree !== tree || checks.approved_head !== approvedHead(run)) {
     throw new Error(`${latest.f} checked a different tree than the one to commit (checked ${checks.tree}, now ${tree}); run \`factory check\` again. Nothing was committed`);
   }
+  // The reviewer approved this attempt, and saw exactly this tree.
+  const reviewName = `review-${latest.n}.json`;
+  const review = readJson(join(dir, reviewName));
+  if (!review) throw new Error(`${taskId} has no ${reviewName} for the checked attempt; the reviewer must approve it first. Nothing was committed`);
+  if (review.verdict !== 'approve') throw new Error(`${reviewName} has verdict ${JSON.stringify(review.verdict)}, not "approve"; nothing was committed`);
+  if (review.tree !== checks.tree) throw new Error(`${reviewName} reviewed a different tree than ${latest.f} checked (reviewed ${review.tree}, checked ${checks.tree}); nothing was committed`);
   return tree;
 }
 
