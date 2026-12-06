@@ -19,10 +19,12 @@ const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
 // Decision text, park reasons and halt reasons come from agents and are read by a person on a
 // pull request. They go inside a blockquote or a one-line cell, so they cannot add headings.
 
-const oneLine = (s, max = 160) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+// CR, U+2028 and U+2029 end a line in Markdown as well as LF.
+const normalizeNewlines = (s) => String(s ?? '').replace(/\r\n?|\u2028|\u2029/g, '\n');
+const oneLine = (s, max = 160) => normalizeNewlines(s).replace(/\s+/g, ' ').trim().slice(0, max);
 const cell = (s) => oneLine(s).replaceAll('|', '\\|');
-const quoted = (text) => String(text ?? '').trim().split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
-const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+const quoted = (text) => normalizeNewlines(text).trim().split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
+const shellQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 // ---- Reading the run ----
 
@@ -82,7 +84,7 @@ export function computeGate(runDir) {
       approved++;
       const latest = numbered(join(runDir, 'tasks', t.id), /^checks-(\d+)\.json$/).at(-1);
       const checks = latest ? readJson(join(runDir, 'tasks', t.id, latest.f)) : null;
-      if (checks?.audit && checks.audit.ok === false) add('audit', t.id, `the audit failed on ${latest.f}`);
+      if (checks?.audit && checks.audit.ok !== true) add('audit', t.id, `the audit failed on ${latest.f}`);
     } else if (done?.state === 'parked') {
       parked++;
       const skipped = Array.isArray(done.skipped) && done.skipped.length ? `\nFiles that could not be deleted:\n${done.skipped.map((p) => `- ${oneLine(p, 200)}`).join('\n')}` : '';
@@ -104,14 +106,16 @@ export function computeGate(runDir) {
 
   // The final round and what triage parked
   const round = lastRound(runDir);
-  if (!round) add('final', 'round', 'no final round of checks was run');
-  const standing = round?.standing ?? [];
+  const standingRan = round && round.commit === headSha && Array.isArray(round.standing);
+  if (!standingRan) add('final', 'round', 'the standing checks have not run at the head commit');
+  const standing = standingRan ? round.standing : [];
   const flakyStanding = [];
   for (const r of standing) {
     if (r?.result === 'flaky') flakyStanding.push(r.id);
     if (!COUNTED.has(r?.result)) add('standing', r?.id, `standing check ${r?.result} in the last round`);
   }
   const triage = readJson(join(runDir, 'final', 'outstanding.json')) ?? [];
+  if (!Array.isArray(triage)) add('triage', 'outstanding.json', 'final/outstanding.json is not a list');
   for (const item of Array.isArray(triage) ? triage : []) add('triage', item.scenario, [item.text, item.where?.length ? `Where: ${item.where.join(', ')}` : ''].filter(Boolean).join('\n'));
 
   const decisions = decisionsOf(runDir);
@@ -160,12 +164,10 @@ export function finishedAction(runDir) {
   if (run.end_state === 'blocked') return { action: 'done', state: 'blocked' };
   const draft = run.end_state === 'needs-human';
   const body = join(runDir, 'pr-body.md');
-  const command = loadProfile(run.repo_root).pull_request
-    .replaceAll('{branch}', shellQuote(run.branch ?? ''))
-    .replaceAll('{title}', shellQuote(prTitle(runDir, run)))
-    .replaceAll('{body}', shellQuote(body))
-    .replaceAll('{draft_flag}', draft ? '--draft' : '')
-    .trim();
+  // One pass, so a value that contains `{body}` is never substituted again. Each placeholder is
+  // a whole shell word (the profile checks that), so a single-quoted value is one safe word.
+  const values = { branch: shellQuote(run.branch ?? ''), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
+  const command = loadProfile(run.repo_root).pull_request.replace(/\{(branch|title|body|draft_flag)\}/g, (_, k) => values[k]).trim();
   return { action: 'open_pr', draft, body, command };
 }
 

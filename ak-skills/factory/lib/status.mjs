@@ -20,10 +20,11 @@ export function statusInfo(runDir) {
   }
   let lockChanged = [];
   const locked = existsSync(join(runDir, 'lock.json'));
-  if (locked) lockChanged = verifyLock(runDir).changed;
+  let lockError = null;
+  if (locked) { try { lockChanged = verifyLock(runDir).changed; } catch (e) { lockError = oneLine(e.message); } }
   return {
     run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
-    in_progress: inProgress, halt: run.halt ?? null, locked, lock_changed: lockChanged,
+    in_progress: inProgress, halt: run.halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError,
   };
 }
 
@@ -33,7 +34,8 @@ export function statusText(runDir) {
   lines.push(`tasks: ${s.total_tasks} total, ${s.tasks.approved} approved, ${s.tasks.parked} parked, ${s.tasks.pending} pending`);
   if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
   if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
-  if (!s.locked) lines.push('lock: not locked');
+  if (s.lock_error) lines.push(`lock: ${s.lock_error}`);
+  else if (!s.locked) lines.push('lock: not locked');
   else if (s.lock_changed.length) lines.push(`lock: CHANGED since locking: ${s.lock_changed.join(', ')}`);
   else lines.push('lock: ok');
   return lines.join('\n');

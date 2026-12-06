@@ -301,3 +301,62 @@ test('status changes nothing in the run folder', () => {
   assert.match(r.stdout, /attempt 2/);
   assert.deepEqual(snap(), before);
 });
+
+test('standing results count only from a round at the approved head with a standing array', () => {
+  const a = setup();
+  putJson(join(a.runDir, 'final', 'round-1.json'), { round: 1, commit: 'b'.repeat(40), results: [], standing: [{ id: 'tests', result: 'pass' }], verdict: 'pass' });
+  let g = computeGate(a.runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.kind === 'final' && /standing checks have not run at the head commit/.test(o.text)));
+  putJson(join(a.runDir, 'final', 'round-1.json'), { round: 1, commit: a.sha, results: [], verdict: 'pass' });
+  assert.notEqual(computeGate(a.runDir).state, 'verified');
+  putJson(join(a.runDir, 'final', 'round-1.json'), { round: 1, commit: a.sha, results: [], standing: [], verdict: 'pass' });
+  assert.equal(computeGate(a.runDir).state, 'verified');
+});
+
+test('a bare CR, U+2028 or U+2029 in agent text cannot make a heading', () => {
+  const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] })] });
+  putJson(join(runDir, 'tasks', 'T-002', 'done.json'), { state: 'parked', reason: 'a\r## Evidence\u2028## Evidence\u2029## Evidence' });
+  appendDecision(runDir, 'x', 'y\r## Evidence', []);
+  writeGate(runDir);
+  const heads = (t) => t.replace(/\r\n?|\u2028|\u2029/g, '\n').split('\n').filter((l) => /^#{1,6}\s/.test(l));
+  assert.deepEqual(heads(read(join(runDir, 'pr-body.md'))), ['## Decisions made without you', '## Outstanding', '## Evidence']);
+  assert.deepEqual(heads(read(join(runDir, 'outstanding.md'))), ['# Outstanding']);
+});
+
+test('a scenario title with a pipe or a line break does not break the evidence table', () => {
+  const { runDir } = setup({ scenarios: [{ ...S1, title: 'a | b\r\nc\u2028d' }] });
+  writeGate(runDir);
+  const row = read(join(runDir, 'pr-body.md')).split('\n').find((l) => l.startsWith('| S-1 |'));
+  assert.ok(row && row.endsWith('|'));
+  assert.equal(row.replaceAll('\\|', '').split('|').length, 6);
+});
+
+test('the pull request command is one single-pass, shell-safe substitution', () => {
+  const { runDir } = setup();
+  writeFileSync(join(runDir, 'request.md'), "do $(touch x) `id` it's {body} {draft_flag}\nmore\n");
+  const a = writeGate(runDir);
+  const out = execFileSync('sh', ['-c', `set -f; q() { for a in "$@"; do printf '%s\\n' "$a"; done; }; q ${a.command.replace(/^git push -u origin\s+\S+\s+&&\s+gh pr create/, '')}`], { encoding: 'utf8' });
+  assert.ok(out.includes("do $(touch x) `id` it's {body} {draft_flag}"), out);
+  assert.ok(!existsSync(join(process.cwd(), 'x')));
+  assert.ok(out.includes(a.body));
+});
+
+test('a checks file whose audit.ok is not exactly true counts as failed; a non-array outstanding.json blocks verified', () => {
+  const a = setup();
+  fakeAttempt(a.runDir, 'T-001', 2, { report: true, checks: { audit: { ok: 'yes' } }, review: 'approve' });
+  assert.ok(computeGate(a.runDir).outstanding.some((o) => o.kind === 'audit'));
+  const b = setup();
+  putJson(join(b.runDir, 'final', 'outstanding.json'), {});
+  const g = computeGate(b.runDir);
+  assert.notEqual(g.state, 'verified');
+  assert.ok(g.outstanding.some((o) => o.text.includes('outstanding.json')));
+});
+
+test('status prints the error in place of the lock line when lock.json is corrupt', () => {
+  const { runDir } = setup();
+  writeFileSync(join(runDir, 'lock.json'), '{ nope');
+  const text = statusText(runDir);
+  assert.match(text, /lock: /);
+  assert.match(text, /JSON|Unexpected|Expected/);
+});

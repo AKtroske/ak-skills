@@ -122,3 +122,18 @@ test('loadProfile rejects a protected.paths that is not an array', () => {
   const repo = tmpRepo({}, { ...BASE_PROFILE, protected: { paths: '.github/', commands: [] } });
   assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && /protected\.paths/.test(e.message));
 });
+
+test('a pull_request template with a placeholder that is not a whole shell word is rejected, naming it', () => {
+  for (const [tpl, name] of [
+    ['gh pr create --title "{title}" --body-file {body}', '{title}'],
+    ["gh pr create --title '{title}'", '{title}'],
+    ['git push origin x{branch}', '{branch}'],
+    ['gh pr create --body-file {body}.md', '{body}'],
+    ['gh pr create {draft_flag};', '{draft_flag}'],
+  ]) {
+    const repo = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: tpl });
+    assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && e.message.includes(name), tpl);
+  }
+  const ok = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: '{title}' });
+  assert.doesNotThrow(() => loadProfile(ok));
+});

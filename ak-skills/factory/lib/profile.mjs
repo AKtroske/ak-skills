@@ -38,6 +38,15 @@ export function loadProfile(repoRoot) {
       throw new ProfileError(`profile protected.paths entry ${JSON.stringify(entry)} must be a relative path without ..`, []);
     }
   }
+  if (typeof raw.pull_request === 'string') {
+    for (const m of raw.pull_request.matchAll(/\{(branch|title|body|draft_flag)\}/g)) {
+      const before = raw.pull_request[m.index - 1];
+      const after = raw.pull_request[m.index + m[0].length];
+      if ((before !== undefined && !/\s/.test(before)) || (after !== undefined && !/\s/.test(after))) {
+        throw new ProfileError(`profile pull_request: ${m[0]} must stand alone as a shell word, with whitespace or the string edge on both sides (no quotes around it)`, []);
+      }
+    }
+  }
   return {
     ...raw,
     limits: { ...DEFAULT_LIMITS, ...raw.limits },
