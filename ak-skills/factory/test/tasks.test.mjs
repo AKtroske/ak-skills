@@ -133,3 +133,9 @@ test('oversize does not fire when touches is not an array', () => {
   const r = factory(['validate', 'tasks', '--run', run(tasksFile([t]))]);
   assert.deepEqual(r.json.warnings.filter((w) => w.code === 'oversize'), []);
 });
+
+test('a task id that is not T-<digits> is rejected, because ids become path segments', () => {
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('../evil')]))]);
+  assert.equal(r.code, 1);
+  assert.ok(codes(r).includes('bad-task-id'));
+});

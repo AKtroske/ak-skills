@@ -5,7 +5,7 @@ import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
 import { createRun, resolveRun, loadRun, startRun } from './lib/runs.mjs';
 import { validateSpec, closeGap } from './lib/spec.mjs';
-import { validateTasks } from './lib/tasks.mjs';
+import { validateTasks, checkTaskId } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './lib/packet.mjs';
 import { recordResult } from './lib/record.mjs';
@@ -40,6 +40,14 @@ export function parseArgs(argv) {
     } else positionals.push(a);
   }
   return { flags, positionals };
+}
+
+// A flag that must be a positive integer; absent gives the fallback.
+function positive(flags, name, fallback) {
+  const v = flags[name];
+  if (v === undefined) return fallback;
+  if (typeof v !== 'string' || !/^[1-9]\d*$/.test(v)) throw new Error(`--${name} must be a positive integer`);
+  return Number(v);
 }
 
 const verbs = {
@@ -81,9 +89,8 @@ const verbs = {
     if (flags.final === true) file = checkFinal(runDir, nextFinalRound(runDir));
     else {
       if (!positionals[0]) throw new Error('usage: check <T-id> --attempt <n> --run <run>, or check --final --run <run>');
-      const attempt = flags.attempt === undefined ? 1 : Number(flags.attempt);
-      if (!Number.isInteger(attempt) || attempt < 1) throw new Error('--attempt must be a positive integer');
-      file = checkTask(runDir, positionals[0], attempt);
+      const attempt = positive(flags, 'attempt', 1);
+      file = checkTask(runDir, checkTaskId(positionals[0]), attempt);
     }
     return { verdict: file.verdict, summary: summarize(file), next: null };
   },
@@ -91,27 +98,22 @@ const verbs = {
     const runDir = resolveRun(flags.run);
     if (flags.planner !== undefined) {
       if (typeof flags.planner !== 'string') throw new Error('--planner needs a mode: design, tasks or repair');
-      const extra = flags.round === undefined ? {} : { round: Number(flags.round) };
+      const extra = flags.round === undefined ? {} : { round: positive(flags, 'round') };
       return { packet: buildPlannerPacket(runDir, flags.planner, extra) };
     }
     if (!positionals[0]) throw new Error('usage: packet <T-id> --attempt <n> [--rung <g>] [--review] --run <run>, or packet --planner <mode> --run <run>');
-    const attempt = flags.attempt === undefined ? 1 : Number(flags.attempt);
-    if (!Number.isInteger(attempt) || attempt < 1) throw new Error('--attempt must be a positive integer');
-    if (flags.review === true) return { packet: buildReviewPacket(runDir, positionals[0], attempt) };
-    const opts = {};
-    if (flags.rung !== undefined) {
-      if (typeof flags.rung !== 'string' || !/^[1-9]\d*$/.test(flags.rung)) throw new Error('--rung must be a positive integer');
-      opts.rung = Number(flags.rung);
-    }
-    return { packet: buildWorkerPacket(runDir, positionals[0], attempt, opts) };
+    const taskId = checkTaskId(positionals[0]);
+    const attempt = positive(flags, 'attempt', 1);
+    const rung = positive(flags, 'rung');
+    if (flags.review === true) return { packet: buildReviewPacket(runDir, taskId, attempt) };
+    return { packet: buildWorkerPacket(runDir, taskId, attempt, rung === undefined ? {} : { rung }) };
   },
   record({ flags, positionals }) {
     const kind = positionals[0];
     if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner> [flags] [--from <file>] --run <run>');
     const runDir = resolveRun(flags.run);
-    const num = (v) => (v === undefined ? undefined : /^\d+$/.test(String(v)) ? Number(v) : NaN);
     const opts = {
-      task: flags.task, attempt: num(flags.attempt), round: num(flags.round),
+      task: flags.task, attempt: positive(flags, 'attempt'), round: positive(flags, 'round'),
       perspective: flags.perspective, mode: flags.mode,
     };
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
@@ -120,6 +122,7 @@ const verbs = {
   commit({ flags, positionals }) {
     if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text>] --run <run>');
     const runDir = resolveRun(flags.run);
+    checkTaskId(positionals[0]);
     if (flags.park === true) {
       if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--park needs --reason <text>');
       return { ...parkTask(runDir, positionals[0], flags.reason), next: null };

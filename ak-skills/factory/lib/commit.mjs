@@ -2,8 +2,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
-import { loadTasks, matchesTouches, dependsOn } from './tasks.mjs';
-import { changedFiles, commitsWithLines, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
+import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
+import { auditHead, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
+import { auditTask } from './audit.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
   .map((f) => ({ f, n: Number(re.exec(f)?.[1]) })).filter((x) => Number.isInteger(x.n)).sort((a, b) => a.n - b.n);
@@ -58,39 +59,82 @@ function mergeFacts(runDir, taskId, facts) {
   writeJsonAtomic(path, { ...(readJson(path) ?? {}), [taskId]: facts });
 }
 
-// The commit this run already made for the task, if any (a crash can leave one behind).
-function existingCommit(run, worktree, taskId) {
-  const found = commitsWithLines(worktree, run.base_commit, [`Factory-Run: ${run.run_id}`, `Factory-Task: ${taskId}`]);
-  return found[0] ?? null;
+// The task's latest checks file must have passed; approving on anything older is approving blind.
+function requirePassingChecks(runDir, taskId) {
+  const dir = join(runDir, 'tasks', taskId);
+  const latest = numbered(dir, /^checks-(\d+)\.json$/).at(-1);
+  if (!latest) throw new Error(`${taskId} has no checks file; run \`factory check\` first`);
+  const verdict = readJson(join(dir, latest.f))?.verdict;
+  if (verdict !== 'pass') throw new Error(`${latest.f} has verdict ${JSON.stringify(verdict)}, not "pass"; nothing was committed`);
+}
+
+function requireCleanAudit(runDir, taskId) {
+  const audit = auditTask(runDir, taskId);
+  if (audit.ok) return;
+  const why = [];
+  if (audit.outside.length) why.push(`outside touches: ${audit.outside.join(', ')}`);
+  if (audit.protected.length) why.push(`protected paths: ${audit.protected.join(', ')}`);
+  if (!audit.lock_ok) why.push('lock: locked files changed');
+  if (audit.hidden.length) why.push(`hidden by index flags: ${audit.hidden.join(', ')}`);
+  if (audit.head_moved) why.push('head_moved: HEAD is not the approved head');
+  if (audit.tampered.length) why.push(`tampered: ${audit.tampered.join(', ')}`);
+  throw new Error(`audit failed for ${taskId} (${why.join('; ')}); nothing was committed`);
+}
+
+// A crash between `git commit` and done.json leaves `pending_commit` in run.json. The commit it
+// describes is adopted only if HEAD is exactly that: one parent, the prepared parent, the prepared tree.
+function recoverPending(runDir, run, taskId) {
+  const pending = run.pending_commit;
+  if (!pending) return null;
+  if (pending.task !== taskId) throw new Error(`task ${pending.task} has an unfinished commit; resolve it first`);
+  const current = auditHead(run.worktree);
+  if (current === pending.parent) {
+    const { pending_commit: _gone, ...rest } = run;
+    saveRun(runDir, rest);
+    return null;
+  }
+  const { parents, tree } = commitShape(run.worktree, current);
+  if (parents.length !== 1 || parents[0] !== pending.parent || tree !== pending.tree) {
+    throw new Error(`HEAD ${current} is not the commit prepared for ${taskId} (pending parent ${pending.parent}, tree ${pending.tree}); nothing was adopted`);
+  }
+  return current;
+}
+
+// The pending entry goes last, so a crash anywhere in here is still recoverable.
+function finishApproval(runDir, task, commit) {
+  const run = loadRun(runDir);
+  saveRun(runDir, { ...run, approved_head: commit });
+  mergeFacts(runDir, task.id, taskStats(runDir, task.id).lastReport?.facts);
+  appendLog(runDir, logLine(runDir, task, 'approved', filesInCommit(run.worktree, commit).length));
+  writeJsonAtomic(join(runDir, 'tasks', task.id, 'done.json'), { state: 'approved', commit });
+  const { pending_commit: _gone, ...rest } = loadRun(runDir);
+  saveRun(runDir, rest);
+  return { commit };
 }
 
 export function approveTask(runDir, taskId) {
+  checkTaskId(taskId);
   const task = findTask(runDir, taskId);
-  const donePath = join(runDir, 'tasks', taskId, 'done.json');
-  const done = readJson(donePath);
+  const done = readJson(join(runDir, 'tasks', taskId, 'done.json'));
   if (done?.state === 'approved') return { commit: done.commit };
   if (done?.state === 'parked') throw new Error(`${taskId} is parked`);
   const run = loadRun(runDir);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
 
-  let commit = existingCommit(run, worktree, taskId);
-  if (!commit) {
-    const since = approvedHead(run);
-    if (head(worktree) !== since) throw new Error(`HEAD moved since ${since.slice(0, 8)}: the worktree has commits nobody approved; nothing was committed`);
-    const changed = changedFiles(worktree, since);
-    const outside = changed.filter((f) => !matchesTouches(f, task.touches ?? []));
-    if (outside.length) throw new Error(`files outside touches changed: ${outside.join(', ')}; nothing was committed`);
-    if (!changed.length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
-    git(worktree, '--literal-pathspecs', 'add', '-A', '--', ...changed);
-    git(worktree, 'commit', '-q', '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`);
-    commit = head(worktree);
-  }
-  saveRun(runDir, { ...loadRun(runDir), approved_head: commit });
-  mergeFacts(runDir, taskId, taskStats(runDir, taskId).lastReport?.facts);
-  appendLog(runDir, logLine(runDir, task, 'approved', filesInCommit(worktree, commit).length));
-  writeJsonAtomic(donePath, { state: 'approved', commit });
-  return { commit };
+  const recovered = recoverPending(runDir, run, taskId);
+  if (recovered) return finishApproval(runDir, task, recovered);
+
+  requireCleanAudit(runDir, taskId);
+  requirePassingChecks(runDir, taskId);
+  const since = approvedHead(run);
+  const changed = changedFiles(worktree, since);
+  if (!changed.length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
+  git(worktree, '--literal-pathspecs', 'add', '-A', '--', ...changed);
+  const tree = git(worktree, 'write-tree');
+  saveRun(runDir, { ...loadRun(runDir), pending_commit: { task: taskId, parent: since, tree } });
+  git(worktree, 'commit', '-q', '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`);
+  return finishApproval(runDir, task, head(worktree));
 }
 
 // Tasks that come after `taskId`, directly or not, in task order.
@@ -99,6 +143,7 @@ function dependents(tasks, taskId) {
 }
 
 export function parkTask(runDir, taskId, reason) {
+  checkTaskId(taskId);
   if (typeof reason !== 'string' || !reason.trim()) throw new Error('parking a task needs a reason');
   const file = loadTasks(runDir);
   const task = findTask(runDir, taskId);

@@ -13,6 +13,12 @@ export function loadTasks(runDir) {
   };
 }
 
+// A task id becomes a folder name, so only `T-<digits>` is accepted anywhere.
+export function checkTaskId(id) {
+  if (typeof id !== 'string' || !/^T-\d+$/.test(id)) throw new Error(`task id must look like T-001; got ${JSON.stringify(id)}`);
+  return id;
+}
+
 // ---- Paths ----
 
 // Collapses repeated slashes and `.` segments. A directory entry keeps its trailing `/`.
@@ -118,6 +124,9 @@ export function validateTasks(runDir, profile) {
 
   const touches = new Map();
   for (const t of tasks) {
+    if (typeof t.id !== 'string' || !/^T-\d+$/.test(t.id)) {
+      errors.push({ code: 'bad-task-id', id: String(t.id), message: `task id ${JSON.stringify(t.id)} must look like T-001` });
+    }
     if (!Array.isArray(t.touches) || t.touches.length === 0) {
       errors.push({ code: 'missing-touches', id: t.id, message: `${t.id} lists no touches` });
     }

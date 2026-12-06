@@ -105,10 +105,11 @@ export function resetTo(worktree, commit) {
   gitRaw(worktree, ['clean', '-fdq']);
 }
 
-// The commit ids on HEAD after `since` whose message carries every given line, newest first.
-export function commitsWithLines(worktree, since, lines) {
-  const args = ['log', '--format=%H', '--all-match', ...lines.map((l) => `--grep=^${l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), `${since}..HEAD`];
-  return gitRaw(worktree, args).split('\n').filter(Boolean);
+// The parents and tree of a commit, as the audit reads them.
+export function commitShape(worktree, commit) {
+  const [, ...parents] = gitAudit(worktree, ['rev-list', '--parents', '-n', '1', commit]).trim().split(' ');
+  const tree = gitAudit(worktree, ['rev-parse', `${commit}^{tree}`]).trim();
+  return { parents, tree };
 }
 
 // Paths in one commit.

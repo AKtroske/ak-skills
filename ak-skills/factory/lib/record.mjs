@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeJsonAtomic } from './fsx.mjs';
-import { loadTasks } from './tasks.mjs';
+import { checkTaskId, loadTasks } from './tasks.mjs';
 import { addGaps } from './spec.mjs';
 
 // ---- Pulling JSON out of an agent's reply ----
@@ -117,7 +117,7 @@ export function appendDecision(runDir, subject, text, rejected) {
 // ---- Recording ----
 
 function requireTask(runDir, taskId) {
-  needText('--task', taskId);
+  checkTaskId(taskId);
   if (!loadTasks(runDir).tasks.some((t) => t.id === taskId)) throw new Error(`no task ${taskId}`);
 }
 
