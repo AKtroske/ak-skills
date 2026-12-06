@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
@@ -8,6 +8,8 @@ import { validateSpec, closeGap } from './lib/spec.mjs';
 import { validateTasks } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './lib/packet.mjs';
+import { recordResult } from './lib/record.mjs';
+import { approveTask, parkTask } from './lib/commit.mjs';
 import { checkTask, checkFinal, nextFinalRound, summarize } from './lib/check.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
@@ -23,7 +25,7 @@ function runContext(flags) {
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review']);
+export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review', 'park']);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -102,6 +104,27 @@ const verbs = {
       opts.rung = Number(flags.rung);
     }
     return { packet: buildWorkerPacket(runDir, positionals[0], attempt, opts) };
+  },
+  record({ flags, positionals }) {
+    const kind = positionals[0];
+    if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner> [flags] [--from <file>] --run <run>');
+    const runDir = resolveRun(flags.run);
+    const num = (v) => (v === undefined ? undefined : /^\d+$/.test(String(v)) ? Number(v) : NaN);
+    const opts = {
+      task: flags.task, attempt: num(flags.attempt), round: num(flags.round),
+      perspective: flags.perspective, mode: flags.mode,
+    };
+    const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
+    return { ...recordResult(runDir, kind, opts, text), next: null };
+  },
+  commit({ flags, positionals }) {
+    if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text>] --run <run>');
+    const runDir = resolveRun(flags.run);
+    if (flags.park === true) {
+      if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--park needs --reason <text>');
+      return { ...parkTask(runDir, positionals[0], flags.reason), next: null };
+    }
+    return { ...approveTask(runDir, positionals[0]), next: null };
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);
