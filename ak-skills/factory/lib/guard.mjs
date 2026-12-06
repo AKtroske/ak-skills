@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic } from './fsx.mjs';
 import { factoryHome, resolveRun } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
@@ -18,9 +18,12 @@ const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit']);
 const WRAPPERS = new Set(['env', 'command', 'exec', 'time', 'nohup', 'sudo']);
 const SHELL_WRITERS = new Set(['tee', 'rm', 'mv', 'cp', 'truncate', 'dd', 'ln', 'chmod']);
 const ALLOW = { allow: true };
+// Rule 1 binds to this plugin's own planner and searcher only; other plugins' agents, and the
+// user's own, are none of the guard's business. The prefix is the plugin's `name`.
+export const PLANNER_AGENT = 'ak-skills:planner';
+export const SEARCHER_AGENT = 'ak-skills:searcher';
 
 const deny = (reason, ctx) => ({ allow: false, reason, ...(ctx ? { run_dir: ctx.run_dir, run_id: ctx.run_id } : {}) });
-const isType = (t, name) => typeof t === 'string' && (t === name || t.endsWith(`:${name}`));
 const plain = (v) => String(v).replace(/[^\w:.@/-]/g, '?').slice(0, 120);
 
 // ---- Reading a shell command ----
@@ -98,7 +101,14 @@ function realResolve(path) {
   }
   return cur;
 }
-const within = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+// Case-insensitive on every platform: the default macOS and Windows file systems are, and a
+// check that guessed the file system wrong would be a hole. Costs nothing on a case-sensitive one.
+const within = (root, path) => {
+  const r = root.toLowerCase();
+  const p = path.toLowerCase();
+  return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep);
+};
+const relIn = (root, path) => path.slice(root.length).replace(/^[\\/]+/, '');
 
 // ---- Sessions ----
 
@@ -120,20 +130,35 @@ function boundRun(home, session) {
   return { run_dir, run };
 }
 
-// Rule 2: the main session's `factory next|start --run <value>` binds the session to that run.
-function bind(home, input, segments) {
-  if (!SESSION_RE.test(input.session_id ?? '')) return;
+// Rule 2: the run a main-session `factory next|start --run <value>` names, or null.
+function bindTarget(input, segments) {
+  if (!SESSION_RE.test(input.session_id ?? '')) return null;
   for (const seg of segments) {
     const rest = factoryCall(wordsOf(seg));
     if (!rest || (verbOf(rest) !== 'next' && verbOf(rest) !== 'start')) continue;
     let value = runValueOf(rest);
     if (!value) continue;
     if (value.includes('/') && !isAbsolute(value) && typeof input.cwd === 'string') value = resolve(input.cwd, value);
-    let run_dir;
-    try { run_dir = resolveRun(value); } catch { continue; }
-    writeJsonAtomic(bindingPath(home, input.session_id), { run_dir });
+    try { return resolveRun(value); } catch { /* not a run: look at the next segment */ }
+  }
+  return null;
+}
+
+function logLine(run_dir, run_id, input, reason) {
+  appendLine(join(run_dir, 'guard.log'), JSON.stringify({ time: new Date().toISOString(), run_id: run_id ?? null, session_id: input.session_id ?? null, agent_type: input.agent_type ?? null, tool: input.tool_name ?? null, reason }));
+}
+
+// A session bound to a run in the run stage stays bound to it: a command that names another run
+// does not move the binding, and is judged by the current run's rules.
+function bind(home, input, segments) {
+  const target = bindTarget(input, segments);
+  if (!target) return;
+  const current = boundRun(home, input.session_id);
+  if (current && !current.broken && current.run?.stage === 'run' && current.run_dir !== target) {
+    logLine(current.run_dir, current.run.run_id, input, 'rebind ignored');
     return;
   }
+  writeJsonAtomic(bindingPath(home, input.session_id), { run_dir: target });
 }
 
 // ---- The decision ----
@@ -182,9 +207,9 @@ function checkWrite(input, ctx, run) {
   const target = realResolve(isAbsolute(given) ? given : `${base}${sep}${given}`);
   const runReal = realResolve(ctx.run_dir);
   const worktree = typeof run.worktree === 'string' ? realResolve(run.worktree) : null;
-  if (within(runReal, target) && isFactoryOwned(relative(runReal, target))) return deny(`factory-owned file: ${target}`, ctx);
+  if (within(runReal, target) && isFactoryOwned(relIn(runReal, target))) return deny(`factory-owned file: ${target}`, ctx);
   if (worktree && within(worktree, target)) {
-    if (relative(worktree, target).split(sep).some((p) => p.toLowerCase() === '.git')) return deny(`git metadata is off limits: ${target}`, ctx);
+    if (relIn(worktree, target).split(sep).some((p) => p.toLowerCase() === '.git')) return deny(`git metadata is off limits: ${target}`, ctx);
     return ALLOW;
   }
   if (within(runReal, target)) return ALLOW;
@@ -198,8 +223,8 @@ export function guardDecision(input, home) {
     const tool = input.tool_name;
     const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
     // 1: an agent file cannot restrict which agents a subagent starts, so the guard does.
-    if (tool === 'Agent' && isType(input.agent_type, 'planner')) {
-      return isType(ti.subagent_type, 'searcher') ? ALLOW : deny(`a planner may start only a searcher, not ${plain(ti.subagent_type)}`);
+    if (tool === 'Agent' && input.agent_type === PLANNER_AGENT) {
+      return ti.subagent_type === SEARCHER_AGENT ? ALLOW : deny(`a planner may start only a searcher, not ${plain(ti.subagent_type)}`);
     }
     const command = tool === 'Bash' && typeof ti.command === 'string' ? ti.command : null;
     // 2: only the main session binds, and only on a command that is a factory call.
@@ -229,10 +254,7 @@ export function runGuard(text) {
   if (d.allow) return { code: 0, stderr: '' };
   try {
     const run_dir = d.run_dir ?? boundRun(home, input.session_id)?.run_dir;
-    if (run_dir) {
-      const run_id = d.run_id ?? readJson(join(run_dir, 'run.json'))?.run_id ?? null;
-      appendLine(join(run_dir, 'guard.log'), JSON.stringify({ time: new Date().toISOString(), run_id, session_id: input.session_id ?? null, agent_type: input.agent_type ?? null, tool: input.tool_name ?? null, reason: d.reason }));
-    }
+    if (run_dir) logLine(run_dir, d.run_id ?? readJson(join(run_dir, 'run.json'))?.run_id, input, d.reason);
   } catch { /* a log that cannot be written never turns a deny into an allow */ }
   return { code: 2, stderr: `${d.reason}\n` };
 }

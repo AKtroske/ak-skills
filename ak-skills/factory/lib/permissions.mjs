@@ -16,10 +16,13 @@ export function allowRules(profile, home, repo) {
     prefixed.add(name);
     rules.push(`Bash(${prefix} *)`);
   }
+  // A checker with no wildcard rule can still be approved one exact command at a time: the
+  // commands its standing checks run are known.
   for (const s of profile.standing ?? []) {
-    if (!prefixed.has(s.checker)) continue;
-    const command = profile.checkers[s.checker].cmd.replaceAll('{ref}', s.ref ?? '').replaceAll('{id}', s.id ?? '').trim();
-    if (command.includes('{')) {
+    const checker = profile.checkers?.[s.checker];
+    if (prefixed.has(s.checker) || typeof checker?.cmd !== 'string') continue;
+    const command = checker.cmd.replaceAll('{ref}', s.ref ?? '').replaceAll('{id}', s.id ?? '').trim();
+    if (!command || command.includes('{')) {
       notes.push(`standing check ${s.id}: its command still has a placeholder after filling in {ref} and {id}, so no exact rule was made for it`);
       continue;
     }

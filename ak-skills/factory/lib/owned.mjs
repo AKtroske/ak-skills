@@ -21,7 +21,8 @@ export const OWNED_TASK_FILES = [
 
 // `rel` is a path relative to the run folder, with `/` or the platform separator.
 export function isFactoryOwned(rel) {
-  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  // Lower-cased: a case-insensitive file system treats `Run.json` as `run.json`.
+  const parts = rel.split(/[\\/]+/).filter(Boolean).map((p) => p.toLowerCase());
   if (parts.length === 0) return false;
   if (parts.length === 1 && (OWNED_RUN_FILES.includes(parts[0]) || OWNED_RUN_PATTERNS.some((re) => re.test(parts[0])))) return true;
   if (OWNED_RUN_DIRS.includes(parts[0]) && parts.length > 1) return true;

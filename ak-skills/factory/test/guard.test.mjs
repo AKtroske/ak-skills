@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
-import { guardDecision } from '../lib/guard.mjs';
+import { guardDecision, PLANNER_AGENT, SEARCHER_AGENT } from '../lib/guard.mjs';
 import { allowRules } from '../lib/permissions.mjs';
 import { factoryHome, loadRun, saveRun } from '../lib/runs.mjs';
 import { isFactoryOwned } from '../lib/owned.mjs';
@@ -92,14 +92,22 @@ test('a path that only shares a prefix with the run folder is outside it', () =>
   denied(g({ ...write(session, 'src/new.js'), cwd: '/' }), /outside the run/);
 });
 
-test('a planner may start a searcher and nothing else', () => {
+test('rule 1 applies to this plugin\'s own planner only', () => {
   const agent = (subagent_type, agent_type) => ({ session_id: 'p', cwd: '/', tool_name: 'Agent', tool_input: { subagent_type }, ...(agent_type ? { agent_id: 'a1', agent_type } : {}) });
   denied(g(agent('ak-skills:worker', 'ak-skills:planner')), /planner/);
-  denied(g(agent('worker', 'planner')), /planner/);
+  denied(g(agent('general-purpose', 'ak-skills:planner')), /planner/);
+  denied(g(agent('searcher', 'ak-skills:planner')), /planner/);
   allowed(g(agent('ak-skills:searcher', 'ak-skills:planner')));
-  allowed(g(agent('searcher', 'planner')));
   allowed(g(agent('ak-skills:worker', undefined)));
   allowed(g(agent('ak-skills:worker', 'ak-skills:worker')));
+  // an unbound session's own planner agents are not the guard's business
+  for (const type of ['planner', 'foo:planner', 'other-plugin:planner']) allowed(g(agent('general-purpose', type)));
+});
+
+test('the planner and searcher names carry the plugin name from plugin.json', () => {
+  const name = JSON.parse(readFileSync(new URL('../../.claude-plugin/plugin.json', import.meta.url), 'utf8')).name;
+  assert.equal(PLANNER_AGENT, `${name}:planner`);
+  assert.equal(SEARCHER_AGENT, `${name}:searcher`);
 });
 
 test('the CLI exits 2 with the reason on stderr for a deny and 0 with no output for an allow', () => {
@@ -127,20 +135,22 @@ test('S-20: permissions prints rules for the tool and both checkers and changes 
   const r = factory(['permissions'], { cwd: repo });
   assert.equal(r.code, 0, r.stderr);
   const allow = r.json.permissions.allow;
-  for (const rule of ['Bash(factory *)', 'Bash(npx playwright test --grep *)', 'Bash(node --test *)', 'Bash(node --test test/)']) assert.ok(allow.includes(rule), `${rule} in ${allow}`);
+  for (const rule of ['Bash(factory *)', 'Bash(npx playwright test --grep *)', 'Bash(node --test *)']) assert.ok(allow.includes(rule), `${rule} in ${allow}`);
   const edits = allow.filter((x) => x.startsWith('Edit('));
   assert.equal(edits.length, 2);
+  assert.ok(!allow.includes('Bash(node --test test/)'), 'a checker with a wildcard needs no exact rule');
   assert.ok(edits[0].startsWith('Edit(//') && edits[0].endsWith(`/runs/${repo.split('/').at(-1)}/**)`));
   assert.ok(edits[1].endsWith(`/worktrees/${repo.split('/').at(-1)}/**)`));
   assert.deepEqual([tree(repo), tree(home())], before);
 });
 
-test('a checker whose command is only a placeholder yields a note and no wildcard rule', () => {
-  const profile = { ...BASE_PROFILE, checkers: { raw: { cmd: '{ref}' } }, standing: [] };
+test('a checker whose command is only a placeholder yields a note and no wildcard rule, and an exact rule per standing check', () => {
+  const profile = { ...BASE_PROFILE, checkers: { raw: { cmd: '{ref}' } }, standing: [{ id: 'tests', checker: 'raw', ref: 'node --test', paths: ['src/'] }] };
   const { rules, notes } = allowRules(profile, '/h', 'repo');
-  assert.deepEqual(rules, ['Bash(factory *)', 'Edit(//h/runs/repo/**)', 'Edit(//h/worktrees/repo/**)']);
+  assert.deepEqual(rules, ['Bash(factory *)', 'Bash(node --test)', 'Edit(//h/runs/repo/**)', 'Edit(//h/worktrees/repo/**)']);
   assert.equal(notes.length, 1);
   assert.match(notes[0], /raw/);
+  assert.deepEqual(allowRules({ ...profile, standing: [] }, '/h', 'repo').rules.filter((r) => r.startsWith('Bash(')), ['Bash(factory *)']);
 });
 
 // ---- decisions added by the controller ----
@@ -315,4 +325,42 @@ test('every file the CLI writes into a run folder is factory-owned or one an age
     assert.deepEqual(stray, []);
     assert.ok(files.some((f) => isFactoryOwned(f)));
   } finally { cleanup(r); }
+});
+
+test('factory-owned and git paths match case-insensitively', () => {
+  const { runDir, worktree, session } = bound();
+  for (const rel of ['Run.json', 'RUN.JSON', 'tasks/T-001/Done.json', 'Final/round-1.json', 'TASKS/T-001/CHECKS-1.json', 'Evidence/S-1.json']) {
+    denied(g(write(session, join(runDir, rel))), /^factory-owned file: /);
+  }
+  denied(g(write(session, join(worktree, '.GIT'))), /git/);
+  denied(g(write(session, join(worktree, '.Git', 'config'))), /git/);
+  allowed(g(write(session, join(worktree, 'SRC', 'x.txt'))));
+  allowed(g(write(session, join(runDir, 'Design.md'))));
+  // the containment check ignores case too, so a re-cased run folder is still the run folder
+  denied(g(write(session, join(runDir, '..', loadRun(runDir).run_id.toUpperCase(), 'run.json'))), /factory-owned/);
+});
+
+test('a session bound to a run in the run stage cannot be moved by a command that names another run', () => {
+  const { runDir, session } = bound();
+  const file = join(home(), 'sessions', `${session}.json`);
+  const before = readFileSync(file, 'utf8');
+  const sub = { agent_id: 'a1', agent_type: 'ak-skills:worker' };
+  // a finished run, and a run still in the spec stage
+  const finished = bound('fin');
+  saveRun(finished.runDir, { ...loadRun(finished.runDir), stage: 'done' });
+  const spec = seedRun(tmpRepo({ 'a.txt': 'a\n' }), LOCKED);
+  saveRun(spec, { ...loadRun(spec), stage: 'spec' });
+  for (const other of [finished.runDir, spec]) {
+    denied(g(bash(session, `factory next --run ${other} && git push origin main`)), /protected command: git push/);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    denied(g(bash(session, 'git push', sub)), /protected command/);
+    denied(g(write(session, '/tmp/elsewhere.txt', sub)), /outside the run/);
+  }
+  const lines = readFileSync(join(runDir, 'guard.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(lines.filter((l) => l.reason === 'rebind ignored').length, 2);
+  // the same run again is not a rebind; an unbound session binds as before
+  allowed(g(bash(session, `factory next --run ${runDir}`)));
+  const after = readFileSync(join(runDir, 'guard.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(after.filter((l) => l.reason === 'rebind ignored').length, 2);
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
