@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
@@ -93,14 +93,27 @@ export function taskState(runDir, task) {
 
 // ---- Decisions ----
 
-// The latest decision of a task if it was written after the files of attempt `k`.
+// The latest decision of a task if it was made while the task was on attempt `k` or later.
+// `record` stamps the attempt into each decision; an attempt built after it is newer.
 function newerDecision(dir, k) {
   const latest = numbered(dir, /^decision-(\d+)\.json$/).at(-1);
   if (!latest) return null;
   const path = join(dir, latest.f);
-  const files = [`packet-${k}.md`, `report-${k}.json`, `checks-${k}.json`, `review-${k}.json`].map((f) => join(dir, f)).filter(existsSync);
-  const attemptTime = Math.max(0, ...files.map((f) => statSync(f).mtimeMs));
-  return statSync(path).mtimeMs > attemptTime ? { path, ...readJson(path) } : null;
+  const decision = readJson(path);
+  return Number.isInteger(decision?.attempt) && decision.attempt >= k ? { path, ...decision } : null;
+}
+
+// Each non-empty line of a JSON-lines file. A last line that does not parse is a write that
+// was cut short and is skipped; a bad line anywhere else is an error.
+function readLines(path) {
+  if (!existsSync(path)) return [];
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+  return lines.flatMap((l, i) => {
+    try { return [JSON.parse(l)]; } catch (e) {
+      if (i === lines.length - 1) return [];
+      throw new Error(`${path} line ${i + 1} is not valid JSON: ${e.message}`);
+    }
+  });
 }
 
 function decisionsOf(runDir, tasks) {
@@ -174,7 +187,9 @@ function taskAction(runDir, c, task) {
   const verdict = verdictOf(checks);
   if (verdict === 'blocked') return halt(runDir, 'blocked', task.id);
   if (verdict === 'pass') {
-    const review = readJson(join(dir, `review-${k}.json`));
+    // A review counts only for the tree its checks ran on; after a recheck it is missing.
+    const saw = readJson(join(dir, `review-${k}.json`));
+    const review = saw && saw.tree === checks.tree ? saw : null;
     if (!review || review.verdict === 'approve') {
       if (stale(loadRun(runDir), checks)) return recheck();
       if (!review) {
@@ -221,12 +236,11 @@ function finalAction(runDir, c) {
   const parked = t > 0 ? outstanding(runDir, c) : [];
   if (t > 0 && !existsSync(roundFile)) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
+    if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
+      return plannerAction(runDir, c, 'repair', null, t);
+    }
     const stop = items.find((i) => i.action === 'halt');
     if (stop) return halt(runDir, 'triage', stop.scenario);
-    if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
-      const packet = buildPlannerPacket(runDir, 'repair', { round: t });
-      return dispatch('planner', c.profile.models.strong, packet, null, null, factoryCmd(runDir, 'validate', 'tasks'));
-    }
   }
   const round = readJson(roundFile);
   if (!round) return execAction(factoryCmd(runDir, 'check', '--final'), 'check');
@@ -243,8 +257,8 @@ function finalAction(runDir, c) {
 
 // ---- The plan ----
 
-function plannerAction(runDir, c, mode, errors) {
-  const packet = buildPlannerPacket(runDir, mode);
+function plannerAction(runDir, c, mode, errors, round) {
+  const packet = buildPlannerPacket(runDir, mode, mode === 'repair' ? { round } : {});
   if (errors) {
     const body = errors.map((e) => `- ${e.code}${e.id ? ` ${e.id}` : ''}: ${e.message}`).join('\n');
     const text = readFileSync(packet, 'utf8');
@@ -256,7 +270,7 @@ function plannerAction(runDir, c, mode, errors) {
 function planFailedThreeTimes(runDir) {
   const path = join(runDir, 'plan-attempts.jsonl');
   if (!existsSync(path)) return false;
-  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const lines = readLines(path);
   return lines.length >= 3 && lines.slice(-3).every((l) => l.ok === false);
 }
 
@@ -275,7 +289,11 @@ function decide(runDir) {
   const { errors } = validateTasks(runDir, profile);
   if (errors.length) {
     if (planFailedThreeTimes(runDir)) return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
-    return plannerAction(runDir, { profile }, 'tasks', errors);
+    // In a repair round the planner is working from the repair packet, which keeps the
+    // existing tasks as they are.
+    const t = triageFiles(runDir).length;
+    const repairing = t > 0 && (readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? []).some((i) => i.action === 'repair');
+    return repairing ? plannerAction(runDir, { profile }, 'repair', errors, t) : plannerAction(runDir, { profile }, 'tasks', errors);
   }
   const tasks = loadTasks(runDir).tasks;
   const c = { profile, tasks };
@@ -298,10 +316,9 @@ function guardRepeat(runDir, action) {
   if (action.action !== 'dispatch' && action.action !== 'exec') return action;
   if (isGate(action)) return action;
   const path = join(runDir, ACTIONS_LOG);
-  const lines = existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : [];
-  const recent = lines.slice(-STUCK_REPEATS);
+  const recent = readLines(path).slice(-STUCK_REPEATS);
   const mine = withoutTime(action);
-  if (recent.length === STUCK_REPEATS && recent.every((l) => withoutTime(JSON.parse(l)) === mine)) {
+  if (recent.length === STUCK_REPEATS && recent.every((l) => withoutTime(l) === mine)) {
     const what = action.action === 'dispatch' ? `${action.agent}${action.task ? ` for ${action.task}` : ''}` : action.command;
     return halt(runDir, 'stuck', `${what} was returned ${STUCK_REPEATS} times with nothing new`);
   }

@@ -51,7 +51,7 @@ test('Review Focus 4: record accepts JSON wrapped in prose, and rejects a bad ve
   const ok = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir], { input: 'Here it is:\n```json\n{"verdict":"approve","findings":[]}\n```' });
   assert.equal(ok.code, 0);
   assert.equal(typeof ok.json.next.action, 'string');
-  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/review-1.json')), { verdict: 'approve', findings: [] });
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/review-1.json')), { verdict: 'approve', findings: [], tree: null });
   const bad = factory(['record', 'review', '--task', 'T-001', '--attempt', '2', '--run', runDir], { input: '{"verdict":"lgtm","findings":[]}' });
   assert.equal(bad.code, 1);
   assert.match(bad.stderr, /verdict/);
@@ -77,7 +77,7 @@ test('a decide decision is appended to decisions.md as D-1 with its rejected opt
   const d = { cause: 'spec-gap', action: 'decide', text: 'Use soft delete.', rejected: ['Hard delete', 'Archive table'] };
   const r = factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify(d) });
   assert.equal(r.code, 0);
-  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/decision-1.json')), d);
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/decision-1.json')), { ...d, attempt: 1 });
   const md = readFileSync(join(runDir, 'decisions.md'), 'utf8');
   assert.match(md, /^## D-1 T-001$/m);
   assert.ok(md.includes('Use soft delete.') && md.includes('Hard delete') && md.includes('Archive table'));
@@ -477,4 +477,21 @@ test('approve survives a local commit-signing config', () => {
   sh(worktree, 'config', 'gpg.program', '/nonexistent/gpg');
   put(worktree, 'src/a.js');
   assert.ok(approve(runDir, 'T-001').commit);
+});
+
+test('record stamps a review with the tree of its checks file, over any tree the agent supplied', () => {
+  const { runDir } = setup();
+  putJson(runDir, 'tasks/T-001/checks-1.json', { verdict: 'pass', tree: 'TREE-A' });
+  const r = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir], { input: '{"verdict":"approve","findings":[],"tree":"FORGED"}' });
+  assert.equal(r.code, 0);
+  assert.equal(readJ(join(runDir, 'tasks/T-001/review-1.json')).tree, 'TREE-A');
+});
+
+test('record stamps a decision with the attempt the task is on', () => {
+  const { runDir } = setup();
+  put(runDir, 'tasks/T-001/packet-1.md', 'p');
+  put(runDir, 'tasks/T-001/packet-2.md', 'p');
+  const d = { cause: 'code', action: 'park', text: 'Park.', rejected: [] };
+  factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify(d) });
+  assert.equal(readJ(join(runDir, 'tasks/T-001/decision-1.json')).attempt, 2);
 });

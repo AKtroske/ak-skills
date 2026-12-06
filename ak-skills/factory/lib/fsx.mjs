@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 
@@ -31,5 +31,11 @@ export function proseComplete(path) {
 
 export function appendLine(path, line) {
   mkdirSync(dirname(path), { recursive: true });
+  // A file whose last write was cut short ends mid-line. That partial line is dropped, so the
+  // new line does not become a bad line in the middle of the file.
+  if (existsSync(path) && statSync(path).size > 0) {
+    const text = readFileSync(path, 'utf8');
+    if (!text.endsWith('\n')) writeFileSync(path, text.slice(0, text.lastIndexOf('\n') + 1));
+  }
   appendFileSync(path, line.endsWith('\n') ? line : line + '\n');
 }

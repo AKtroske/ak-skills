@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { writeJsonAtomic } from './fsx.mjs';
+import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { checkTaskId, loadTasks } from './tasks.mjs';
 import { addGaps } from './spec.mjs';
 
@@ -130,7 +130,10 @@ export function recordResult(runDir, kind, opts, text) {
     needPositive('--attempt', opts.attempt);
     validateReview(result);
     const file = join(runDir, 'tasks', opts.task, `review-${opts.attempt}.json`);
-    writeJsonAtomic(file, result);
+    // The review names the content it saw: the tree of that attempt's checks right now.
+    // `next` counts a review only while its tree still equals the checks file's tree.
+    const checks = readJson(join(runDir, 'tasks', opts.task, `checks-${opts.attempt}.json`));
+    writeJsonAtomic(file, { ...result, tree: checks?.tree ?? null });
     return { file };
   }
   if (kind === 'decision') {
@@ -139,7 +142,10 @@ export function recordResult(runDir, kind, opts, text) {
     const dir = join(runDir, 'tasks', opts.task);
     const j = (existsSync(dir) ? readdirSync(dir).filter((f) => /^decision-\d+\.json$/.test(f)).length : 0) + 1;
     const file = join(dir, `decision-${j}.json`);
-    writeJsonAtomic(file, result);
+    // The attempt the task was on when this was decided, so `next` can tell whether a
+    // later attempt has already acted on it.
+    const attempt = existsSync(dir) ? readdirSync(dir).filter((f) => /^packet-\d+\.md$/.test(f)).length : 0;
+    writeJsonAtomic(file, { ...result, attempt });
     if (result.action === 'decide') appendDecision(runDir, opts.task, result.text, result.rejected);
     return { file };
   }

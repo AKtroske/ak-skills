@@ -386,13 +386,82 @@ test('a decide item with no allowance left is treated as park', () => {
   assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-2']);
 });
 
-test('a triage with a halt item halts the run', () => {
-  const { runDir } = setup();
+test('a triage with a repair item and a halt item plans the repair first, then halts', () => {
+  const { runDir } = setup([task('T-001')]);
   done(runDir, 'T-001');
   putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
   putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair'), item('halt', 'S-2')] });
+  assert.equal(nextAction(runDir).agent, 'planner');
+  assert.equal(halt(runDir), null);
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  done(runDir, 'T-002');
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  assert.deepEqual(halt(runDir), { reason: 'triage', detail: 'S-2' });
+});
+
+test('a triage with only a halt item halts the run', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('halt', 'S-2')] });
   assert.match(nextAction(runDir).command, /^factory gate /);
   assert.equal(halt(runDir).reason, 'triage');
+});
+
+test('invalid tasks in a repair round send the planner back to the repair packet with the errors', () => {
+  const { runDir } = setup([task('T-001')]);
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair')] });
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1, touches: [] })]));
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  const text = readFileSync(a.packet, 'utf8');
+  assert.match(text, /Planner: repair/);
+  assert.match(text, /Do not change existing tasks/);
+  assert.match(text, /missing-touches/);
+});
+
+test('an approval goes stale after an edit: check again, then the reviewer sees the new tree before any commit', () => {
+  const { runDir, worktree } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: 'approve' });
+  assert.match(nextAction(runDir).command, /^factory commit T-001 /);
+  writeFileSync(join(worktree, 'src', 'late.js'), 'late\n');
+  assert.match(nextAction(runDir).command, /^factory check T-001 --attempt 1 /);
+  // the recheck: same attempt, new tree; the old review still names the old tree
+  const c = readJ(join(runDir, 'tasks/T-001/checks-1.json'));
+  const fresh = factory(['check', 'T-001', '--attempt', '1', '--run', runDir]);
+  assert.equal(fresh.code, 0, fresh.stderr);
+  assert.notEqual(readJ(join(runDir, 'tasks/T-001/checks-1.json')).tree, c.tree);
+  const a = nextAction(runDir, { log: false });
+  assert.equal(a.agent, 'reviewer');
+});
+
+test('a decision made on an earlier attempt is not newer than a later one', () => {
+  const { runDir } = setup();
+  for (const n of [1, 2, 3]) fakeAttempt(runDir, 'T-001', n, { rung: n, report: true, checks: 'fail' });
+  fakeDecision(runDir, 'T-001', { action: 'park', text: 'stale' });
+  fakeAttempt(runDir, 'T-001', 4, { rung: 3, report: true, checks: 'fail' });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'decider', 'the park decision predates attempt 4; the task is exhausted again');
+});
+
+test('a torn last line in actions.jsonl or plan-attempts.jsonl is skipped; a bad earlier line is an error', () => {
+  const { runDir } = setup();
+  nextAction(runDir);
+  const log = join(runDir, 'actions.jsonl');
+  writeFileSync(log, readFileSync(log, 'utf8') + '{"action":"disp');
+  assert.equal(nextAction(runDir).agent, 'worker');
+  assert.equal(factory(['next', '--resume', '--run', runDir]).code, 0);
+  assert.ok(jsonl(log).length >= 2, 'the torn line did not swallow the next write');
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
+  put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\n{"ok":false}\n{"ok"');
+  assert.equal(nextAction(runDir).agent, 'planner', 'two failures plus a torn line is not three');
+  put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\nnot json\n{"ok":false}\n');
+  assert.throws(() => nextAction(runDir), /not valid JSON/);
+  put(join(runDir, 'plan-attempts.jsonl'), '');
+  put(log, '{"a":1}\nnot json\n{"b":2}\n');
+  assert.throws(() => nextAction(runDir), /not valid JSON/);
 });
 
 test('a failed round at the repair limit goes to gate', () => {

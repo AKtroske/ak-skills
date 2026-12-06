@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -143,18 +143,6 @@ function putJson(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 }
 
-// Files of attempt n get a time in the past, ordered by n, so a decision seeded after them is
-// newer than they are and a file the tool writes now is newer than the decision.
-const EPOCH = Date.now() - 3600 * 1000;
-function stampTime(path, n, extra = 0) {
-  const t = new Date(EPOCH + n * 10_000 + extra);
-  utimesSync(path, t, t);
-}
-
-function attemptFiles(dir) {
-  return readdirSync(dir).filter((f) => !/^decision-/.test(f)).map((f) => join(dir, f)).filter((p) => statSync(p).isFile());
-}
-
 // Writes the files attempt `n` of a task leaves behind, with the shapes the real verbs write.
 // `report`, `checks` and `review` are omitted, `true`/a verdict string, or an object of overrides.
 export function fakeAttempt(runDir, taskId, n, { rung = 1, report, checks, review } = {}) {
@@ -174,25 +162,24 @@ export function fakeAttempt(runDir, taskId, n, { rung = 1, report, checks, revie
     put(`checks-${n}.json`, {
       task: taskId, attempt: n, approved_head: approvedHead(run), tree, commit: null, dirty: false,
       results: [], standing: [], audit: { ...AUDIT_OK, ...(o.audit || {}) },
-      verdict: 'pass', summary: [], fingerprint: `fp-${taskId}-${n}`,
+      verdict: 'pass', fingerprint: `fp-${taskId}-${n}`,
       ...Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'audit')),
     });
   }
   if (review !== undefined) {
     const o = typeof review === 'string' ? { verdict: review } : review;
-    put(`review-${n}.json`, { verdict: 'approve', findings: [], question: null, ...o });
+    // Like `record review`, the review carries the tree of this attempt's checks.
+    const saw = checks === undefined ? null : JSON.parse(readFileSync(join(dir, `checks-${n}.json`), 'utf8')).tree;
+    put(`review-${n}.json`, { verdict: 'approve', findings: [], question: null, tree: saw, ...o });
   }
-  for (const p of written) stampTime(p, n);
 }
 
-// Writes the next decision file of a task, dated after every attempt file already there.
+// Writes the next decision file of a task, stamped like `record decision` with the attempt the
+// task is on (its highest packet).
 export function fakeDecision(runDir, taskId, decision) {
   const dir = join(runDir, 'tasks', taskId);
   mkdirSync(dir, { recursive: true });
   const j = readdirSync(dir).filter((f) => /^decision-\d+\.json$/.test(f)).length + 1;
-  const path = join(dir, `decision-${j}.json`);
-  putJson(path, { cause: 'code', action: 'decide', text: 'try another way', rejected: [], ...decision });
-  const newest = Math.max(EPOCH, ...attemptFiles(dir).map((p) => statSync(p).mtimeMs));
-  const t = new Date(newest + 5_000);
-  utimesSync(path, t, t);
+  const attempt = Math.max(0, ...readdirSync(dir).map((f) => Number(/^packet-(\d+)\.md$/.exec(f)?.[1])).filter(Number.isInteger));
+  putJson(join(dir, `decision-${j}.json`), { cause: 'code', action: 'decide', text: 'try another way', rejected: [], attempt, ...decision });
 }
