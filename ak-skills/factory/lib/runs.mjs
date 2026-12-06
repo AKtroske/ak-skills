@@ -91,9 +91,14 @@ export function startRun(runDir) {
   const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
   if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
   const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
-  const fresh = !existsSync(worktree);
-  if (fresh) createWorktree(run.repo_root, branch, run.base_commit, worktree);
-  const approved = fresh ? head(worktree) : approvedHead(run);
+  if (!existsSync(worktree)) createWorktree(run.repo_root, branch, run.base_commit, worktree);
+  // The baseline is the recorded approved head, else the base commit; never what the worktree
+  // happens to hold, which an existing branch could have filled with unapproved commits.
+  const approved = approvedHead(run);
+  const actual = head(worktree);
+  if (actual !== approved) {
+    throw new Error(`worktree ${worktree} is at ${actual} but the approved head is ${approved}; refusing to start. Remove the worktree and branch ${branch} if they are stale`);
+  }
   if (run.stage !== 'run' || run.branch !== branch || run.worktree !== worktree || run.approved_head !== approved) {
     saveRun(runDir, { ...run, stage: 'run', branch, worktree, approved_head: approved });
   }

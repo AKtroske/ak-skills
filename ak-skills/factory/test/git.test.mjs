@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, seedRun, startedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
 import { head, changedFiles, diffOf } from '../lib/git.mjs';
+import { tmpdir } from 'node:os';
+import { chmodSync } from 'node:fs';
 import { loadRun } from '../lib/runs.mjs';
 import { auditTask } from '../lib/audit.mjs';
 
@@ -55,7 +57,7 @@ test('audit passes when every changed file is inside touches', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const { runDir, worktree } = startedRun(repo, { tasks: T });
   put(worktree, 'src/a.js');
-  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [] });
+  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [], tampered: [] });
 });
 
 test('audit lists a file outside touches', () => {
@@ -113,11 +115,14 @@ test('audit reports lock_ok false when scenarios.json changed after the lock', (
   assert.equal(a.ok, false);
 });
 
-test('createWorktree reuses an existing branch that holds task commits on top of the base', () => {
+test('a re-created worktree on an existing branch is accepted only when the branch tip is the approved head', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const { runDir, worktree, branch } = startedRun(repo, { tasks: T });
   put(worktree, 'src/a.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'task');
   sh(repo, 'worktree', 'remove', '--force', worktree);
+  assert.equal(factory(['start', '--run', runDir]).code, 1, 'an unapproved commit on the branch is refused');
+  sh(repo, 'worktree', 'prune');
+  writeFileSync(join(runDir, 'run.json'), JSON.stringify({ ...loadRun(runDir), approved_head: sh(repo, 'rev-parse', branch) }));
   const again = factory(['start', '--run', runDir]);
   assert.equal(again.code, 0, again.stderr);
   assert.equal(sh(again.json.worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), branch);
@@ -159,8 +164,8 @@ test('start records approved_head as the worktree HEAD, and an old run without i
   const a = auditTask(runDir, 'T-001');
   assert.equal(a.head_moved, true);
   assert.equal(a.ok, false);
-  assert.equal(factory(['start', '--run', runDir]).code, 0);
-  assert.equal(loadRun(runDir).approved_head ?? old.base_commit, old.base_commit);
+  assert.equal(factory(['start', '--run', runDir]).code, 1);
+  assert.equal(loadRun(runDir).approved_head, undefined);
 });
 
 test('changedFiles(worktree, since) lists committed, staged, unstaged and untracked paths, and both sides of a rename', () => {
@@ -205,5 +210,90 @@ test('audit leaves git-ignored files out by design', () => {
   const repo = tmpRepo({ '.gitignore': 'build/\n' });
   const { runDir, worktree } = startedRun(repo, { tasks: T });
   put(worktree, 'build/out.js');
-  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [] });
+  assert.deepEqual(auditTask(runDir, 'T-001'), { ok: true, outside: [], protected: [], lock_ok: true, head_moved: false, hidden: [], tampered: [] });
+});
+
+test('start never trusts an existing branch: a worktree whose HEAD is not the approved head is refused', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const runDir = seedRun(repo, { ...LOCKED, tasks: T });
+  const run = loadRun(runDir);
+  const branch = `factory/${run.run_id}`;
+  sh(repo, 'branch', branch);
+  sh(repo, 'checkout', '-q', branch);
+  put(repo, 'laundered.txt'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'someone elses commit');
+  const tip = head(repo);
+  sh(repo, 'checkout', '-q', 'main');
+  const before = readFileSync(join(runDir, 'run.json'), 'utf8');
+  const r = factory(['start', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes(tip) && r.stderr.includes(run.base_commit), r.stderr);
+  assert.equal(readFileSync(join(runDir, 'run.json'), 'utf8'), before);
+});
+
+test('start sets approved_head to base_commit only when missing, and a reused worktree must still sit on it', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runDir, worktree } = startedRun(repo, { tasks: T });
+  const run = loadRun(runDir);
+  assert.equal(run.approved_head, run.base_commit);
+  put(worktree, 'src/a.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'unapproved');
+  const r = factory(['start', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.equal(loadRun(runDir).approved_head, run.base_commit);
+});
+
+const mkRepoRun = () => {
+  const repo = tmpRepo({ 'src/keep.txt': 'x\n' });
+  return startedRun(repo, { tasks: T });
+};
+
+test('a replace ref cannot make the approved head look like the worker commit', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const base = head(worktree);
+  put(worktree, 'test/sneaky.js'); sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'w');
+  sh(worktree, 'replace', base, head(worktree));
+  assert.ok(changedFiles(worktree, base).includes('test/sneaky.js'));
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.ok, false);
+  assert.ok(a.tampered.some((t) => t.includes('refs/replace/')));
+});
+
+test('core.fsmonitor cannot hide a change', () => {
+  const { worktree } = mkRepoRun();
+  const hook = join(tmpdir(), `fsm-${process.pid}.sh`);
+  writeFileSync(hook, '#!/bin/sh\nexit 0\n'); chmodSync(hook, 0o755);
+  sh(worktree, 'config', 'core.fsmonitor', hook);
+  put(worktree, 'src/keep.txt', 'edited\n'); put(worktree, 'test/new.js');
+  assert.deepEqual(changedFiles(worktree), ['src/keep.txt', 'test/new.js']);
+});
+
+test('a path in info/exclude cannot hide a new file, and the audit reports it', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const ex = resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'info/exclude'));
+  writeFileSync(ex, '# comment\n\ntest/hidden.js\n');
+  put(worktree, 'test/hidden.js');
+  assert.deepEqual(changedFiles(worktree), ['test/hidden.js']);
+  const a = auditTask(runDir, 'T-001');
+  assert.equal(a.ok, false);
+  assert.deepEqual(a.outside, ['test/hidden.js']);
+  assert.equal(a.tampered.length, 1);
+  assert.ok(a.tampered[0].includes('test/hidden.js'));
+});
+
+test('core.excludesFile cannot hide a new file', () => {
+  const { runDir, worktree } = mkRepoRun();
+  const ex = join(tmpdir(), `excl-${process.pid}`);
+  writeFileSync(ex, 'test/\n');
+  sh(worktree, 'config', 'core.excludesFile', ex);
+  put(worktree, 'test/hidden.js');
+  assert.deepEqual(changedFiles(worktree), ['test/hidden.js']);
+  assert.equal(auditTask(runDir, 'T-001').ok, false);
+});
+
+test('an edit to a tracked .gitignore shows up as a changed file and still hides what it names', () => {
+  const repo = tmpRepo({ '.gitignore': 'out/\n', 'src/keep.txt': 'x\n' });
+  const { worktree } = startedRun(repo, { tasks: T });
+  put(worktree, 'out/x.js');
+  assert.deepEqual(changedFiles(worktree), []);
+  put(worktree, '.gitignore', 'out/\n*.js\n');
+  assert.deepEqual(changedFiles(worktree), ['.gitignore']);
 });

@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 export function git(cwd, ...args) {
   try {
@@ -15,19 +15,44 @@ export function head(cwd) {
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-// Like `git`, but returns stdout untouched and tolerates the listed exit codes.
-function gitRaw(cwd, args, okCodes = [0]) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+// The runner for everything the audit reads. A worker controls the repository's config,
+// replace refs and exclude files, so this ignores all of them: no replace objects, no system or
+// global config, no fsmonitor or untracked cache, no excludes file, no hooks. Returns stdout
+// untouched and tolerates the listed exit codes.
+const AUDIT_FLAGS = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null'];
+export function gitAudit(cwd, args, okCodes = [0]) {
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const r = spawnSync('git', [...AUDIT_FLAGS, ...args], { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.error) throw r.error;
   if (!okCodes.includes(r.status)) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
   return r.stdout;
+}
+const gitRaw = gitAudit;
+
+// HEAD as the audit reads it.
+export function auditHead(cwd) {
+  return gitAudit(cwd, ['rev-parse', 'HEAD']).trim();
+}
+
+// What a worker may have done to hide changes from the audit: replace refs, and lines in the
+// repository's info/exclude (which would hide new files from a plain status).
+export function tamperingIn(worktree) {
+  const out = [];
+  for (const ref of gitAudit(worktree, ['for-each-ref', '--format=%(refname)', 'refs/replace/']).split('\n').filter(Boolean)) out.push(ref);
+  const path = resolve(worktree, gitAudit(worktree, ['rev-parse', '--git-path', 'info/exclude']).trim());
+  if (existsSync(path)) {
+    for (const line of readFileSync(path, 'utf8').split('\n')) {
+      if (line.trim() && !line.trimStart().startsWith('#')) out.push(`info/exclude: ${line.trim()}`);
+    }
+  }
+  return out;
 }
 
 // Every path that differs between commit `since` and the working tree: committed, staged,
 // unstaged and untracked changes. A rename yields both paths. Ignored files are not listed.
 export function changedFiles(worktree, since = 'HEAD') {
   const tracked = gitRaw(worktree, ['diff', '--name-only', '-z', '--no-renames', since, '--']).split('\0');
-  const untracked = gitRaw(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0');
+  const untracked = gitRaw(worktree, ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z']).split('\0');
   return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
 }
 
@@ -56,7 +81,7 @@ export function createWorktree(repoRoot, branch, baseCommit, dir) {
 // The patch of the given paths against `since` (default HEAD), untracked files included.
 export function diffOf(worktree, paths, since = 'HEAD') {
   if (!paths.length) return '';
-  const untracked = new Set(gitRaw(worktree, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...paths]).split('\0').filter(Boolean));
+  const untracked = new Set(gitRaw(worktree, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-per-directory=.gitignore', '-z', '--', ...paths]).split('\0').filter(Boolean));
   const tracked = paths.filter((p) => !untracked.has(p));
   let out = tracked.length ? gitRaw(worktree, ['--literal-pathspecs', 'diff', since, '--', ...tracked]) : '';
   for (const p of paths.filter((x) => untracked.has(x))) {

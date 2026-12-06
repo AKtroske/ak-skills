@@ -22,7 +22,7 @@ const commitCount = (wt) => Number(sh(wt, 'rev-list', '--count', 'HEAD'));
 const REPORT = { changed: ['src/a.js'], could_not_do: [], context_missing: [], facts: ['exports foo'], question: null, status: 'done' };
 
 function setup(tasks = tasksFile([task('T-001', { touches: ['src/'] })])) {
-  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' });
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n', '.gitignore': '*.log\n' });
   return startedRun(repo, { tasks });
 }
 
@@ -188,7 +188,6 @@ test('park saves a patch, cleans the tree and parks dependents', () => {
   const { runDir, worktree } = setup(tasks);
   put(worktree, 'src/keep.txt', 'edited\n');
   put(worktree, 'src/a/new.js', 'export const PARKED = 1;\n');
-  writeFileSync(resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'info/exclude')), '*.log\n');
   put(worktree, 'build.log');
   const r = factory(['commit', 'T-001', '--park', '--reason', 'cannot be done', '--run', runDir]);
   assert.equal(r.code, 0);
