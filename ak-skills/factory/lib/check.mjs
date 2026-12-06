@@ -8,7 +8,7 @@ import { loadProfile } from './profile.mjs';
 import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditTask } from './audit.mjs';
-import { changedFiles, head, auditCtx } from './git.mjs';
+import { changedFiles, head, auditCtx, treeOf } from './git.mjs';
 import { writeJsonAtomic } from './fsx.mjs';
 import { verifyLock } from './lock.mjs';
 
@@ -245,6 +245,7 @@ export function checkTask(runDir, taskId, attempt) {
   const state = { commit: head(worktree), dirty: changed.length > 0, final: false };
   const audit = auditTask(runDir, taskId);
   const items = taskChecks(runDir, taskId);
+  const tree = treeOf(run);
   const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
   const envs = new Map();
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
@@ -256,7 +257,7 @@ export function checkTask(runDir, taskId, attempt) {
 
   const all = [...results, ...standing];
   const out = {
-    task: taskId, attempt, commit: state.commit, dirty: state.dirty, results, standing, audit,
+    task: taskId, attempt, approved_head: approvedHead(run), tree, commit: state.commit, dirty: state.dirty, results, standing, audit,
     verdict: verdictOf(all, audit), fingerprint: fileFingerprint(all, audit),
   };
   writeJsonAtomic(join(runDir, 'tasks', taskId, `checks-${attempt}.json`), out);

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, task, tasksFile } from './helpers.mjs';
 import { extractJson, recordResult } from '../lib/record.mjs';
 import { approveTask, parkTask } from '../lib/commit.mjs';
-import { changedFiles, head } from '../lib/git.mjs';
+import { changedFiles, head, treeOf } from '../lib/git.mjs';
 import { loadRun } from '../lib/runs.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
@@ -21,10 +21,13 @@ const commitCount = (wt) => Number(sh(wt, 'rev-list', '--count', 'HEAD'));
 
 const REPORT = { changed: ['src/a.js'], could_not_do: [], context_missing: [], facts: ['exports foo'], question: null, status: 'done' };
 
-// The checks a real run would have written for the task: a passing `check` file.
+// The checks file a real `check` would have written for the content now in the tree.
+function checksBody(runDir, id, verdict = 'pass') {
+  return { task: id, attempt: 1, verdict, audit: { ok: true }, approved_head: loadRun(runDir).approved_head, tree: treeOf(loadRun(runDir)) };
+}
 function passing(runDir, id = 'T-001') {
   const f = join(runDir, 'tasks', id, 'checks-1.json');
-  if (!existsSync(f)) putJson(runDir, `tasks/${id}/checks-1.json`, { task: id, attempt: 1, verdict: 'pass', audit: { ok: true } });
+  if (!existsSync(f)) putJson(runDir, `tasks/${id}/checks-1.json`, checksBody(runDir, id));
 }
 const approve = (runDir, id) => { passing(runDir, id); return approveTask(runDir, id); };
 
@@ -145,9 +148,9 @@ test('the log line counts attempts, rungs, context gaps and failed audits from t
   put(runDir, 'tasks/T-001/packet-2.md', '<!-- rung: 2 -->\n\nbody\n');
   putJson(runDir, 'tasks/T-001/report-1.json', { ...REPORT, context_missing: ['the schema'] });
   putJson(runDir, 'tasks/T-001/report-2.json', REPORT);
-  putJson(runDir, 'tasks/T-001/checks-1.json', { audit: { ok: false }, verdict: 'fail' });
-  putJson(runDir, 'tasks/T-001/checks-2.json', { audit: { ok: true }, verdict: 'pass' });
+  putJson(runDir, 'tasks/T-001/checks-1.json', { audit: { ok: false }, verdict: 'fail', approved_head: loadRun(runDir).approved_head, tree: 'x' });
   put(worktree, 'src/a.js'); put(worktree, 'src/b.js');
+  putJson(runDir, 'tasks/T-001/checks-2.json', checksBody(runDir, 'T-001'));
   approve(runDir, 'T-001');
   assert.deepEqual(lines(join(runDir, 'log.jsonl'))[0], {
     task: 'T-001', role: 'build', state: 'approved', start_rung: 1, final_rung: 2, attempts: 2, files: 2,
@@ -231,10 +234,10 @@ test('approve needs the latest checks file to pass', () => {
   const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] })]));
   put(worktree, 'src/a.js');
   assert.throws(() => approveTask(runDir, 'T-001'), /checks/);
-  putJson(runDir, 'tasks/T-001/checks-1.json', { verdict: 'pass', audit: { ok: true } });
-  putJson(runDir, 'tasks/T-001/checks-2.json', { verdict: 'fail', audit: { ok: true } });
+  putJson(runDir, 'tasks/T-001/checks-1.json', checksBody(runDir, 'T-001'));
+  putJson(runDir, 'tasks/T-001/checks-2.json', checksBody(runDir, 'T-001', 'fail'));
   assert.throws(() => approveTask(runDir, 'T-001'), /checks-2/);
-  putJson(runDir, 'tasks/T-001/checks-3.json', { verdict: 'pass', audit: { ok: true } });
+  putJson(runDir, 'tasks/T-001/checks-3.json', checksBody(runDir, 'T-001'));
   assert.ok(approveTask(runDir, 'T-001').commit);
 });
 
@@ -337,4 +340,43 @@ test('CLI commit prints the commit and next', () => {
   assert.equal(r.json.commit, head(worktree));
   assert.equal(r.json.next, null);
   assert.equal(readdirSync(join(runDir, 'tasks/T-001')).includes('done.json'), true);
+});
+
+test('an edit inside touches made after the passing check is not committed', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  put(worktree, 'src/a.js', 'tested\n');
+  passing(runDir);
+  put(worktree, 'src/a.js', 'edited after the check\n');
+  const before = commitCount(worktree);
+  assert.throws(() => approveTask(runDir, 'T-001'), /different tree/);
+  assert.equal(commitCount(worktree), before);
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/done.json')), false);
+});
+
+test('approve runs no commit hooks and commits exactly the checked tree, leaving a clean status', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  const hooks = resolve(worktree, sh(worktree, 'rev-parse', '--git-path', 'hooks'));
+  mkdirSync(hooks, { recursive: true });
+  for (const name of ['pre-commit', 'commit-msg', 'prepare-commit-msg', 'post-commit']) {
+    writeFileSync(join(hooks, name), '#!/bin/sh\necho hooked > src/hooked.txt\nexit 1\n', { mode: 0o755 });
+  }
+  put(worktree, 'src/a.js', 'tested\n');
+  passing(runDir);
+  const recorded = readJ(join(runDir, 'tasks/T-001/checks-1.json')).tree;
+  const { commit } = approveTask(runDir, 'T-001');
+  assert.equal(sh(worktree, 'rev-parse', `${commit}^{tree}`), recorded);
+  assert.equal(sh(worktree, 'rev-parse', 'HEAD^{tree}'), recorded);
+  assert.equal(existsSync(join(worktree, 'src/hooked.txt')), false);
+  assert.equal(sh(worktree, 'status', '--porcelain'), '');
+  assert.equal(sh(worktree, 'rev-parse', 'HEAD'), commit);
+});
+
+test('checkTask records the tree and approved head it checked', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/'] })]));
+  put(worktree, 'src/a.js');
+  const r = factory(['check', 'T-001', '--attempt', '1', '--run', runDir]);
+  assert.equal(r.code, 0);
+  const file = readJ(join(runDir, 'tasks/T-001/checks-1.json'));
+  assert.equal(file.tree, treeOf(loadRun(runDir)));
+  assert.equal(file.approved_head, loadRun(runDir).approved_head);
 });

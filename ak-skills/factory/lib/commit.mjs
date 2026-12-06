@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
-import { auditCtx, auditHead, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
+import { auditCtx, auditHead, treeOf, changedFiles, commitShape, filesInCommit, git, head, patchSince, resetTo } from './git.mjs';
 import { auditTask } from './audit.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
@@ -59,13 +59,18 @@ function mergeFacts(runDir, taskId, facts) {
   writeJsonAtomic(path, { ...(readJson(path) ?? {}), [taskId]: facts });
 }
 
-// The task's latest checks file must have passed; approving on anything older is approving blind.
-function requirePassingChecks(runDir, taskId) {
+// The task's latest checks file must have passed, on exactly the content about to be committed.
+function requirePassingChecks(runDir, run, taskId) {
   const dir = join(runDir, 'tasks', taskId);
   const latest = numbered(dir, /^checks-(\d+)\.json$/).at(-1);
   if (!latest) throw new Error(`${taskId} has no checks file; run \`factory check\` first`);
-  const verdict = readJson(join(dir, latest.f))?.verdict;
-  if (verdict !== 'pass') throw new Error(`${latest.f} has verdict ${JSON.stringify(verdict)}, not "pass"; nothing was committed`);
+  const checks = readJson(join(dir, latest.f));
+  if (checks?.verdict !== 'pass') throw new Error(`${latest.f} has verdict ${JSON.stringify(checks?.verdict)}, not "pass"; nothing was committed`);
+  const tree = treeOf(run);
+  if (checks.tree !== tree || checks.approved_head !== approvedHead(run)) {
+    throw new Error(`${latest.f} checked a different tree than the one to commit (checked ${checks.tree}, now ${tree}); run \`factory check\` again. Nothing was committed`);
+  }
+  return tree;
 }
 
 function requireCleanAudit(runDir, taskId) {
@@ -126,15 +131,17 @@ export function approveTask(runDir, taskId) {
   if (recovered) return finishApproval(runDir, task, recovered);
 
   requireCleanAudit(runDir, taskId);
-  requirePassingChecks(runDir, taskId);
+  const tree = requirePassingChecks(runDir, run, taskId);
   const since = approvedHead(run);
-  const changed = changedFiles(auditCtx(run), since);
-  if (!changed.length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
-  git(worktree, '--literal-pathspecs', 'add', '-A', '--', ...changed);
-  const tree = git(worktree, 'write-tree');
+  if (!changedFiles(auditCtx(run), since).length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
   saveRun(runDir, { ...loadRun(runDir), pending_commit: { task: taskId, parent: since, tree } });
-  git(worktree, 'commit', '-q', '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`);
-  return finishApproval(runDir, task, head(worktree));
+  // Commit exactly the tree that was checked, without hooks: commit-tree makes the commit, the
+  // old-value form of update-ref fails if HEAD moved, and reset brings the real index in line.
+  const commit = git(worktree, 'commit-tree', tree, '-p', since, '-m', `${taskId}: ${task.title}`, '-m', `Factory-Run: ${run.run_id}\nFactory-Task: ${taskId}`);
+  git(worktree, 'update-ref', 'HEAD', commit, since);
+  git(worktree, 'reset', '-q');
+  return finishApproval(runDir, task, commit);
+
 }
 
 // Tasks that come after `taskId`, directly or not, in task order.

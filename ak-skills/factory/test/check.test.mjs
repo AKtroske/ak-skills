@@ -205,7 +205,7 @@ test('an audit failure makes the task verdict fail even when every check passes'
   const file = readJson(join(runDir, 'tasks', 'T-001', 'checks-1.json'));
   assert.deepEqual(file.audit.outside, ['stray/file.txt']);
   assert.equal(file.results[0].result, 'pass');
-  assert.deepEqual(Object.keys(file).sort(), ['attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'results', 'standing', 'task', 'verdict']);
+  assert.deepEqual(Object.keys(file).sort(), ['approved_head', 'attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'results', 'standing', 'task', 'tree', 'verdict']);
 });
 
 test('a task check summary carries the last 20 lines of a failing check', () => {

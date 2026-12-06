@@ -41,9 +41,9 @@ function whereOf(ctx) {
 }
 
 // Returns stdout untouched and tolerates the listed exit codes.
-export function gitAudit(ctx, args, okCodes = [0], input) {
+export function gitAudit(ctx, args, okCodes = [0], input, extraEnv = {}) {
   const { cwd, pre } = whereOf(ctx);
-  const r = spawnSync('git', [...AUDIT_FLAGS, ...pre, ...args], { cwd, env: auditEnv(), encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync('git', [...AUDIT_FLAGS, ...pre, ...args], { cwd, env: { ...auditEnv(), ...extraEnv }, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 });
   if (r.error) throw r.error;
   if (!okCodes.includes(r.status)) throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
   return r.stdout;
@@ -129,6 +129,24 @@ function untrackedFiles(ctx, since) {
 export function changedFiles(ctx, since = 'HEAD') {
   const tracked = gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--name-only', '-z', '--no-renames', since, '--']).split('\0');
   return [...new Set([...tracked, ...untrackedFiles(ctx, since)].filter(Boolean))].sort();
+}
+
+// The tree of the approved head with every changed path applied, built in a temporary index so
+// the worktree's real index is never touched. This is the content a check ran against and the
+// content approve commits.
+export function treeOf(run) {
+  const ctx = auditCtx(run);
+  const since = run.approved_head ?? run.base_commit;
+  const dir = mkdtempSync(join(tmpdir(), 'factory-index-'));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, 'index') };
+    gitAudit(ctx, ['read-tree', since], [0], undefined, env);
+    const changed = changedFiles(ctx, since);
+    if (changed.length) gitAudit(ctx, ['--literal-pathspecs', 'add', '-A', '--', ...changed], [0], undefined, env);
+    return gitAudit(ctx, ['write-tree'], [0], undefined, env).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // Tracked paths whose index flag (skip-worktree or assume-unchanged) hides edits from git.
