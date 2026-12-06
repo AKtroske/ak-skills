@@ -115,7 +115,7 @@ function onDiskCase(path) {
 // Containment is case-SENSITIVE, on paths already put in on-disk case: it decides what is
 // allowed, so a path that differs only by case must not count as inside on a file system where
 // it is a different folder. (Rules that DENY on a match, owned names and `.git`, fold case.)
-const within = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+export const within = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 const relIn = (root, path) => path.slice(root.length).replace(/^[\\/]+/, '');
 
 // ---- Sessions ----
@@ -135,6 +135,7 @@ function boundRun(home, session) {
   let run;
   try { run = readJson(join(run_dir, 'run.json')); } catch (e) { return { run_dir, run: null, broken: `run.json: ${e.message}` }; }
   if (!run) return { run_dir, run: null, broken: 'run.json is missing' };
+  if (typeof run !== 'object' || Array.isArray(run) || typeof run.stage !== 'string') return { run_dir, run: null, broken: 'run.json is not a run' };
   if (run?.stage === 'done') return drop();
   return { run_dir, run };
 }

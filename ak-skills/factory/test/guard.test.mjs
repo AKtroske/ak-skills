@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
-import { guardDecision, PLANNER_AGENT, SEARCHER_AGENT } from '../lib/guard.mjs';
+import { guardDecision, within, PLANNER_AGENT, SEARCHER_AGENT } from '../lib/guard.mjs';
 import { allowRules } from '../lib/permissions.mjs';
 import { factoryHome, loadRun, saveRun } from '../lib/runs.mjs';
 import { isFactoryOwned } from '../lib/owned.mjs';
@@ -414,4 +414,22 @@ test('a session bound to a run in the run stage cannot be moved by a command tha
   const after = readFileSync(join(runDir, 'guard.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.equal(after.filter((l) => l.reason === 'rebind ignored').length, 2);
   assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+test('within compares case-sensitively and on whole path components', () => {
+  assert.equal(within('/x/wt', '/x/wt/f'), true);
+  assert.equal(within('/x/wt', '/x/wt'), true);
+  assert.equal(within('/x/wt', '/x/WT/f'), false);
+  assert.equal(within('/x/wt', '/x/wtx/f'), false);
+});
+
+test('a readable run.json that is not an object with a stage is treated like an unreadable one', () => {
+  for (const body of ['[]', '"run"', 'null', '42', '{}', '{"stage":5}']) {
+    const { runDir, session } = bound();
+    const file = join(home(), 'sessions', `${session}.json`);
+    const before = readFileSync(file, 'utf8');
+    writeFileSync(join(runDir, 'run.json'), body);
+    denied(g(bash(session, 'ls')), /^guard error: /);
+    assert.equal(readFileSync(file, 'utf8'), before, body);
+  }
 });
