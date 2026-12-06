@@ -367,14 +367,45 @@ test('a repair triage dispatches the planner; finished repair tasks start round 
   assert.match(r2.command, /^factory check --final /);
 });
 
-test('a triage with only park and decide items starts the next round and writes the parked scenarios', () => {
+test('a triage with only park and decide items goes to the gate, with both scenarios outstanding', () => {
   const { runDir } = setup();
   done(runDir, 'T-001');
   putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
   putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park', 'S-1'), item('decide', 'S-2')] });
   const a = nextAction(runDir);
-  assert.match(a.command, /^factory check --final /);
-  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-1']);
+  assert.match(a.command, /^factory gate /);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-1', 'S-2']);
+});
+
+test('a triage with only decide items records the decision, lists the scenario as outstanding and runs no further round', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1']));
+  const triage = { items: [{ scenario: 'S-1', cause: 'spec-gap', action: 'decide', where: [], text: 'Empty carts show the default banner.' }] };
+  const r = factory(['record', 'triage', '--round', '1', '--run', runDir], { input: JSON.stringify(triage) });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(readFileSync(join(runDir, 'decisions.md'), 'utf8'), /## D-1 S-1\n\nEmpty carts show the default banner\./);
+  const a = nextAction(runDir);
+  assert.match(a.command, /^factory gate /);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: 'spec-gap', where: [], text: 'Empty carts show the default banner.' }]);
+  assert.equal(existsSync(join(runDir, 'final', 'round-2.json')), false);
+});
+
+test('a triage with repair and decide items plans the repair, records the decision, and the decide scenario stays outstanding', () => {
+  const { runDir } = setup([task('T-001')]);
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
+  const triage = { items: [item('repair', 'S-1'), { scenario: 'S-2', cause: 'spec-gap', action: 'decide', where: [], text: 'Keep the old label.' }] };
+  assert.equal(factory(['record', 'triage', '--round', '1', '--run', runDir], { input: JSON.stringify(triage) }).code, 0);
+  assert.match(readFileSync(join(runDir, 'decisions.md'), 'utf8'), /## D-1 S-2/);
+  assert.equal(nextAction(runDir).agent, 'planner');
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-2']);
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  done(runDir, 'T-002');
+  // The repair is checked in round 2; the decide scenario alone does not cause a round.
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2, ['S-2']));
+  assert.match(nextAction(runDir).command, /^factory gate /);
 });
 
 test('a decide item with no allowance left is treated as park', () => {

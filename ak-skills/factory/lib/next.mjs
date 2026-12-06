@@ -213,13 +213,13 @@ function failingIds(round) {
   return [...(round.results ?? []), ...(round.standing ?? [])].filter((r) => r?.result === 'fail').map((r) => r.id);
 }
 
-// Scenarios triage parked, and decide items that found no allowance left. Not triaged again.
+// Scenarios triage parked or decided. Not triaged again. A `decide` item means the code is as
+// right as the spec allows and a person has to settle the gap: its decision is in decisions.md,
+// and its scenario is outstanding with the decision text. It never earns another round.
 function outstanding(runDir, c) {
-  let spent = decisionsOf(runDir, c.tasks).filter((d) => d.action === 'decide').length;
   const out = [];
   for (const { n, f } of triageFiles(runDir)) {
     for (const item of readJson(join(runDir, 'final', f))?.items ?? []) {
-      if (item.action === 'decide' && spent < c.profile.limits.decisions) { spent++; continue; }
       if (item.action === 'park' || item.action === 'decide') {
         out.push({ round: n, scenario: item.scenario, cause: item.cause, where: item.where ?? [], text: item.text });
       }
@@ -254,6 +254,8 @@ function finalAction(runDir, c) {
     }
     const stop = items.find((i) => i.action === 'halt');
     if (stop) return halt(runDir, 'triage', stop.scenario);
+    // Nothing was sent to repair, so another round would check unchanged code.
+    if (!items.some((i) => i.action === 'repair')) return gate(runDir);
   }
   const round = readJson(roundFile);
   if (!round) return execAction(factoryCmd(runDir, 'check', '--final'), 'check');
