@@ -7,6 +7,7 @@ import { createRun, resolveRun, loadRun, startRun } from './lib/runs.mjs';
 import { validateSpec, closeGap } from './lib/spec.mjs';
 import { validateTasks } from './lib/tasks.mjs';
 import { lockRun, LockRefused } from './lib/lock.mjs';
+import { checkTask, checkFinal, nextFinalRound, summarize } from './lib/check.mjs';
 
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 class Exit extends Error {
@@ -21,7 +22,7 @@ function runContext(flags) {
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set(['relock']);
+export const BOOLEAN_FLAGS = new Set(['relock', 'final']);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -70,6 +71,18 @@ const verbs = {
   start({ flags }) {
     const { branch, worktree } = startRun(resolveRun(flags.run));
     return { branch, worktree, next: null };
+  },
+  check({ flags, positionals }) {
+    const runDir = resolveRun(flags.run);
+    let file;
+    if (flags.final === true) file = checkFinal(runDir, nextFinalRound(runDir));
+    else {
+      if (!positionals[0]) throw new Error('usage: check <T-id> --attempt <n> --run <run>, or check --final --run <run>');
+      const attempt = flags.attempt === undefined ? 1 : Number(flags.attempt);
+      if (!Number.isInteger(attempt) || attempt < 1) throw new Error('--attempt must be a positive integer');
+      file = checkTask(runDir, positionals[0], attempt);
+    }
+    return { verdict: file.verdict, summary: summarize(file), next: null };
   },
   lock({ flags }) {
     const { runDir, profile } = runContext(flags);

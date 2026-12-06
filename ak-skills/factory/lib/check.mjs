@@ -1,0 +1,261 @@
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { devNull } from 'node:os';
+import { join, dirname } from 'node:path';
+import { loadRun } from './runs.mjs';
+import { loadProfile } from './profile.mjs';
+import { loadTasks, normalizeTouch } from './tasks.mjs';
+import { loadScenarios } from './spec.mjs';
+import { auditTask } from './audit.mjs';
+import { changedFiles, head } from './git.mjs';
+import { writeJsonAtomic } from './fsx.mjs';
+
+const ENV_COMMAND_LIMIT_S = 120;
+const BLOCKED_EXIT = 75;
+
+// ---- Process handling ----
+
+// Runs `sh -c cmd` in its own process group with output going straight to a file.
+// The whole group is killed on timeout and again afterwards, so nothing is left behind.
+function execShell(cmd, { cwd, logPath, append = false, timeoutS }) {
+  if (logPath) mkdirSync(dirname(logPath), { recursive: true });
+  const fd = openSync(logPath ?? devNull, append ? 'a' : 'w');
+  const started = Date.now();
+  let r;
+  try {
+    r = spawnSync('sh', ['-c', cmd], {
+      cwd, detached: true, stdio: ['ignore', fd, fd], timeout: timeoutS * 1000, killSignal: 'SIGKILL',
+    });
+  } finally {
+    closeSync(fd);
+  }
+  if (r.pid) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* group already gone */ } }
+  const timedOut = r.error?.code === 'ETIMEDOUT';
+  return { exit: timedOut ? -1 : (r.status ?? -1), timedOut, ms: Date.now() - started };
+}
+
+// The last `n` lines of a file, reading only its tail.
+export function tailLines(path, n = 20) {
+  if (!existsSync(path)) return '';
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, 64 * 1024);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString('utf8').split('\n');
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.slice(-n).join('\n');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const sha1 = (s) => createHash('sha1').update(s).digest('hex');
+
+export function fingerprint(id, exit, output, worktree = null) {
+  let text = output.split('\n').slice(-20).join('\n');
+  if (worktree) text = text.replaceAll(worktree, '<wt>');
+  text = text.replace(/\d+/g, '#');
+  return sha1(`${id}\n${exit}\n${text}`);
+}
+
+// ---- Environments ----
+
+// Health, then start, then recover, each followed by health. Remembered per invocation.
+function environmentHealthy(profile, name, ctx) {
+  const cache = ctx.envs;
+  if (cache?.has(name)) return cache.get(name);
+  const env = profile.environments?.[name];
+  const run = (cmd) => execShell(cmd, { cwd: ctx.worktree, timeoutS: ENV_COMMAND_LIMIT_S }).exit === 0;
+  let ok = true;
+  if (env?.health) {
+    ok = run(env.health);
+    if (!ok && env.start) { run(env.start); ok = run(env.health); }
+    if (!ok && env.recover) { run(env.recover); ok = run(env.health); }
+  }
+  cache?.set(name, ok);
+  return ok;
+}
+
+// ---- One checker ----
+
+function expand(template, vars) {
+  return template.replace(/\{(id|ref|artifacts|worktree)\}/g, (_, k) => vars[k]);
+}
+
+function classify(run) {
+  if (run.timedOut) return { result: 'fail', reason: 'timeout' };
+  if (run.exit === 0) return { result: 'pass', reason: null };
+  if (run.exit === BLOCKED_EXIT) return { result: 'blocked', reason: null };
+  return { result: 'fail', reason: null };
+}
+
+export function runChecker(profile, check, ctx) {
+  const { worktree, artifactsDir, logPath, expect = 'pass' } = ctx;
+  const def = profile.checkers?.[check.checker];
+  const base = { id: check.id, exit: null, ms: 0, reran: false, reason: null, log: logPath, fingerprint: null };
+  const finish = (r, exit, text) => ({ ...base, ...r, exit, fingerprint: fingerprint(check.id, exit, text, worktree) });
+  if (!def || typeof def.cmd !== 'string') {
+    return finish({ result: 'fail', reason: 'unknown-checker' }, null, `no checker named ${check.checker}`);
+  }
+  if (def.env && !environmentHealthy(profile, def.env, ctx)) {
+    return finish({ result: 'blocked', reason: 'environment-unhealthy' }, null, `environment ${def.env} is unhealthy`);
+  }
+  if (artifactsDir) mkdirSync(artifactsDir, { recursive: true });
+  const cmd = expand(def.cmd, { id: check.id, ref: check.ref ?? '', artifacts: artifactsDir ?? '', worktree });
+  const timeoutS = def.timeout_s ?? 600;
+  let ran = 0;
+  const once = () => {
+    const run = execShell(cmd, { cwd: worktree, logPath, append: ran++ > 0, timeoutS });
+    return { run, ...classify(run) };
+  };
+
+  let cur = once();
+  let ms = cur.run.ms;
+  let reran = false;
+
+  if (cur.result === 'blocked') {
+    const recover = def.env ? profile.environments?.[def.env]?.recover : '';
+    if (recover) {
+      execShell(recover, { cwd: worktree, timeoutS: ENV_COMMAND_LIMIT_S });
+      cur = once();
+      ms += cur.run.ms;
+    }
+  } else if (cur.result === 'fail' && cur.reason !== 'timeout' && expect === 'pass') {
+    const again = once();
+    ms += again.run.ms;
+    reran = true;
+    if (again.result === 'pass') cur = { ...again, result: 'flaky' };
+    else cur = again;
+  }
+
+  let { result, reason } = cur;
+  if (expect === 'fail') {
+    if (result === 'fail' && reason !== 'timeout') reason = 'red';
+    else if (result === 'pass') reason = 'passes-before-build';
+  }
+  return { ...finish({ result, reason }, cur.run.exit, tailLines(logPath, 20)), ms, reran };
+}
+
+// ---- Task and final passes ----
+
+const unwanted = (r) => (r.result === 'fail' && r.reason !== 'red') || r.result === 'blocked' || r.reason === 'passes-before-build';
+
+function verdictOf(results, audit) {
+  if (results.some((r) => r.result === 'blocked')) return 'blocked';
+  if (results.some(unwanted) || (audit && !audit.ok)) return 'fail';
+  return 'pass';
+}
+
+function fileFingerprint(results, audit) {
+  const fps = results.filter(unwanted).map((r) => r.fingerprint).sort();
+  return sha1(JSON.stringify([fps, [...(audit?.outside ?? [])].sort()]));
+}
+
+function underPaths(file, paths) {
+  return paths.some((p) => {
+    const n = normalizeTouch(p).replace(/\/$/, '');
+    return file === n || file.startsWith(`${n}/`);
+  });
+}
+
+function writeEvidence(runDir, scenarioId, r, { commit, dirty, final }) {
+  writeJsonAtomic(join(runDir, 'evidence', `${scenarioId}.json`), {
+    scenario: scenarioId, result: r.result, commit, dirty, final, time: new Date().toISOString(), exit: r.exit, log: r.log,
+  });
+}
+
+function scenarioCheck(s) {
+  return { id: s.id, checker: s.check?.checker, ref: s.check?.ref };
+}
+
+function runList(runDir, profile, worktree, items, logDir, envs, state) {
+  return items.map(({ check, expect }) => {
+    const r = runChecker(profile, check, {
+      worktree, envs, expect,
+      artifactsDir: join(runDir, 'evidence', check.id),
+      logPath: join(logDir, `${check.id}.log`),
+    });
+    if (check.scenario) writeEvidence(runDir, check.id, r, state);
+    return r;
+  });
+}
+
+export function checkTask(runDir, taskId, attempt) {
+  const run = loadRun(runDir);
+  const profile = loadProfile(run.repo_root);
+  const file = loadTasks(runDir);
+  const task = file.tasks.find((t) => t.id === taskId);
+  if (!task) throw new Error(`no task ${taskId}`);
+  const worktree = run.worktree;
+  if (!worktree) throw new Error('run has no worktree; run `factory start` first');
+  const scenarios = loadScenarios(runDir);
+  const scenarioList = Array.isArray(scenarios) ? scenarios : [];
+
+  const changed = changedFiles(worktree);
+  const state = { commit: head(worktree), dirty: changed.length > 0, final: false };
+  const audit = auditTask(runDir, taskId);
+
+  const items = (task.checks ?? []).map((id) => {
+    const s = scenarioList.find((x) => x && x.id === id);
+    if (s) return { check: { ...scenarioCheck(s), scenario: true }, expect: task.role === 'check' && s.red_first ? 'fail' : 'pass' };
+    const c = file.checks.find((x) => x.id === id);
+    return { check: { id, checker: c?.checker, ref: c?.ref }, expect: 'pass' };
+  });
+  const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
+  const envs = new Map();
+  const results = runList(runDir, profile, worktree, items, logDir, envs, state);
+
+  const standingItems = (profile.standing ?? [])
+    .filter((s) => changed.some((f) => underPaths(f, s.paths ?? [])))
+    .map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
+  const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
+
+  const all = [...results, ...standing];
+  const out = {
+    task: taskId, attempt, commit: state.commit, dirty: state.dirty, results, standing, audit,
+    verdict: verdictOf(all, audit), fingerprint: fileFingerprint(all, audit),
+  };
+  writeJsonAtomic(join(runDir, 'tasks', taskId, `checks-${attempt}.json`), out);
+  return out;
+}
+
+export function checkFinal(runDir, round) {
+  const run = loadRun(runDir);
+  const profile = loadProfile(run.repo_root);
+  const worktree = run.worktree;
+  if (!worktree) throw new Error('run has no worktree; run `factory start` first');
+  const scenarios = loadScenarios(runDir);
+  const state = { commit: head(worktree), dirty: changedFiles(worktree).length > 0, final: true };
+  const items = (Array.isArray(scenarios) ? scenarios : []).filter((s) => s && s.id)
+    .map((s) => ({ check: { ...scenarioCheck(s), scenario: true }, expect: 'pass' }));
+  const logDir = join(runDir, 'final', `round-${round}`);
+  const envs = new Map();
+  const results = runList(runDir, profile, worktree, items, logDir, envs, state);
+  const standingItems = (profile.standing ?? []).map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
+  const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
+  const out = { round, commit: state.commit, results, standing, verdict: verdictOf([...results, ...standing], null) };
+  writeJsonAtomic(join(runDir, 'final', `round-${round}.json`), out);
+  return out;
+}
+
+export function nextFinalRound(runDir) {
+  const dir = join(runDir, 'final');
+  const n = existsSync(dir) ? readdirSync(dir).filter((f) => /^triage-.*\.json$/.test(f)).length : 0;
+  return n + 1;
+}
+
+// For each non-passing check: its id and the last 20 lines of its output.
+export function summarize(file) {
+  const out = [];
+  for (const r of [...file.results, ...file.standing]) {
+    if (!unwanted(r)) continue;
+    out.push({ id: r.id, result: r.result, reason: r.reason, output: tailLines(r.log, 20) });
+  }
+  if (file.audit && !file.audit.ok) {
+    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok }) });
+  }
+  return out;
+}
