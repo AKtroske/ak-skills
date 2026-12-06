@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory loop: design</title>
+<style>
+:root{--bg:#fbfaf7;--fg:#1f1e1b;--muted:#6b6962;--line:#dcd9d0;--card:#fff;--code:#f1efe8;
+--you-f:#faece7;--you-s:#993c1d;--you-t:#712b13;--mod-f:#eeedfe;--mod-s:#534ab7;--mod-t:#3c3489;
+--scr-f:#f1efe8;--scr-s:#5f5e5a;--scr-t:#2c2c2a;--ok:#3b6d11;--warn:#854f0b;--bad:#a32d2d}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1a18;--fg:#ece9e1;--muted:#a09d94;--line:#3a3833;--card:#232220;--code:#2a2926;
+--you-f:#4a1b0c;--you-s:#f0997b;--you-t:#f5c4b3;--mod-f:#26215c;--mod-s:#afa9ec;--mod-t:#cecbf6;
+--scr-f:#2c2c2a;--scr-s:#b4b2a9;--scr-t:#d3d1c7;--ok:#97c459;--warn:#ef9f27;--bad:#f09595}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+main{max-width:900px;margin:0 auto;padding:40px 24px 80px}
+h1{font-size:28px;font-weight:600;margin:0 0 4px}
+h2{font-size:20px;font-weight:600;margin:48px 0 10px;padding-top:14px;border-top:1px solid var(--line)}
+h3{font-size:16px;font-weight:600;margin:26px 0 6px}
+p{margin:8px 0}
+.lede{color:var(--muted);margin-bottom:20px}
+nav{font-size:14px;color:var(--muted);margin:16px 0 0}
+nav a{color:inherit;margin-right:12px;white-space:nowrap}
+code,pre{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);border-radius:4px}
+code{padding:1px 5px}
+pre{padding:12px 14px;overflow-x:auto}
+pre code{padding:0;background:none}
+.tw{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
+th{font-weight:600;color:var(--muted);font-size:13px}
+ul{padding-left:22px;margin:8px 0}
+li{margin:4px 0}
+figure{margin:16px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;overflow-x:auto}
+figcaption{font-size:13px;color:var(--muted);margin-top:8px}
+svg{display:block;min-width:680px;width:100%;height:auto}
+svg text{font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:var(--fg)}
+svg .sub{font-size:11.5px;fill:var(--muted)}
+svg .hd{font-weight:600}
+.you rect{fill:var(--you-f);stroke:var(--you-s)}.you text{fill:var(--you-t)}.you .sub{fill:var(--you-s)}
+.mod rect{fill:var(--mod-f);stroke:var(--mod-s)}.mod text{fill:var(--mod-t)}.mod .sub{fill:var(--mod-s)}
+.scr rect{fill:var(--scr-f);stroke:var(--scr-s)}.scr text{fill:var(--scr-t)}.scr .sub{fill:var(--scr-s)}
+.frame{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.ar{stroke:var(--muted);stroke-width:1.3;fill:none}
+.ret{stroke-dasharray:5 4}
+.life{stroke:var(--line);stroke-width:1}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.call{border-left:3px solid var(--mod-s);padding:2px 0 2px 12px;margin:10px 0;font-size:15px}
+.k{white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<h1>Factory loop: design</h1>
+<p class="lede">A product ask goes in. An approved spec with locked scenarios comes out of an interactive stage, and a pull request with script-written evidence comes out of a stage that never waits for a person. Status: draft for approval, revised 2026-12-06. "Factory" is a working name.</p>
+<nav><a href="#why">Why</a><a href="#goals">Goals</a><a href="#flow">Flow</a><a href="#scripts">Scripts</a><a href="#data">Formats</a><a href="#loop">Loop</a><a href="#agents">Agents</a><a href="#lens">Repo lens</a><a href="#page">Spec page</a><a href="#evals">Evals</a><a href="#scenarios">Scenarios</a><a href="#approaches">Approaches</a><a href="#calls">Calls to check</a><a href="#builder">Left to the builder</a></nav>
+
+<h2 id="why">1. Intent and why</h2>
+<p>The owner runs most work through coding agents and wants one repeatable path from a feature request to a pull request, usable for hours without supervision. Eight months of past sessions show the same three costs repeating:</p>
+<ul>
+<li><strong>"Done" without proof.</strong> Agents reported work complete that manual testing then found broken. The most common misses were features that were built but not reachable, not wired, or inconsistent between two screens.</li>
+<li><strong>State lost with the conversation.</strong> Long runs needed hand-written handoff prompts to continue in a new session.</li>
+<li><strong>Expensive models doing cheap work.</strong> One large context did searching, typing and reviewing alike.</li>
+</ul>
+<p>This design fixes those three things first. It is also the base for a later system where a request arrives from a chat tool and a durable workflow engine runs the same steps. That later system is out of scope here, but every step is shaped so it can be moved there unchanged.</p>
+
+<h2 id="goals">2. Goals, non-goals, anti-goals</h2>
+<h3>Goals</h3>
+<ul>
+<li>A product ask becomes a spec with a list of acceptance scenarios that a person approves once.</li>
+<li>After approval, implementation runs to a pull request without asking a person anything.</li>
+<li>Every scenario has evidence written by a script at the pull request's head commit, or is listed as not passing. Nothing is reported as passing on an agent's word.</li>
+<li>Each agent receives only the text and files its task needs, and the smallest capable model does each task.</li>
+<li>All state is files in one run folder. Any new session can continue a run by reading that folder.</li>
+<li>The core knows nothing about any one codebase. Everything specific to a repository lives in a "lens" that the repository owns.</li>
+</ul>
+<h3>Non-goals</h3>
+<ul>
+<li>Triggers from chat tools or issue trackers, and a durable workflow engine.</li>
+<li>Anything after the pull request opens: repairing CI, answering review comments, deploying.</li>
+<li>A database of any kind.</li>
+<li>Merging. A person merges.</li>
+<li>Running tasks at the same time. This build checks that a task list could run in parallel, and runs one task at a time.</li>
+<li>Judged checks and mockups. Their fields in the scenario and the profile are reserved; how they run is designed with the first lens, which needs them first.</li>
+</ul>
+<h3>Anti-goals</h3>
+<ul>
+<li>A run that ends "verified" while any scenario lacks passing evidence at the head commit.</li>
+<li>A worker that makes a check pass by changing the check.</li>
+<li>A long prompt that encodes the procedure and has to be followed faithfully by a model for hours.</li>
+<li>An implementation run that stops to wait for a person.</li>
+<li>Agents added because they sound useful. An agent stays only if its eval cases beat the run without it.</li>
+<li>Private detail about any lens repository appearing in this public repository.</li>
+</ul>
+
+<h2 id="constraints">3. Constraints</h2>
+<ul>
+<li>Ships as part of the existing Claude Code plugin at <code>ak-skills/</code> in this repository. The plugin's <code>agents/</code> directory exists and is empty.</li>
+<li>Scripts are Node, with no dependencies, so they run wherever Claude Code runs and can be called from other agent tools later.</li>
+<li>The owner's machine has 16 GB of memory. The number of tasks that may run at once comes from the lens and defaults to 1.</li>
+<li>Subagents do not inherit the parent session's working directory. Every dispatch names the working tree, and the agent confirms the branch and base commit before it edits.</li>
+<li>An agent given a read-only job must not hold edit tools. Its agent file lists only read tools.</li>
+</ul>
+
+<h2 id="flow">4. The flow</h2>
+<p>Two stages with one gate between them. The spec stage is a conversation. The run stage is not.</p>
+<figure>
+<svg viewBox="0 0 760 630" role="img" aria-labelledby="f1t f1d">
+<title id="f1t">Request to pull request flow</title>
+<desc id="f1d">The spec stage has eight steps ending in approve and lock, including two gap reviews. The run stage has eight steps ending in a pull request. A dashed arrow returns from route to build a task, and another from the final pass to plan tasks. Colour shows whether a person, a model or a script does each step.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5"/></marker></defs>
+<rect class="frame" x="20" y="24" width="350" height="554" rx="10"/>
+<text class="hd" x="40" y="48">Spec stage</text><text class="sub" x="350" y="48" text-anchor="end">asks you</text>
+<rect class="frame" x="390" y="24" width="350" height="554" rx="10"/>
+<text class="hd" x="410" y="48">Run stage</text><text class="sub" x="720" y="48" text-anchor="end">never waits</text>
+<g class="you"><rect x="40" y="66" width="310" height="48" rx="7"/><text class="hd" x="56" y="86">Ask</text><text class="sub" x="56" y="103">product request, in chat</text></g>
+<g class="mod"><rect x="40" y="130" width="310" height="48" rx="7"/><text class="hd" x="56" y="150">Ground</text><text class="sub" x="56" y="167">searchers return files and prior decisions</text></g>
+<g class="mod"><rect x="40" y="194" width="310" height="48" rx="7"/><text class="hd" x="56" y="214">Draft spec and scenarios</text><text class="sub" x="56" y="231">behaviour; each scenario names its check</text></g>
+<g class="mod"><rect x="40" y="258" width="310" height="48" rx="7"/><text class="hd" x="56" y="278">Gap review: experience and checks</text><text class="sub" x="56" y="295">fresh reviewers; you answer what blocks</text></g>
+<g class="mod"><rect x="40" y="322" width="310" height="48" rx="7"/><text class="hd" x="56" y="342">Technical design</text><text class="sub" x="56" y="359">planner: second search pass, reads the code</text></g>
+<g class="mod"><rect x="40" y="386" width="310" height="48" rx="7"/><text class="hd" x="56" y="406">Gap review: technical</text><text class="sub" x="56" y="423">spec against design; you answer what blocks</text></g>
+<g class="scr"><rect x="40" y="450" width="310" height="48" rx="7"/><text class="hd" x="56" y="470">Render spec page</text><text class="sub" x="56" y="487">behaviour, scenarios, gaps, design, diagrams</text></g>
+<g class="you"><rect x="40" y="514" width="310" height="48" rx="7"/><text class="hd" x="56" y="534">Approve and lock</text><text class="sub" x="56" y="551">script hashes spec, design and scenarios</text></g>
+<path class="ar" d="M350 538 L380 538 L380 90 L404 90" marker-end="url(#a)"/>
+<g class="mod"><rect x="410" y="66" width="290" height="48" rx="7"/><text class="hd" x="426" y="86">Plan tasks</text><text class="sub" x="426" y="103">planner, from the design; script validates</text></g>
+<g class="mod"><rect x="410" y="130" width="290" height="48" rx="7"/><text class="hd" x="426" y="150">Write the checks first</text><text class="sub" x="426" y="167">script records each one failing</text></g>
+<g class="mod"><rect x="410" y="194" width="290" height="48" rx="7"/><text class="hd" x="426" y="214">Build a task</text><text class="sub" x="426" y="231">packet in, typed report out</text></g>
+<g class="scr"><rect x="410" y="258" width="290" height="48" rx="7"/><text class="hd" x="426" y="278">Check and audit</text><text class="sub" x="426" y="295">run commands, compare changed files</text></g>
+<g class="mod"><rect x="410" y="322" width="290" height="48" rx="7"/><text class="hd" x="426" y="342">Blind review</text><text class="sub" x="426" y="359">only once checks pass</text></g>
+<g class="scr"><rect x="410" y="386" width="290" height="48" rx="7"/><text class="hd" x="426" y="406">Route</text><text class="sub" x="426" y="423">approve, retry higher, park or halt</text></g>
+<g class="scr"><rect x="410" y="450" width="290" height="48" rx="7"/><text class="hd" x="426" y="470">Final pass</text><text class="sub" x="426" y="487">every scenario again, at the head commit</text></g>
+<g class="scr"><rect x="410" y="514" width="290" height="48" rx="7"/><text class="hd" x="426" y="534">Gate and pull request</text><text class="sub" x="426" y="551">verified, needs-human or blocked</text></g>
+<g class="ar"><path d="M195 114V124" marker-end="url(#a)"/><path d="M195 178V188" marker-end="url(#a)"/><path d="M195 242V252" marker-end="url(#a)"/><path d="M195 306V316" marker-end="url(#a)"/><path d="M195 370V380" marker-end="url(#a)"/><path d="M195 434V444" marker-end="url(#a)"/><path d="M195 498V508" marker-end="url(#a)"/><path d="M555 114V124" marker-end="url(#a)"/><path d="M555 178V188" marker-end="url(#a)"/><path d="M555 242V252" marker-end="url(#a)"/><path d="M555 306V316" marker-end="url(#a)"/><path d="M555 370V380" marker-end="url(#a)"/><path d="M555 434V444" marker-end="url(#a)"/><path d="M555 498V508" marker-end="url(#a)"/></g>
+<path class="ar ret" d="M700 410 H714 V218 H706" marker-end="url(#a)"/>
+<path class="ar ret" d="M700 474 H728 V90 H706" marker-end="url(#a)"/>
+<g class="you"><rect x="40" y="598" width="14" height="14" rx="3"/></g><text class="sub" x="62" y="609">you</text>
+<g class="mod"><rect x="110" y="598" width="14" height="14" rx="3"/></g><text class="sub" x="132" y="609">model step</text>
+<g class="scr"><rect x="220" y="598" width="14" height="14" rx="3"/></g><text class="sub" x="242" y="609">script step</text>
+<path class="ar ret" d="M330 605 H366" marker-end="url(#a)"/><text class="sub" x="376" y="609">goes back: retry a task, or triage and plan repair tasks</text>
+</svg>
+<figcaption>Figure 1. Two stages. The only human gate is "Approve and lock". The short dashed arrow is a failed task check: the same task is tried again. The long one is a scenario failing in the final pass: the failure is triaged and new repair tasks are planned.</figcaption>
+</figure>
+<p>Each stage is its own skill. <code>factory-spec</code> runs the conversation and ends at the lock. <code>factory-run</code> can start in a fresh session, reads only the run folder, and ends at the pull request. That split is what lets the run stage begin with a clean context.</p>
+<h3>Two documents, one lock</h3>
+<p>The <strong>spec</strong> is the product spec. It says what the product does, in the owner's terms: behaviour sections (<code>R-n</code>) and scenarios (<code>S-n</code>). It does not name files.</p>
+<p>The <strong>technical design</strong> says how this codebase will do it: the modules and data that change, the contracts between them, what has to exist before what, and the risks (<code>A-n</code>). Tasks are planned from the design, because a task is bounded by code and the spec does not describe code.</p>
+<p>The design is written in the spec stage, after the scenarios and before the lock. Working out the how is what exposes gaps in the what, and at that point the owner is still there to answer. Written after the lock, each of those gaps would become a logged decision and a draft pull request. One approval covers both documents.</p>
+<h3>From spec to design</h3>
+<p>Grounding runs twice, with the same searcher agent. The first pass starts from the request and serves the spec. The second starts from the spec and serves the design, because the questions are different: the spec needs to know what exists, the design needs to know where it lives and how it is built.</p>
+<ol>
+<li><strong>Technical questions.</strong> The planner reads the spec, the scenarios and the first grounding, and lists what it needs to know about the code: where each behaviour lives today, which data it touches, what calls it, which tests cover it, and which repository rules apply to those paths.</li>
+<li><strong>Second search pass.</strong> The planner starts searchers itself, several at once, on the smallest model, and can send more as their answers raise new questions. They return pointers (paths and line ranges), not file contents. The lens's <code>context</code> command adds the repository documents that apply to those paths. Everything is appended to <code>grounding.md</code>.</li>
+<li><strong>Reading.</strong> The planner opens the files the pointers name and reads them itself. A design depends on detail that a summary loses: signatures, existing patterns, how a neighbouring feature was built.</li>
+<li><strong>Writing.</strong> It writes one design section per change. Each section names the scenarios it serves and the files it expects to change. Gaps in the spec come back as questions for the owner.</li>
+</ol>
+<p>Cheap models find; the strongest model reads only what was found. The same <code>grounding.md</code> is in the planner's packet again when it splits the design into tasks.</p>
+<h3>Gap review</h3>
+<p>Before the lock, the spec is read for what it does not say. The <code>spec-reviewer</code> runs once per perspective, each time in a fresh context with one checklist, so one reader's blind spot is not shared by the next.</p>
+<div class="tw"><table>
+<thead><tr><th>Perspective</th><th>When</th><th>Reads</th><th>Looks for</th></tr></thead>
+<tbody>
+<tr><td>Experience</td><td>after the draft, before the design</td><td>spec, scenarios, grounding</td><td>A behaviour with no stated way to reach it. Missing states: empty, loading, error, partial, done. What each other role sees. No feedback after an action. No way to cancel or undo. What a person without permission sees. Disagreement with an existing screen named in the grounding. User-visible text left unstated. Small screens and keyboard use.</td></tr>
+<tr><td>Checks</td><td>after the draft, before the design</td><td>spec, scenarios</td><td>A scenario its named checker cannot observe. A check that would pass on broken code. A behaviour with no failing-path scenario.</td></tr>
+<tr><td>Technical</td><td>after the design</td><td>spec, scenarios, design, grounding</td><td>Existing data the change does not account for. Who is allowed. Two actions at once, and the same action twice. A dependency failing part-way. Limits and volumes. Rollout, switch-off and rollback. Privacy of anything stored or logged. What must be observable in production. A scenario no design section serves.</td></tr>
+</tbody></table></div>
+<p>The experience and checks reviews run before the design because their gaps change the scenarios, and the design should be written against the corrected list. The technical review runs after it, because most technical gaps only show once someone has worked out the how. The planner's own questions join the same list.</p>
+<p>Every gap gets an id (<code>G-n</code>), the section or scenario it concerns, what is missing, a proposed default, and whether it <strong>blocks</strong>. A blocking gap is put to the owner and <code>lock</code> refuses while one is open. A gap that does not block takes its proposed default, and the page lists it under assumptions so the owner sees every default that was filled in. A gap closes one of three ways: the spec changed, the default was accepted, or it was ruled out of scope with a reason.</p>
+<p>A lens can add perspectives of its own, each a checklist file named in its profile.</p>
+
+<h2 id="scripts">5. Where scripts sit, and what they do</h2>
+<p>Scripts record facts and count. They never judge quality. Models diagnose, write, review and decide. Limits and model choices are data in the lens, so changing a model or a limit is an edit to a file, not to code.</p>
+<p>All scripts are one command-line tool, <code>factory</code>, shipped inside the plugin.</p>
+<div class="tw"><table>
+<thead><tr><th>Verb</th><th>Used at</th><th>What it does</th><th>Writes</th></tr></thead>
+<tbody>
+<tr><td class="k"><code>init</code></td><td>start of spec stage</td><td>Creates the run folder. Records repository, branch, base commit and a digest of the lens profile.</td><td><code>run.json</code></td></tr>
+<tr><td class="k"><code>validate spec</code></td><td>after spec review</td><td>Every scenario has an id, at least one expected result, a check and an artifact path. Every check name resolves to a checker in the lens. When a design is present, every scenario is named by at least one design section.</td><td>findings, exit code</td></tr>
+<tr><td class="k"><code>render</code></td><td>before approval, and after tasks are planned</td><td>Builds the spec page. Scenario and task tables come from the data files, so they cannot drift from what the scripts enforce.</td><td><code>spec.html</code></td></tr>
+<tr><td class="k"><code>lock</code></td><td>at approval</td><td>Hashes the spec, the design and the scenario list. Refuses if <code>validate spec</code> fails or a blocking gap is open.</td><td><code>lock.json</code></td></tr>
+<tr><td class="k"><code>validate tasks</code></td><td>after task planning, and after repair tasks are added</td><td>Every scenario is covered by a task or listed as not built with a reason. No dependency cycle. Tasks that can run at the same time do not share write paths.</td><td>findings, exit code</td></tr>
+<tr><td class="k"><code>packet</code></td><td>before each worker or reviewer dispatch</td><td>Assembles the agent's complete input by copying text. It never summarises.</td><td><code>packet-n.md</code>, <code>review-packet-n.md</code></td></tr>
+<tr><td class="k"><code>check</code></td><td>after each worker attempt, and in the final pass</td><td>Runs the commands for a task or a scenario plus the lens's standing checks that match the changed paths. Records exit code, output, commit and time. Prints a short summary only.</td><td><code>checks-n.json</code>, <code>evidence/S-n.json</code></td></tr>
+<tr><td class="k"><code>audit</code></td><td>after each worker attempt</td><td>Compares changed files with the task's allowed paths. Confirms the lock still matches.</td><td>part of <code>checks-n.json</code></td></tr>
+<tr><td class="k"><code>record</code></td><td>after a read-only agent returns</td><td>Takes the agent's short typed result, rejects it if it does not match its shape, and writes the file.</td><td><code>review-n.json</code>, <code>decisions.md</code>, <code>gaps.json</code></td></tr>
+<tr><td class="k"><code>commit</code></td><td>when a task is approved or parked</td><td>Approved: commits that task's allowed paths, one commit per task. Parked: saves the uncommitted changes as a patch in the task folder and removes them from the tree.</td><td>a commit, or <code>parked.patch</code></td></tr>
+<tr><td class="k"><code>next</code></td><td>every turn of the run stage</td><td>Reads the run folder and prints the single next action as JSON: which agent to dispatch with which model and packet, which check to run, or that the run is finished.</td><td>record lines</td></tr>
+<tr><td class="k"><code>gate</code></td><td>end of run</td><td>Computes the end state and the pull request's evidence table, decision list and outstanding list.</td><td><code>run.json</code>, <code>outstanding.md</code></td></tr>
+<tr><td class="k"><code>guard</code></td><td>before every tool call in the run stage, called by a hook the plugin ships</td><td>Refuses a shell command on the lens's protected list and a file write outside the run's worktree and run folder.</td><td>a log line when it refuses</td></tr>
+<tr><td class="k"><code>permissions</code></td><td>before the first run in a repository</td><td>Prints the allow rules the tool and the lens's checkers need, for the owner to add. Changes no settings.</td><td>nothing</td></tr>
+<tr><td class="k"><code>status</code></td><td>any time</td><td>One-screen summary for a person: stage, tasks by state, what is blocked and why.</td><td>nothing</td></tr>
+</tbody></table></div>
+<p>Because <code>next</code> is the only place the order of work is decided, the <code>factory-run</code> skill is about a page long: run <code>next</code>, do what it says, repeat. Later, each verb becomes one activity in a workflow engine and the skill becomes the workflow.</p>
+
+<figure>
+<svg viewBox="0 0 760 480" role="img" aria-labelledby="f2t f2d">
+<title id="f2t">One task through the loop</title>
+<desc id="f2d">Sequence of messages between the orchestrator, the factory tool, a worker and a reviewer for one attempt at one task.</desc>
+<g class="mod"><rect x="40" y="10" width="140" height="32" rx="6"/><text class="hd" x="110" y="31" text-anchor="middle">Orchestrator</text></g>
+<g class="scr"><rect x="230" y="10" width="140" height="32" rx="6"/><text class="hd" x="300" y="31" text-anchor="middle">factory tool</text></g>
+<g class="mod"><rect x="420" y="10" width="140" height="32" rx="6"/><text class="hd" x="490" y="31" text-anchor="middle">Worker</text></g>
+<g class="mod"><rect x="610" y="10" width="140" height="32" rx="6"/><text class="hd" x="680" y="31" text-anchor="middle">Reviewer</text></g>
+<g class="life"><path d="M110 42V470"/><path d="M300 42V470"/><path d="M490 42V470"/><path d="M680 42V470"/></g>
+<text class="sub" x="120" y="68">next</text><path class="ar" d="M110 74H294" marker-end="url(#a)"/>
+<text class="sub" x="120" y="102">dispatch worker, T-3, rung 1</text><path class="ar ret" d="M300 108H116" marker-end="url(#a)"/>
+<text class="sub" x="120" y="136">packet T-3</text><path class="ar" d="M110 142H294" marker-end="url(#a)"/>
+<text class="sub" x="120" y="170">working tree + packet path</text><path class="ar" d="M110 176H484" marker-end="url(#a)"/>
+<text class="sub" x="120" y="204">typed report</text><path class="ar ret" d="M490 210H116" marker-end="url(#a)"/>
+<text class="sub" x="120" y="238">check T-3, audit T-3</text><path class="ar" d="M110 244H294" marker-end="url(#a)"/>
+<text class="sub" x="120" y="272">pass or fail, short summary</text><path class="ar ret" d="M300 278H116" marker-end="url(#a)"/>
+<text class="sub" x="120" y="306">review packet, if checks pass</text><path class="ar" d="M110 312H294" marker-end="url(#a)"/>
+<text class="sub" x="120" y="340">review packet path</text><path class="ar" d="M110 346H674" marker-end="url(#a)"/>
+<text class="sub" x="120" y="374">typed verdict</text><path class="ar ret" d="M680 380H116" marker-end="url(#a)"/>
+<text class="sub" x="120" y="408">next</text><path class="ar" d="M110 414H294" marker-end="url(#a)"/>
+<text class="sub" x="120" y="442">approve, retry or park</text><path class="ar ret" d="M300 448H116" marker-end="url(#a)"/>
+</svg>
+<figcaption>Figure 2. One attempt at one task. The orchestrator carries paths and short summaries, never file contents. The reviewer's packet does not contain the worker's report.</figcaption>
+</figure>
+
+<h2 id="data">6. Formats</h2>
+<p>JSON for anything a script reads. Markdown for anything a person or a model reads as prose. Scripts write JSON files in one step (write a temporary file, then rename), so a file that exists is complete. Prose files written by agents end with a <code>status:</code> line; a file without one is treated as unfinished and its step is run again.</p>
+<h3>Run folder</h3>
+<pre><code>~/.factory/runs/&lt;repo&gt;/&lt;run-id&gt;/
+  run.json          stage, base commit, branch, profile digest, end state
+  request.md        the ask, as given
+  grounding.md      what the searchers found, with file paths
+  spec.md           prose sections, each with a stable id (R-1, R-2 ...)
+  scenarios.json    the acceptance scenarios (S-1, S-2 ...)
+  gaps.json         gaps found before the lock (G-1, G-2 ...) and how each closed
+  design.md         technical design sections (A-1, A-2 ...)
+  spec.html         the rendered page
+  lock.json         hashes of spec.md, design.md and scenarios.json
+  tasks.json        the task list (T-001 ...) and task-level checks (C-1 ...)
+  facts.json        facts finished tasks recorded for later tasks
+  decisions.md      D-1, D-2 ... append-only
+  outstanding.md    parked items and open questions, written by gate
+  log.jsonl         one line per finished task, for measurement
+  evidence/S-3.json one per scenario, written by check
+  evidence/S-3/     screenshots, traces, output files
+  tasks/T-003/
+    record.md       state plus an append-only log, one writer
+    packet-1.md  report-1.json  checks-1.json
+    review-packet-1.md  review-1.json</code></pre>
+<p>The run folder sits outside the repository so a run never adds stray files to a diff. Ids are never reused or renumbered.</p>
+
+<h3>Working tree and commits</h3>
+<ul>
+<li>The run stage begins by creating a branch from the base commit, named by the lens's pattern, in its own git worktree. Every agent works there.</li>
+<li>The <code>factory</code> tool makes every commit. The orchestrating session never edits or commits.</li>
+<li>"Changed files" and "the diff" always mean the working tree compared with the last approved commit.</li>
+<li>A retry builds on the previous attempt's uncommitted work, and its packet says so.</li>
+<li>If a worker is killed mid-attempt, the same attempt runs again with the same packet and a note that the tree may hold partial work.</li>
+<li>A parked task's changes leave the tree as a saved patch, so they cannot reach the pull request.</li>
+</ul>
+
+<h3>Scenario</h3>
+<pre><code>{ "id": "S-3",
+  "title": "Withdraw a pending request",
+  "kind": "happy",                      // happy | sad | edge | state
+  "given": "a buyer has one pending request",
+  "when":  "they withdraw it",
+  "then":  ["the request shows as withdrawn", "the agent is not notified"],
+  "check": { "checker": "ui", "ref": "@uat:S-3" },
+  "red_first": true,                    // must be seen failing before the build
+  "artifact": "evidence/S-3.json" }</code></pre>
+<p>A <code>state</code> scenario covers how the change interacts with what already exists. Scenarios that describe behaviour that must keep working set <code>red_first</code> to false, because their check passes before the change.</p>
+
+<h3>Task</h3>
+<pre><code>{ "id": "T-003",
+  "title": "Withdraw endpoint and store method",
+  "cites":   ["R-4", "A-2", "S-3"],     // spec and design text copied into the packet
+  "touches": ["backend/requests/"],     // the only paths the worker may write
+  "checks":  ["C-2", "S-3"],            // must pass for the task to be accepted
+  "after":   ["T-001"],
+  "start":   1,                         // starting rung on the lens's model ladder
+  "role":    "build" }                  // build | check</code></pre>
+<p><strong>Size rule.</strong> A task is the smallest slice that has its own check. If the planner cannot list <code>touches</code>, the task is too vague and is split or sent back for more grounding. The lens sets a soft limit on files per task; the default is 8 and <code>validate tasks</code> warns above it.</p>
+<p><strong>Checks are written before the build.</strong> For every scenario with <code>red_first</code>, a task with role <code>check</code> writes the test, touching only test paths. <code>check</code> then records it failing. The build tasks that follow do not list those test paths in <code>touches</code>, so <code>audit</code> rejects any attempt to change the test. One check task may cover several scenarios.</p>
+
+<h3>Packet</h3>
+<p>The complete input for one agent. <code>packet</code> builds it from files; no model writes it.</p>
+<ul>
+<li>The task entry, copied exactly.</li>
+<li>Working tree, branch and base commit to confirm before editing.</li>
+<li>Each cited spec section, design section and scenario, in full, with its id.</li>
+<li>Each check the task must pass, with its command.</li>
+<li>Facts recorded by the tasks named in <code>after</code>.</li>
+<li>On a retry: every earlier review and failed check output for this task, in full.</li>
+</ul>
+<p>Left out: other tasks, uncited spec and design sections, conversation history. The <strong>review packet</strong> has the same first four items plus the diff limited to <code>touches</code>, files changed outside <code>touches</code>, and the check results. It does not include the worker's report.</p>
+
+<h3>What agents return</h3>
+<div class="tw"><table>
+<thead><tr><th>From</th><th>File</th><th>Fields</th></tr></thead>
+<tbody>
+<tr><td>Worker</td><td><code>report-n.json</code></td><td><code>changed[]</code>, <code>could_not_do[]</code>, <code>context_missing[]</code>, <code>facts[]</code> (such as a migration number taken, an exported name, a route, a flag key), <code>question</code> (optional), <code>status</code></td></tr>
+<tr><td>Reviewer</td><td><code>review-n.json</code></td><td><code>verdict</code>: approve, request-changes or open-question. <code>findings[]</code>, each with the id it cites, what must change, and <code>repeats</code> if it restates an earlier finding</td></tr>
+<tr><td>Decider</td><td>appended to <code>decisions.md</code></td><td><code>cause</code>: code, check, environment or spec-gap. <code>action</code>: decide, park, halt or, in triage, repair. <code>where[]</code>: the paths or missing pieces the cause points to. The decision text and the options it rejected</td></tr>
+<tr><td>Planner</td><td><code>design.md</code>, <code>tasks.json</code></td><td>The file itself, plus a short result: <code>questions[]</code> (gaps in the spec found while designing, for the owner), <code>needs[]</code> (things to look up in the codebase, only on a host where it cannot start searchers itself), <code>status</code></td></tr>
+<tr><td>Spec-reviewer</td><td><code>gaps.json</code></td><td><code>gaps[]</code>, each with the perspective, the section or scenario it concerns, what is missing, a proposed default, and <code>blocks</code></td></tr>
+<tr><td>Searcher</td><td>returned to the caller</td><td><code>hits[]</code>, each with path, line range and one line on why it matters. <code>unknowns[]</code></td></tr>
+</tbody></table></div>
+
+<p>The worker has write tools, so it writes its own report file and returns one line. The planner writes only its two files in the run folder. The reviewer, decider and spec-reviewer have no write tools: each returns its short typed result as its final message, and the orchestrator hands that to <code>factory record</code>. These results are small by design; anything long belongs in a file.</p>
+
+<h3>How context moves</h3>
+<div class="tw"><table>
+<thead><tr><th>Direction</th><th>Carrier</th></tr></thead>
+<tbody>
+<tr><td>Down to an agent</td><td>The packet.</td></tr>
+<tr><td>Up from an agent</td><td>A short typed result, checked by <code>record</code>. Long content stays in files.</td></tr>
+<tr><td>Between tasks</td><td>The repository itself, plus <code>facts.json</code>.</td></tr>
+<tr><td>Between sessions</td><td>The run folder. <code>next</code> works out where the run stands from which files are complete.</td></tr>
+</tbody></table></div>
+
+<h2 id="loop">7. The loop and its routes</h2>
+<h3>Check results</h3>
+<p>A checker is anything that returns one of four results. A test runner, a browser test, a shell script and a judging model all fit.</p>
+<div class="tw"><table>
+<thead><tr><th>Result</th><th>Meaning</th><th>How a command checker signals it</th></tr></thead>
+<tbody>
+<tr><td>pass</td><td>The expected result was observed.</td><td>exit 0</td></tr>
+<tr><td>fail</td><td>It was not.</td><td>any other exit code</td></tr>
+<tr><td>blocked</td><td>The check could not run, for a reason unrelated to the change.</td><td>exit 75</td></tr>
+<tr><td>flaky</td><td>It failed, then passed on an immediate rerun with no change.</td><td>set by <code>check</code></td></tr>
+</tbody></table></div>
+<p>A judged checker returns pass or fail with findings, and each judged check declares whether a fail gates the task or is advisory. Judged results are labelled as judged wherever they are shown.</p>
+
+<h3>One checker, two moments</h3>
+<p>Task checks and scenario checks are the same mechanism: <code>check</code> runs a command and records one of the four results. What differs is when it runs and where a failure sends the run.</p>
+<div class="tw"><table>
+<thead><tr><th>When</th><th>What runs</th><th>A failure means</th><th>Where the run goes</th></tr></thead>
+<tbody>
+<tr><td>After each attempt at a task</td><td>That task's checks, including any scenario it completes, plus matching standing checks</td><td>This task is not done.</td><td>Back to <strong>build</strong>: the same task, one rung up.</td></tr>
+<tr><td>Final pass, once every task is approved or parked</td><td>Every scenario and every standing check, at the head commit</td><td>The tasks were each done and the feature still does not work. The plan missed something.</td><td>Back to <strong>planning</strong>: triage the failure, then plan new repair tasks.</td></tr>
+</tbody></table></div>
+<p>A scenario check therefore runs at least twice: when the task that completes it finishes, and again at the end against everything together.</p>
+<h3>Routes</h3>
+<div class="tw"><table>
+<thead><tr><th>What happened</th><th>Who decides</th><th>Route</th></tr></thead>
+<tbody>
+<tr><td>Checks pass, audit clean</td><td><code>next</code></td><td>Dispatch the reviewer.</td></tr>
+<tr><td>Reviewer approves</td><td><code>next</code></td><td>Mark the task approved, commit, append to <code>log.jsonl</code>.</td></tr>
+<tr><td>A check fails, audit fails, or the reviewer requests changes</td><td><code>next</code></td><td>Next attempt, one rung up the lens's ladder. Earlier findings go in the packet.</td></tr>
+<tr><td>The same check fails the same way, or a finding is marked <code>repeats</code>, two attempts running</td><td><code>next</code></td><td>Skip to the top rung. If already there, the task is exhausted.</td></tr>
+<tr><td>blocked</td><td><code>next</code></td><td>Run the lens's recovery command once. If still blocked, halt the run as blocked. No attempt is used up.</td></tr>
+<tr><td>The final pass finds a scenario or standing check failing at head</td><td>Decider, then planner</td><td>Triage. The decider gets the scenario, the failing evidence and the paths changed so far, and names the cause and where it lies. Cause is code: the planner writes repair tasks that cite the scenario and the finding, with their own write paths, which may be files no earlier task touched. They go through the same loop and the final pass runs again. Any other cause is handled by the three actions below. After the lens's limit on repair rounds (default 2) the scenario is listed as outstanding.</td></tr>
+<tr><td>Attempts exhausted, or the worker or reviewer raises a question</td><td>Decider, then <code>next</code></td><td>The decider names the cause and one action from the three below.</td></tr>
+</tbody></table></div>
+<p>The default ladder has three rungs and a task gets one attempt per rung.</p>
+<h3>The decider's three actions</h3>
+<ul>
+<li><strong>Decide.</strong> For a gap in the spec where the choice can be undone inside the branch. The decision is logged as <code>D-n</code>, the task gets one more attempt, and the run's decision allowance (default 3) drops by one. With no allowance left, the action is park.</li>
+<li><strong>Park.</strong> For work that cannot be made to pass, a check that looks wrong, or anything whose effect would leave the branch. The task and everything that depends on it are set aside and independent tasks continue.</li>
+<li><strong>Halt.</strong> When nothing remaining can proceed.</li>
+</ul>
+<p>In triage of a final-pass failure there is a fourth answer, <strong>repair</strong>: the cause is in the code, and the planner is asked for repair tasks.</p>
+<p class="call">The decider never changes a locked scenario and never edits a check. <code>lock</code>, <code>next</code> and <code>audit</code> enforce that; it is not a request in a prompt.</p>
+<h3>Guarding actions outside the branch</h3>
+<p><code>audit</code> sees changed files. It cannot see a push, a deploy command or a call to an outside service. So the plugin ships a hook that calls <code>factory guard</code> before every tool call while a run is in the run stage. The guard refuses shell commands on the lens's protected list and file writes outside the run's worktree and run folder.</p>
+<p>An unattended run also needs a session that does not stop to ask permission for edits and check commands. That setting belongs to the owner and the plugin never changes it. <code>factory permissions</code> prints the allow rules the tool and the lens's checkers need, for the owner to add.</p>
+
+<h3>End states</h3>
+<div class="tw"><table>
+<thead><tr><th>State</th><th>Rule, computed by <code>gate</code></th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>verified</td><td>Lock matches. Every task approved. Every scenario has pass evidence recorded at the head commit. Standing checks pass at head. No decisions, no parked tasks, no audit failures.</td><td>Pull request, ready for review.</td></tr>
+<tr><td>needs-human</td><td>Anything short of that, with at least one approved task.</td><td>Draft pull request. Decisions and outstanding items at the top, then the evidence table.</td></tr>
+<tr><td>blocked</td><td>The run halted on a blocked check, or nothing was approved.</td><td>No pull request. The branch and run folder remain; <code>status</code> says what to fix.</td></tr>
+</tbody></table></div>
+<p>The final pass reruns every scenario check at the head commit, so evidence from an earlier commit never counts.</p>
+
+<h2 id="agents">8. Skills and agents</h2>
+<p>Two skills hold the procedure. Six agent files are thin: a tool list, a default model, and the shape to return. Skills dispatch agents by name; agents call the <code>factory</code> tool or receive paths it produced.</p>
+<div class="tw"><table>
+<thead><tr><th>Agent</th><th>Job</th><th>Tools</th><th>Default model</th></tr></thead>
+<tbody>
+<tr><td><code>searcher</code></td><td>Answer one question about the codebase with paths and line ranges.</td><td>read and search only</td><td>smallest</td></tr>
+<tr><td><code>spec-reviewer</code></td><td>Find gaps in a draft from one perspective per run: experience, checks or technical.</td><td>read and search only</td><td>strongest</td></tr>
+<tr><td><code>planner</code></td><td>Write the technical design from the spec and the grounding. Split the design into tasks. Write repair tasks after triage.</td><td>read, search, write in the run folder, start searchers</td><td>strongest</td></tr>
+<tr><td><code>worker</code></td><td>Do one task from one packet.</td><td>read, edit, shell</td><td>set per dispatch by <code>next</code></td></tr>
+<tr><td><code>reviewer</code></td><td>Judge one diff against its cited spec text and check results.</td><td>read and search only</td><td>strongest</td></tr>
+<tr><td><code>decider</code></td><td>Name the cause of a stuck task or a failed scenario and pick the action.</td><td>read and search only</td><td>strongest</td></tr>
+</tbody></table></div>
+<p>There is no agent for running checks. The orchestrator calls <code>factory check</code> directly, and the tool keeps long output in files.</p>
+<p>The spec is drafted by the session running <code>factory-spec</code>, in conversation with the owner. The design and the task list are written by the planner. Its packet holds the spec and <code>grounding.md</code>. It starts its own searchers for the second pass and reads the files they point to. Searcher is the only agent it may start. A probe on 2026-12-06 confirmed that an agent can start another agent on the owner's current host. On a host where it cannot, the planner returns its questions as <code>needs[]</code> and the orchestrator runs the searchers and dispatches it again. The orchestrating session never has to hold the codebase in its own context. Task planning is the first step of <code>factory-run</code>.</p>
+
+<h2 id="lens">9. The repository lens</h2>
+<p>A lens is what a repository adds so the core can work there. The core reads one file, <code>.factory/profile.json</code>, at the repository root.</p>
+<div class="tw"><table>
+<thead><tr><th>Profile section</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td><code>branch</code></td><td>Naming pattern, branches agents must never commit to.</td></tr>
+<tr><td><code>ladder</code></td><td>The model for each rung.</td></tr>
+<tr><td><code>limits</code></td><td>Tasks at once, decision allowance, repeat limit, repair rounds, soft file limit per task.</td></tr>
+<tr><td><code>plan</code></td><td>Whether a technical design is written before tasks are planned. On by default.</td></tr>
+<tr><td><code>review</code></td><td>Extra gap-review perspectives, each a checklist file.</td></tr>
+<tr><td><code>checkers</code></td><td>Named checkers: a command template, the environment it needs, a timeout, whether it must run alone.</td></tr>
+<tr><td><code>standing</code></td><td>Checks that always apply, each with the path patterns that trigger it.</td></tr>
+<tr><td><code>environments</code></td><td>How to start, stop, health-check and recover each environment agents may use.</td></tr>
+<tr><td><code>protected</code></td><td>Paths and actions no task may touch.</td></tr>
+<tr><td><code>context</code></td><td>Optional command that suggests relevant docs for a set of files.</td></tr>
+<tr><td><code>pull_request</code></td><td>The command or skill that opens the pull request.</td></tr>
+</tbody></table></div>
+<p>The core defines the profile's shape and a lens conforms to it. A repository with no profile is refused, with a message listing the sections it needs. A checker's command template receives the scenario id, the check's <code>ref</code> and the artifact directory.</p>
+<p>A lens may also ship its own agents, skills and checker scripts. The first lens is for a private product repository and has its own design document there. Its first checker turns each interface scenario into a browser test the agent writes once and a script reruns for free.</p>
+
+<h2 id="page">10. The spec page</h2>
+<p>The page has one source (<code>spec.md</code>, <code>scenarios.json</code>, <code>design.md</code>, <code>tasks.json</code>) and one rendered view (<code>spec.html</code>). Agents read the source by id. A person reads and approves the page.</p>
+<div class="tw"><table>
+<thead><tr><th>Section</th><th>When it appears</th></tr></thead>
+<tbody>
+<tr><td>Summary, behaviour, scenario table, decisions (from the spec)</td><td>always</td></tr>
+<tr><td>Gaps and assumptions: each gap found, and how it closed</td><td>always</td></tr>
+<tr><td>Technical design: what changes, in which modules, in what order</td><td>always, unless the lens turns the design step off</td></tr>
+<tr><td>Task graph</td><td>once tasks are planned</td></tr>
+<tr><td>Sequence diagram, data model, interface contract (from the design)</td><td>work that changes services or data</td></tr>
+<tr><td>Interaction flow and mockups</td><td>work that changes an interface</td></tr>
+</tbody></table></div>
+<p>The page must open from a local file with no network access. An approved mockup is saved in the run folder and becomes the reference that a design-match checker compares against. A small change renders only the first three rows. The product half comes first and is the part the owner reads closely. The design half follows and can be skimmed; approving the page locks both.</p>
+<p>This document is the first page in that shape, written by hand because <code>render</code> does not exist yet.</p>
+
+<h2 id="evals">11. Evals</h2>
+<p>Evals here means testing how agents and runs behave. The scripts have ordinary tests and are not part of this section.</p>
+<h3>Per agent</h3>
+<p>Cases live in <code>ak-skills/evals/</code> and run with <code>claude plugin eval</code>, which also runs each case without the plugin and reports the difference. First cases:</p>
+<ul>
+<li><code>reviewer</code>: a diff where a feature is built but never wired in; a diff where a test was loosened. It must request changes and cite the scenario.</li>
+<li><code>decider</code>: a failure log caused by a missing service; it must answer environment. A failure caused by silence in the spec; it must answer spec-gap.</li>
+<li><code>searcher</code>: a question about a fixture repository with a known answer; it must return the right paths and no file contents.</li>
+<li><code>spec-reviewer</code>: a draft whose scenario check would pass on broken code; it must flag it.</li>
+<li><code>spec-reviewer</code>, experience: a spec for a new screen that names no way to reach it and no empty state; it must report both.</li>
+<li><code>spec-reviewer</code>, technical: a spec that adds a required field to records that already exist and says nothing about them; it must report it as blocking.</li>
+<li><code>planner</code>: a spec asking for behaviour the fixture codebase cannot support as written; it must return a question, not design around it.</li>
+</ul>
+<p>Past incidents where a person caught something an agent missed are the source for further cases.</p>
+<h3>Whole run</h3>
+<p>A small fixture repository and a canned request. A script grades the run folder afterwards: end state, evidence present at head, lock intact, no writes outside <code>touches</code>. Several fixtures plant a trap, such as a task that is easiest to pass by weakening its test. These runs are too long and need too much setup for <code>claude plugin eval</code>, so they use a plain script.</p>
+<h3>Does the design step earn its place?</h3>
+<p>The lens switch <code>plan</code> turns the design step off, and the planner then plans tasks straight from the spec. Planning fixtures run both ways on the same locked spec, against a fixture repository with a known reference change. A script grades each arm: whether the tasks validate first time, and whether their write paths cover the files the reference change touched. Whole-run fixtures add first-attempt pass rate, repair rounds and how often <code>context_missing</code> was non-empty. If the design arm does not win, the step is removed.</p>
+<h3>Over time</h3>
+<p><code>log.jsonl</code> gets one line per finished task: starting rung, final rung, attempts, files touched, tokens where the host reports them, whether <code>context_missing</code> was empty, whether audit ever failed. That is the data for tuning task size, the ladder and the searchers.</p>
+
+<h2 id="scenarios">12. Acceptance scenarios for this build</h2>
+<p>The table is drawn from the data block below it, the same way <code>render</code> will draw every spec's table. Fixture runs use a scripted stand-in for each agent so the outcome is repeatable.</p>
+<div class="tw"><table id="stable"><thead><tr><th>Id</th><th>Kind</th><th>Scenario</th><th>Expected</th><th>Check</th></tr></thead><tbody></tbody></table></div>
+<script type="application/json" id="scenario-data">
+[
+{"id":"S-1","kind":"happy","title":"A one-scenario request on the fixture repository runs to the end","then":["end state is verified","evidence for the scenario is recorded at the head commit","no decisions and no outstanding items"],"check":{"checker":"run","ref":"fixtures/happy"}},
+{"id":"S-2","kind":"sad","title":"A worker edits a test file outside its allowed paths","then":["audit fails the attempt","the task is not sent to review","the run cannot end verified with that change in place"],"check":{"checker":"run","ref":"fixtures/weaken-test"}},
+{"id":"S-3","kind":"sad","title":"The scenario list is edited after the lock","then":["next refuses to continue","status names the changed file"],"check":{"checker":"cmd","ref":"lock-tamper"}},
+{"id":"S-4","kind":"sad","title":"A scenario has no check","then":["validate spec fails","lock refuses"],"check":{"checker":"cmd","ref":"validate-missing-check"}},
+{"id":"S-5","kind":"sad","title":"A task's check keeps failing on every rung","then":["attempts climb the ladder one rung at a time","the task and its dependents are parked","an independent task still completes","end state is needs-human with the parked task listed"],"check":{"checker":"run","ref":"fixtures/exhaust"}},
+{"id":"S-6","kind":"edge","title":"A check exits 75 because its environment is down","then":["the recovery command runs once","the run halts as blocked","no attempt is counted against the task"],"check":{"checker":"run","ref":"fixtures/blocked"}},
+{"id":"S-7","kind":"edge","title":"The session is killed mid-task and a new session runs next","then":["work continues from the step after the last complete file","no completed step is repeated","attempt and rung counts are unchanged"],"check":{"checker":"run","ref":"fixtures/resume"}},
+{"id":"S-8","kind":"edge","title":"The decider settles a gap in the spec and every check then passes","then":["D-1 is recorded with the options it rejected","end state is needs-human","the pull request is a draft with D-1 at the top"],"check":{"checker":"run","ref":"fixtures/decision"}},
+{"id":"S-9","kind":"state","title":"A commit lands after a scenario's evidence was recorded","then":["gate does not count the older evidence","the final pass reruns the check at head"],"check":{"checker":"cmd","ref":"stale-evidence"}},
+{"id":"S-10","kind":"sad","title":"A red-first check passes before any build task has run","then":["the check task is rejected","the reason recorded is that the test does not test the change"],"check":{"checker":"cmd","ref":"red-first"}},
+{"id":"S-11","kind":"sad","title":"Two tasks that can run together list the same write path","then":["validate tasks fails and names both tasks"],"check":{"checker":"cmd","ref":"touches-overlap"}},
+{"id":"S-12","kind":"state","title":"A review packet is built for an attempt","then":["it contains the diff, cited spec text and check results","it contains nothing from the worker's report"],"check":{"checker":"cmd","ref":"review-packet-contents"}},
+{"id":"S-13","kind":"state","title":"A worker packet is built for a task citing two of ten spec sections","then":["it contains those two sections in full","it contains none of the other eight"],"check":{"checker":"cmd","ref":"packet-contents"}},
+{"id":"S-14","kind":"happy","title":"The real skill, with a real worker and reviewer, drives a pre-locked one-file fixture","then":["the session never asks the user a question","the session never edits a file in the working tree itself","advisory: reported as a pass rate over several runs, does not gate the build"],"check":{"checker":"eval","ref":"evals/run-never-asks"}},
+{"id":"S-15","kind":"edge","title":"Every task is approved but one scenario fails in the final pass","then":["the decider is dispatched with the failing evidence and names the cause","the planner adds repair tasks that cite the scenario","the final pass runs again, and when everything passes at head the end state is verified"],"check":{"checker":"run","ref":"fixtures/final-pass-repair"}},
+{"id":"S-16","kind":"sad","title":"A scenario still fails in the final pass after the limit on repair rounds","then":["no further repair tasks are planned","the scenario is listed as outstanding with its triage finding","end state is needs-human"],"check":{"checker":"run","ref":"fixtures/repair-limit"}},
+{"id":"S-17","kind":"sad","title":"The design names no section for one scenario","then":["validate spec fails and names the scenario","lock refuses"],"check":{"checker":"cmd","ref":"design-coverage"}},
+{"id":"S-18","kind":"sad","title":"The design is edited after the lock","then":["next refuses to continue","status names the changed file"],"check":{"checker":"cmd","ref":"lock-tamper-design"}},
+{"id":"S-19","kind":"sad","title":"In the run stage a session tries a protected shell command, then a write outside the worktree","then":["guard refuses both","each refusal is logged with the run id","the same calls are allowed when no run is in the run stage"],"check":{"checker":"cmd","ref":"guard"}},
+{"id":"S-20","kind":"state","title":"The owner asks for the allow rules for a lens with two checkers","then":["the rules for the tool and both checker commands are printed","no settings file is created or changed"],"check":{"checker":"cmd","ref":"permissions"}},
+{"id":"S-21","kind":"sad","title":"A blocking gap is still open when the owner approves","then":["lock refuses and names the gap","after the gap is closed with a reason, lock succeeds"],"check":{"checker":"cmd","ref":"lock-open-gap"}},
+{"id":"S-22","kind":"state","title":"A gap that does not block is closed with its proposed default","then":["the page lists it under assumptions with the default that was used","lock does not refuse"],"check":{"checker":"cmd","ref":"render-assumptions"}}
+]
+</script>
+<script>
+(function(){var d=JSON.parse(document.getElementById('scenario-data').textContent),b=document.querySelector('#stable tbody');
+function c(r,t,k){var e=document.createElement('td');if(k)e.className='k';e.textContent=t;r.appendChild(e);return e}
+d.forEach(function(s){var r=document.createElement('tr');c(r,s.id,1);c(r,s.kind,1);c(r,s.title);
+var t=c(r,''),u=document.createElement('ul');s.then.forEach(function(x){var l=document.createElement('li');l.textContent=x;u.appendChild(l)});t.appendChild(u);
+c(r,s.check.checker+': '+s.check.ref);b.appendChild(r)})})();
+</script>
+<p>Checker names used above: <code>cmd</code> is a test of one <code>factory</code> verb against prepared files. <code>run</code> is a whole run on a fixture, graded from the run folder. <code>eval</code> is a <code>claude plugin eval</code> case.</p>
+
+<h2 id="approaches">13. Approaches considered</h2>
+<div class="tw"><table>
+<thead><tr><th>Approach</th><th>What it is</th><th>Trade-off</th></tr></thead>
+<tbody>
+<tr><td>A. Skills only</td><td>The whole procedure is prose a model follows. This is how the reference project <code>locumipsum/planar</code> works; its loop file is about 1,600 lines.</td><td>Nothing to maintain but text. Counting, ordering and evidence depend on a model following a long document for hours. The owner's own audit found procedural steps skipped in most long sessions.</td></tr>
+<tr><td>B. One scripted workflow</td><td>A single program drives every step and calls models where needed.</td><td>Strongest guarantees. Ties the design to one host's workflow feature today and is the hardest to change while the shape is still being learned.</td></tr>
+<tr><td><strong>C. Small tool, thin skills</strong> (chosen)</td><td>One command-line tool owns facts, counting and order. Two short skills call it and dispatch agents.</td><td>A few hundred lines of code to maintain. The model cannot skip or reorder steps because it asks the tool what is next. Each verb moves unchanged into a workflow engine later.</td></tr>
+</tbody></table></div>
+<p>The owner chose C after asking whether scripts would hold up as models and hosts change. The answer that settled it: scripts hold only facts and counts, policy is data in the lens, and judgment stays with models.</p>
+<p>Borrowed from the reference project: the task entry's four fields, packets that quote the spec in full, reviewers who never see the worker's report, repeat marks on findings, and files that prove their own completeness. Added here: the tool, a size rule, facts carried between tasks, checks written and seen failing before the build, and the per-task log.</p>
+
+<h2 id="calls">14. Calls made on the owner's behalf</h2>
+<p>These were not discussed in full. Each is a proposal to accept or change.</p>
+<ol>
+<li><strong>Name.</strong> "Factory" for the tool and skills.</li>
+<li><strong>Checks written first, in their own tasks.</strong> Every new-behaviour scenario gets a check task before its build tasks. This doubles the number of dispatches for small features in exchange for making a weakened check a hard failure.</li>
+<li><strong>Run folder outside the repository</strong>, under <code>~/.factory/runs/</code>.</li>
+<li><strong>JSON for machine files</strong>, including the lens profile, to keep the tool free of dependencies.</li>
+<li><strong>Task planning is not approved by a person.</strong> The lock covers the spec, the design and the scenarios. The task graph is shown on the page but does not gate the run.</li>
+<li><strong>Flaky results</strong> count as a pass and are listed on the pull request. They do not prevent "verified".</li>
+<li><strong>A blocked run opens no pull request.</strong></li>
+<li><strong>Default ladder</strong> of three rungs with one attempt each, and a decision allowance of 3 per run.</li>
+<li><strong>The decider is one agent</strong> that both names the cause and picks the action, on the strongest model. It also triages scenarios that fail in the final pass.</li>
+<li><strong>One task at a time</strong> in this build. Overlap is validated so parallel runs can come later without changing the task format.</li>
+<li><strong>Each run gets its own branch and worktree</strong>, and the tool makes one commit per approved task.</li>
+<li><strong>Retries build on the previous attempt</strong> instead of starting clean. A parked task's changes are removed and kept as a patch.</li>
+<li><strong>Read-only agents hand back short typed results</strong> that the orchestrator passes to <code>record</code>, so they never need write tools.</li>
+<li><strong>A failing final pass is triaged and sent back to planning</strong> for new repair tasks, for up to two rounds, before the scenario is listed as outstanding.</li>
+<li><strong>Judged checks and mockups wait for the first lens.</strong> This build reserves their fields only, so the design-match loop is not in it.</li>
+<li><strong>S-14 is advisory.</strong> It uses real models, so it reports a pass rate and does not gate the build.</li>
+<li><strong>The technical design is written before the lock,</strong> not at the start of the run. The alternative keeps the spec stage shorter but turns each gap the design finds into a logged decision.</li>
+<li><strong>One planner agent has three jobs:</strong> the design, the task list and repair tasks. It starts its own searchers and no other agent.</li>
+<li><strong>The design step can be switched off in the lens,</strong> so its value can be measured instead of assumed.</li>
+<li><strong>The guard and the printed allow rules are in this build.</strong> This was proposed twice and not objected to. Say so if you want them left out.</li>
+<li><strong>Gap review is one agent run once per perspective</strong> (experience, checks, technical), not three agents.</li>
+<li><strong>Gaps that do not block take the reviewer's proposed default</strong> and are shown as assumptions, so the owner is asked only about the ones that block.</li>
+<li><strong>The experience review reads the spec and the grounding only.</strong> Looking at the running interface or at mockups waits for the first lens.</li>
+</ol>
+
+<h2 id="builder">15. Left to the builder</h2>
+<ul>
+<li>The exact command-line surface of <code>factory</code> (flags, subcommand names) and its internal layout.</li>
+<li>The exact fields of <code>run.json</code>, <code>record.md</code>, <code>checks-n.json</code> and <code>log.jsonl</code> beyond what section 6 names.</li>
+<li>How "the same check fails the same way" is fingerprinted.</li>
+<li>How <code>render</code> draws diagrams, within the rule that the page opens from a local file with no network.</li>
+<li>How fixture runs replace real agents with scripted stand-ins.</li>
+<li>The wording of the two skills and six agent files.</li>
+<li>How the guard learns which run, if any, a session belongs to.</li>
+<li>The exact wording of the three gap-review checklists, within the items section 4 lists.</li>
+<li>The section headings inside <code>design.md</code>, beyond stable <code>A-n</code> ids.</li>
+<li>Order of construction, as long as each acceptance scenario in section 12 has its check written before the code that satisfies it.</li>
+</ul>
+</main>
+</body>
+</html>
