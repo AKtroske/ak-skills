@@ -10,7 +10,7 @@ export function factoryHome() {
 }
 
 function slugOf(request) {
-  return request.toLowerCase().split(/\s+/).map((w) => w.replace(/[^a-z0-9]/g, '')).filter(Boolean).slice(0, 4).join('-') || 'run';
+  return request.toLowerCase().split(/\s+/).slice(0, 4).map((w) => w.replace(/[^a-z0-9]/g, '')).filter(Boolean).join('-') || 'run';
 }
 
 function stamp(d) {
@@ -18,10 +18,9 @@ function stamp(d) {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 }
 
-export function createRun({ cwd, request }) {
+export function createRun({ cwd, request, now = new Date() }) {
   const repoRoot = git(cwd, 'rev-parse', '--show-toplevel');
   const repo = basename(repoRoot);
-  const now = new Date();
   const base = `${stamp(now)}-${slugOf(request)}`;
   const parent = join(factoryHome(), 'runs', repo);
   mkdirSync(parent, { recursive: true });

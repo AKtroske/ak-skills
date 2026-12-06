@@ -1,7 +1,13 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { git } from './lib/git.mjs';
 import { loadProfile } from './lib/profile.mjs';
 import { createRun } from './lib/runs.mjs';
+
+// Flags that take no value. A value flag always consumes the next argument,
+// even when that argument starts with `--`.
+export const BOOLEAN_FLAGS = new Set([]);
 
 export function parseArgs(argv) {
   const flags = {};
@@ -9,9 +15,10 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
+      const name = a.slice(2);
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) flags[a.slice(2)] = true;
-      else { flags[a.slice(2)] = next; i++; }
+      if (BOOLEAN_FLAGS.has(name) || next === undefined) flags[name] = true;
+      else { flags[name] = next; i++; }
     } else positionals.push(a);
   }
   return { flags, positionals };
@@ -41,4 +48,8 @@ function main() {
   }
 }
 
-main();
+function isEntryScript() {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isEntryScript()) main();

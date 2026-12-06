@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { tmpRepo, factory, BASE_PROFILE } from './helpers.mjs';
 import { readJson, writeJsonAtomic, proseComplete } from '../lib/fsx.mjs';
 import { git, head } from '../lib/git.mjs';
-import { loadProfile } from '../lib/profile.mjs';
+import { loadProfile, ProfileError, profilePath } from '../lib/profile.mjs';
+import { createRun, resolveRun, loadRun, saveRun, factoryHome } from '../lib/runs.mjs';
+import { parseArgs } from '../cli.mjs';
 
 test('init refuses a repository with no profile and names every required section', () => {
   const repo = tmpRepo({ 'a.txt': 'x' }, null);
@@ -32,12 +34,60 @@ test('init creates the run folder outside the repository and records the base', 
 
 test('two inits in the same second get different run ids', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
-  const a = factory(['init', '--request', 'same request here'], { cwd: repo });
-  const b = factory(['init', '--request', 'same request here'], { cwd: repo });
-  assert.equal(a.code, 0);
-  assert.equal(b.code, 0);
-  assert.notEqual(a.json.run_id, b.json.run_id);
-  assert.notEqual(a.json.run_dir, b.json.run_dir);
+  const now = new Date('2026-01-02T03:04:05Z');
+  const a = createRun({ cwd: repo, request: 'same request here', now });
+  const b = createRun({ cwd: repo, request: 'same request here', now });
+  const c = createRun({ cwd: repo, request: 'same request here', now });
+  assert.equal(a.runId, '20260102-030405-same-request-here');
+  assert.equal(b.runId, `${a.runId}-2`);
+  assert.equal(c.runId, `${a.runId}-3`);
+  assert.notEqual(a.runDir, b.runDir);
+});
+
+test('slug takes the first four words, then drops empties', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const r = createRun({ cwd: repo, request: 'add - a thing now', now: new Date('2026-01-02T03:04:05Z') });
+  assert.equal(r.runId, '20260102-030405-add-a-thing');
+});
+
+test('parseArgs: a value flag takes the next argument even when it starts with --', () => {
+  const { flags, positionals } = parseArgs(['x', '--reason', '--force was used', '--run', 'r1', '--tail']);
+  assert.deepEqual(positionals, ['x']);
+  assert.deepEqual(flags, { reason: '--force was used', run: 'r1', tail: true });
+});
+
+test('resolveRun finds a run by id, by path, by FACTORY_RUN, and reports not found', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runId, runDir } = createRun({ cwd: repo, request: 'resolve me' });
+  assert.equal(resolveRun(runId), runDir);
+  assert.equal(resolveRun(runDir), runDir);
+  const prev = process.env.FACTORY_RUN;
+  process.env.FACTORY_RUN = runId;
+  try { assert.equal(resolveRun(undefined), runDir); } finally {
+    if (prev === undefined) delete process.env.FACTORY_RUN; else process.env.FACTORY_RUN = prev;
+  }
+  assert.throws(() => resolveRun('no-such-run'), /run not found/);
+  assert.throws(() => resolveRun(join(factoryHome(), 'nowhere/x')), /no run at/);
+});
+
+test('loadRun and saveRun round trip', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const { runDir } = createRun({ cwd: repo, request: 'round trip' });
+  const run = loadRun(runDir);
+  saveRun(runDir, { ...run, stage: 'locked', extra: { a: 1 } });
+  const back = loadRun(runDir);
+  assert.equal(back.stage, 'locked');
+  assert.deepEqual(back.extra, { a: 1 });
+  assert.equal(back.run_id, run.run_id);
+});
+
+test('a profile that is invalid JSON, or has only some sections, raises ProfileError', () => {
+  const bad = tmpRepo({}, null);
+  mkdirSync(join(bad, '.factory'), { recursive: true });
+  writeFileSync(profilePath(bad), '{ not json');
+  assert.throws(() => loadProfile(bad), (e) => e instanceof ProfileError && /not valid JSON/.test(e.message));
+  const partial = tmpRepo({}, { branch: BASE_PROFILE.branch, ladder: BASE_PROFILE.ladder });
+  assert.throws(() => loadProfile(partial), (e) => e instanceof ProfileError && e.missing.includes('checkers') && !e.missing.includes('branch'));
 });
 
 test('writeJsonAtomic leaves no temp file; proseComplete needs a final status line', () => {
