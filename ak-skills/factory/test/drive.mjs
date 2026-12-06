@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,13 +114,22 @@ function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null }, 
       const result = stand({
         task: action.task, attempt: action.attempt, packet: action.packet, worktree: worktreeOf(), runDir, ...describe(action, action.packet),
       });
-      const input = result === undefined ? '' : typeof result === 'string' ? result : JSON.stringify(result);
-      r = shell(action.after, { cwd: repo, home, input });
+      // As the skill does: a recorded reply is written, unchanged, to the file the action names,
+      // and `after` reads it from there. Nothing goes to stdin.
+      if (action.reply_file) {
+        if (!action.after.includes(' --from ')) throw new Error(`after does not read reply_file: ${action.after}`);
+        mkdirSync(dirname(action.reply_file), { recursive: true });
+        writeFileSync(action.reply_file, result === undefined ? '' : typeof result === 'string' ? result : JSON.stringify(result));
+      }
+      r = shell(action.after, { cwd: repo, home });
     } else if (action.action === 'exec') {
       r = shell(action.command, { cwd: repo, home, timeoutS: action.timeout_s });
     } else throw new Error(`unknown action ${JSON.stringify(action)}`);
     checkExit(action.action === 'dispatch' ? action.after : action.command, r);
     if (!r.json) throw new Error(`${action.action} printed no JSON (exit ${r.code}): ${r.stderr}`);
+    // The gate renders the run page; a page it could not render fails the fixture.
+    if (r.json.render_error !== undefined) throw new Error(`${action.command} could not render the page: ${r.json.render_error}`);
+    if (action.action === 'exec' && /^factory gate /.test(action.command) && !existsSync(join(runDir, 'spec.html'))) throw new Error('the gate wrote no spec.html');
     // Every state-changing verb names the next action; ask only when it could not.
     action = r.json.next ?? ask();
   }

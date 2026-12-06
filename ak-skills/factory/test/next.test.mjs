@@ -632,3 +632,39 @@ test('a halt triage and a failed round at the repair limit also list untriaged f
   assert.match(nextAction(b.runDir).command, /^factory gate /);
   assert.deepEqual(readJ(join(b.runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: null, where: [], text: 'not triaged' }]);
 });
+
+test('a dispatch whose reply is recorded names a reply_file in replies/ and its after reads that file', () => {
+  const quoted = (p) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p}'`);
+  const { runDir } = setup();
+  // worker: no reply to record
+  const w = nextAction(runDir);
+  assert.equal(w.agent, 'worker');
+  assert.equal('reply_file' in w, false);
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  const r = nextAction(runDir);
+  assert.equal(r.agent, 'reviewer');
+  assert.equal(r.reply_file, join(runDir, 'replies', 'reviewer-T-001-1.json'));
+  assert.ok(r.after.endsWith(` --from ${quoted(r.reply_file)}`), r.after);
+  // the decider, for a stuck task and for a triage
+  const s = setup([task('T-001', { touches: ['src/'], start: 3 })]);
+  fakeAttempt(s.runDir, 'T-001', 1, { rung: 3, report: true, checks: 'fail' });
+  const d = nextAction(s.runDir);
+  assert.equal(d.agent, 'decider');
+  assert.equal(d.reply_file, join(s.runDir, 'replies', 'decider-T-001-1.json'));
+  assert.ok(d.after.endsWith(` --from ${quoted(d.reply_file)}`), d.after);
+  const t = setup();
+  done(t.runDir, 'T-001');
+  putJson(join(t.runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  const tr = nextAction(t.runDir);
+  assert.equal(tr.reply_file, join(t.runDir, 'replies', 'decider-triage-1.json'));
+  assert.match(tr.after, /record triage --round 1 --run .* --from /);
+});
+
+test('the planner of the run stage has no reply_file: its after validates the file it wrote', () => {
+  const repo = tmpRepo();
+  const runDir = seedRun(repo, LOCKED);
+  assert.equal(factory(['start', '--run', runDir]).code, 0);
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.equal('reply_file' in a, false);
+});

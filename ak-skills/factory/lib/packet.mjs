@@ -235,21 +235,22 @@ function contextFiles(runDir, root, mode, round) {
   return repoFiles(root, tokens);
 }
 
-// The file a context command's output is cached in: one per command and path list.
-export function contextCacheName(cmd, files) {
-  const key = createHash('sha256').update(JSON.stringify([cmd, [...files].sort()])).digest('hex').slice(0, 16);
+// The file a context command's output is cached in: one per command, path list, directory the
+// command runs in and planner mode. A repair packet looks again after the build changed files.
+export function contextCacheName(cmd, files, cwd, mode) {
+  const key = createHash('sha256').update(JSON.stringify([cmd, [...files].sort(), cwd, mode])).digest('hex').slice(0, 16);
   return `context-${key}.md`;
 }
 
 // Runs the profile's context command from `cwd` with each file as its own argument, and returns
 // the section body: what it printed, or, when it failed, its exit code and the last lines it
 // printed. The packet is built either way. With no files the command is not run. A body from a
-// run that succeeded is cached in the run folder, keyed by the command and the path list, and a
+// run that succeeded is cached in the run folder, keyed as `contextCacheName` says, and a
 // later build with the same key reuses it; a failure is not cached, so the next build runs the
 // command again. The command's raw output goes through a temporary file.
-function repositoryContext(runDir, cmd, cwd, files) {
+function repositoryContext(runDir, mode, cmd, cwd, files) {
   if (!files.length) return 'There were no files to look up, so the context command was not run.';
-  const cache = join(runDir, contextCacheName(cmd, files));
+  const cache = join(runDir, contextCacheName(cmd, files, cwd, mode));
   if (existsSync(cache)) return readFileSync(cache, 'utf8');
   const given = files.slice(0, CONTEXT_PATH_LIMIT);
   const head = files.length > given.length
@@ -323,7 +324,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     // where earlier tasks of the run have already added and changed files.
     const where = mode !== 'design' && run.worktree ? run.worktree : run.repo_root;
     const files = contextFiles(runDir, where, mode, extra.round);
-    parts.push(section('Repository context', repositoryContext(runDir, profile.context, where, files)));
+    parts.push(section('Repository context', repositoryContext(runDir, mode, profile.context, where, files)));
   }
   parts.push(section('Return', `When done, return JSON in this shape:\n\n${fence(PLANNER, 'json')}`));
   const path = at(`${name}.md`);

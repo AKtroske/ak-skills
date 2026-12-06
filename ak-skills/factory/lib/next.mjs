@@ -28,6 +28,16 @@ function dispatch(agent, model, packet, task, attempt, after) {
   return { action: 'dispatch', agent, model, packet, task, attempt, after };
 }
 
+// A dispatch whose agent returns its result as a reply. The session writes the reply, unchanged,
+// to `reply_file`, and `after` records it from there: agent text never passes through a shell
+// command line, where the guard would read it as commands. The name is fixed by what the reply
+// is for, so the same dispatch always names the same file.
+function dispatchForReply(runDir, agent, model, packet, task, attempt, name, recordWords) {
+  const replyFile = join(runDir, 'replies', name);
+  const after = `${factoryCmd(runDir, ...recordWords)} --from ${quote(replyFile)}`;
+  return { ...dispatch(agent, model, packet, task, attempt, after), reply_file: replyFile };
+}
+
 function halt(runDir, reason, detail) {
   saveRun(runDir, { ...loadRun(runDir), halt: { reason, detail } });
   return gate(runDir);
@@ -140,7 +150,7 @@ function workerAt(runDir, c, task, attempt, rung, note) {
 
 function deciderStuck(runDir, c, task, attempt) {
   const packet = buildDeciderPacket(runDir, { kind: 'stuck', taskId: task.id });
-  return dispatch('decider', c.profile.models.strong, packet, task.id, attempt, factoryCmd(runDir, 'record', 'decision', '--task', task.id));
+  return dispatchForReply(runDir, 'decider', c.profile.models.strong, packet, task.id, attempt, `decider-${task.id}-${attempt}.json`, ['record', 'decision', '--task', task.id]);
 }
 
 function parkAction(runDir, id, reason) {
@@ -195,7 +205,7 @@ function taskAction(runDir, c, task) {
       if (stale(loadRun(runDir), checks)) return recheck();
       if (!review) {
         const packet = buildReviewPacket(runDir, task.id, k);
-        return dispatch('reviewer', c.profile.models.strong, packet, task.id, k, factoryCmd(runDir, 'record', 'review', '--task', task.id, '--attempt', k));
+        return dispatchForReply(runDir, 'reviewer', c.profile.models.strong, packet, task.id, k, `reviewer-${task.id}-${k}.json`, ['record', 'review', '--task', task.id, '--attempt', k]);
       }
       return execAction(factoryCmd(runDir, 'commit', task.id));
     }
@@ -283,7 +293,7 @@ function finalStep(runDir, c, t, parked) {
   if (failing.length && failing.every((id) => parked.some((p) => p.scenario === id))) return step(gate(runDir));
   if (t < c.profile.limits.repair_rounds) {
     const packet = buildDeciderPacket(runDir, { kind: 'triage', round: r });
-    return step(dispatch('decider', c.profile.models.strong, packet, null, null, factoryCmd(runDir, 'record', 'triage', '--round', r)));
+    return step(dispatchForReply(runDir, 'decider', c.profile.models.strong, packet, null, null, `decider-triage-${r}.json`, ['record', 'triage', '--round', r]));
   }
   return step(gate(runDir), r);
 }

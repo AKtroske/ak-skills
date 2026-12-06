@@ -319,7 +319,7 @@ test('hooks.json matches Bash, Write, Edit, NotebookEdit and Agent and runs the 
 test('every file the CLI writes into a run folder is factory-owned or one an agent writes', () => {
   const r = drive(happy);
   try {
-    const agentWritten = [/^request\.md$/, /^spec\.md$/, /^scenarios\.json$/, /^design\.md$/, /^tasks\.json$/, /^tasks\/T-\d+\/report-\d+\.json$/, /^tasks\/T-\d+\/(worker|reviewer)[^/]*$/];
+    const agentWritten = [/^request\.md$/, /^spec\.md$/, /^scenarios\.json$/, /^design\.md$/, /^tasks\.json$/, /^tasks\/T-\d+\/report-\d+\.json$/, /^tasks\/T-\d+\/(worker|reviewer)[^/]*$/, /^replies\/[\w.-]+\.json$/];
     const files = readdirSync(r.runDir, { recursive: true }).filter((f) => !lstatSync(join(r.runDir, f)).isDirectory());
     const stray = files.filter((f) => !isFactoryOwned(f) && !agentWritten.some((re) => re.test(f)));
     assert.deepEqual(stray, []);
@@ -432,4 +432,16 @@ test('a readable run.json that is not an object with a stage is treated like an 
     denied(g(bash(session, 'ls')), /^guard error: /);
     assert.equal(readFileSync(file, 'utf8'), before, body);
   }
+});
+
+test('the session writes an agent reply to replies/ and records it with --from, whatever the reply says', () => {
+  const { runDir, session } = bound();
+  const file = join(runDir, 'replies', 'reviewer-T-001-1.json');
+  assert.equal(isFactoryOwned('replies/reviewer-T-001-1.json'), false);
+  allowed(g(write(session, file)));
+  // The reply text never reaches the command line, so text the guard would refuse as a command
+  // cannot get the record refused.
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `{"verdict": "approve", "findings": [], "question": "gh repo -> ${runDir}/tasks/T-001/x.md"}\n`);
+  allowed(g(bash(session, `factory record review --task T-001 --attempt 1 --run ${runDir} --from ${file}`)));
 });

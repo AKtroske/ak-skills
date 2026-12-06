@@ -432,3 +432,21 @@ test('tasks and repair packets look paths up in the worktree and run the command
   assert.deepEqual(argsOf(designText), ['only-root.js']);
   assert.ok(contextOf(designText).includes(realpathSync(root)));
 });
+
+test('the context cache key includes the directory and the mode', () => {
+  const counter = join(mkdtempSync(join(tmpdir(), 'ctx-count-')), 'n');
+  const r = setup({ profile: counting(counter) });
+  const root = loadRun(r.runDir).repo_root;
+  put(root, 'same.js', 'x\n');
+  put(r.worktree, 'same.js', 'x\n');
+  put(r.runDir, 'grounding.md', '- `same.js` it\n');
+  put(r.runDir, 'design.md', '# Design\n\n## A-1 One\nServes: S-1\nFiles: same.js\n\nstatus: complete\n');
+  buildPlannerPacket(r.runDir, 'design');
+  buildPlannerPacket(r.runDir, 'tasks');
+  assert.equal(runs(counter), 2, 'design (repository) and tasks (worktree) are separate keys');
+  putJson(r.runDir, 'final/triage-1.json', { items: [{ scenario: 'S-1', cause: 'code', action: 'repair', where: [], text: 't' }] });
+  buildPlannerPacket(r.runDir, 'repair', { round: 1 });
+  assert.equal(runs(counter), 3, 'repair is its own key even with the same paths and directory');
+  buildPlannerPacket(r.runDir, 'tasks');
+  assert.equal(runs(counter), 3);
+});
