@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { devNull } from 'node:os';
@@ -10,6 +10,7 @@ import { loadScenarios } from './spec.mjs';
 import { auditTask } from './audit.mjs';
 import { changedFiles, head } from './git.mjs';
 import { writeJsonAtomic } from './fsx.mjs';
+import { verifyLock } from './lock.mjs';
 
 const ENV_COMMAND_LIMIT_S = 120;
 const BLOCKED_EXIT = 75;
@@ -17,8 +18,9 @@ const BLOCKED_EXIT = 75;
 // ---- Process handling ----
 
 // Runs `sh -c cmd` in its own process group with output going straight to a file.
-// The whole group is killed on timeout and again afterwards, so nothing is left behind.
-function execShell(cmd, { cwd, logPath, append = false, timeoutS }) {
+// The whole group is killed on timeout and, unless killGroupAfter is false (environment
+// commands may leave a server running), again afterwards, so nothing is left behind.
+function execShell(cmd, { cwd, logPath, append = false, timeoutS, killGroupAfter = true }) {
   if (logPath) mkdirSync(dirname(logPath), { recursive: true });
   const fd = openSync(logPath ?? devNull, append ? 'a' : 'w');
   const started = Date.now();
@@ -30,8 +32,8 @@ function execShell(cmd, { cwd, logPath, append = false, timeoutS }) {
   } finally {
     closeSync(fd);
   }
-  if (r.pid) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* group already gone */ } }
   const timedOut = r.error?.code === 'ETIMEDOUT';
+  if (r.pid && (killGroupAfter || timedOut)) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* group already gone */ } }
   return { exit: timedOut ? -1 : (r.status ?? -1), timedOut, ms: Date.now() - started };
 }
 
@@ -55,8 +57,14 @@ export function tailLines(path, n = 20) {
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 
 export function fingerprint(id, exit, output, worktree = null) {
-  let text = output.split('\n').slice(-20).join('\n');
-  if (worktree) text = text.replaceAll(worktree, '<wt>');
+  const lines = output.split('\n');
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  let text = lines.slice(-20).join('\n');
+  if (worktree) {
+    const paths = new Set([worktree]);
+    try { paths.add(realpathSync(worktree)); } catch { /* worktree gone */ }
+    for (const p of [...paths].sort((a, b) => b.length - a.length)) text = text.replaceAll(p, '<wt>');
+  }
   text = text.replace(/\d+/g, '#');
   return sha1(`${id}\n${exit}\n${text}`);
 }
@@ -68,7 +76,7 @@ function environmentHealthy(profile, name, ctx) {
   const cache = ctx.envs;
   if (cache?.has(name)) return cache.get(name);
   const env = profile.environments?.[name];
-  const run = (cmd) => execShell(cmd, { cwd: ctx.worktree, timeoutS: ENV_COMMAND_LIMIT_S }).exit === 0;
+  const run = (cmd) => execShell(cmd, { cwd: ctx.worktree, timeoutS: ENV_COMMAND_LIMIT_S, killGroupAfter: false }).exit === 0;
   let ok = true;
   if (env?.health) {
     ok = run(env.health);
@@ -101,6 +109,7 @@ export function runChecker(profile, check, ctx) {
     return finish({ result: 'fail', reason: 'unknown-checker' }, null, `no checker named ${check.checker}`);
   }
   if (def.env && !environmentHealthy(profile, def.env, ctx)) {
+    if (logPath) { mkdirSync(dirname(logPath), { recursive: true }); writeFileSync(logPath, `environment ${def.env} is unhealthy; check not run\n`); }
     return finish({ result: 'blocked', reason: 'environment-unhealthy' }, null, `environment ${def.env} is unhealthy`);
   }
   if (artifactsDir) mkdirSync(artifactsDir, { recursive: true });
@@ -119,7 +128,7 @@ export function runChecker(profile, check, ctx) {
   if (cur.result === 'blocked') {
     const recover = def.env ? profile.environments?.[def.env]?.recover : '';
     if (recover) {
-      execShell(recover, { cwd: worktree, timeoutS: ENV_COMMAND_LIMIT_S });
+      execShell(recover, { cwd: worktree, timeoutS: ENV_COMMAND_LIMIT_S, killGroupAfter: false });
       cur = once();
       ms += cur.run.ms;
     }
@@ -175,7 +184,7 @@ function runList(runDir, profile, worktree, items, logDir, envs, state) {
   return items.map(({ check, expect }) => {
     const r = runChecker(profile, check, {
       worktree, envs, expect,
-      artifactsDir: join(runDir, 'evidence', check.id),
+      artifactsDir: check.scenario ? join(runDir, 'evidence', check.id) : join(logDir, `${check.id}.artifacts`),
       logPath: join(logDir, `${check.id}.log`),
     });
     if (check.scenario) writeEvidence(runDir, check.id, r, state);
@@ -183,7 +192,13 @@ function runList(runDir, profile, worktree, items, logDir, envs, state) {
   });
 }
 
+function requireLock(runDir) {
+  const lock = verifyLock(runDir);
+  if (!lock.ok) throw new Error(`locked files changed since the lock: ${lock.changed.join(', ')}; nothing was run`);
+}
+
 export function checkTask(runDir, taskId, attempt) {
+  requireLock(runDir);
   const run = loadRun(runDir);
   const profile = loadProfile(run.repo_root);
   const file = loadTasks(runDir);
@@ -223,6 +238,7 @@ export function checkTask(runDir, taskId, attempt) {
 }
 
 export function checkFinal(runDir, round) {
+  requireLock(runDir);
   const run = loadRun(runDir);
   const profile = loadProfile(run.repo_root);
   const worktree = run.worktree;

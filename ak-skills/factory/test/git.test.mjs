@@ -127,7 +127,6 @@ test('createWorktree reuses an existing branch that holds task commits on top of
 test('createWorktree refuses an existing branch that does not contain the base commit', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const runDir = seedRun(repo, { ...LOCKED, tasks: T });
-  const base = loadRun(runDir).base_commit;
   sh(repo, 'checkout', '-q', '--orphan', 'other');
   put(repo, 'z.txt'); sh(repo, 'add', '-A'); sh(repo, 'commit', '-q', '-m', 'unrelated');
   const branch = `factory/${loadRun(runDir).run_id}`;
@@ -136,7 +135,6 @@ test('createWorktree refuses an existing branch that does not contain the base c
   const r = factory(['start', '--run', runDir]);
   assert.equal(r.code, 1);
   assert.ok(r.stderr.includes(branch), r.stderr);
-  assert.notEqual(head(repo), base + 'x');
 });
 
 test('diffOf treats paths literally, so [id].js matches only itself', () => {

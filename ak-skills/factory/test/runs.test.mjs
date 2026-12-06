@@ -117,3 +117,8 @@ test('loadProfile rejects a protected path that is absolute or contains ..', () 
     assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && e.message.includes(bad));
   }
 });
+
+test('loadProfile rejects a protected.paths that is not an array', () => {
+  const repo = tmpRepo({}, { ...BASE_PROFILE, protected: { paths: '.github/', commands: [] } });
+  assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && /protected\.paths/.test(e.message));
+});

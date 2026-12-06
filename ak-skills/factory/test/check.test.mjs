@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -216,4 +216,72 @@ test('a task check summary carries the last 20 lines of a failing check', () => 
   assert.equal(r.json.summary[0].output.split('\n').length, 20);
   assert.ok(r.json.summary[0].output.endsWith('50'));
   assert.deepEqual(readdirSync(join(runDir, 'tasks', 'T-001', 'checks-1')), ['S-1.log']);
+});
+
+test('an environment start that backgrounds a server leaves it running until health passes', () => {
+  const dir = scratch();
+  const marker = join(dir, 'server-up');
+  const profile = {
+    checkers: { cmd: { cmd: '{ref}', env: 'local', timeout_s: 30 } },
+    environments: { local: { start: `(sleep 1; touch ${marker}) >/dev/null 2>&1 &`, stop: '', recover: '', health: `for i in 1 2 3 4 5 6 7 8 9 10; do test -f ${marker} && exit 0; sleep 0.5; done; exit 1` } },
+  };
+  const first = join(dir, 'first');
+  // health fails at first call? the marker is absent, so start runs, then health waits for the backgrounded job.
+  const r = runChecker(profile, { id: 'S-1', checker: 'cmd', ref: `touch ${first}` }, { worktree: dir, artifactsDir: join(dir, '.a'), logPath: join(dir, '.l', 'S-1'), expect: 'pass', envs: new Map() });
+  assert.equal(r.result, 'pass');
+  assert.ok(existsSync(first));
+  assert.ok(existsSync(marker));
+});
+
+test('a timed-out checker is never rerun', () => {
+  const dir = scratch();
+  const profile = { ...PROFILE, checkers: { cmd: { cmd: '{ref}', env: null, timeout_s: 1 } } };
+  const r = direct(`echo run >> ${join(dir, 'count')}; sleep 20`, { profile, dir });
+  assert.equal(r.result, 'fail');
+  assert.equal(r.reason, 'timeout');
+  assert.equal(r.reran, false);
+  assert.equal(readFileSync(join(dir, 'count'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('checkTask and checkFinal refuse a changed lock, run nothing and write nothing', () => {
+  const { runDir, worktree } = setup({ scenarios: [sc(S1, 'touch ran-marker')] });
+  const p = join(runDir, 'scenarios.json');
+  writeFileSync(p, readFileSync(p, 'utf8') + '\n ');
+  assert.throws(() => checkTask(runDir, 'T-001', 1), /scenarios\.json/);
+  assert.throws(() => checkFinal(runDir, 1), /scenarios\.json/);
+  assert.equal(existsSync(join(worktree, 'ran-marker')), false);
+  assert.equal(existsSync(join(runDir, 'tasks', 'T-001', 'checks-1.json')), false);
+  assert.equal(existsSync(join(runDir, 'final', 'round-1.json')), false);
+  assert.equal(existsSync(join(runDir, 'evidence', 'S-1.json')), false);
+  const a = factory(['check', 'T-001', '--run', runDir]);
+  const b = factory(['check', '--final', '--run', runDir]);
+  assert.equal(a.code, 1);
+  assert.equal(b.code, 1);
+  assert.match(a.stderr, /scenarios\.json/);
+});
+
+test('an unhealthy environment writes its reason into the log', () => {
+  const dir = scratch();
+  const profile = { checkers: { cmd: { cmd: '{ref}', env: 'local', timeout_s: 30 } }, environments: { local: { start: '', stop: '', health: 'false', recover: '' } } };
+  const r = runChecker(profile, { id: 'S-1', checker: 'cmd', ref: 'true' }, { worktree: dir, artifactsDir: join(dir, '.a'), logPath: join(dir, '.l', 'S-1.log'), expect: 'pass', envs: new Map() });
+  assert.equal(r.result, 'blocked');
+  assert.match(readFileSync(r.log, 'utf8'), /unhealthy/);
+});
+
+test('only scenarios get evidence/<id>/ directories; other checks keep artifacts beside their logs', () => {
+  const profile = { ...BASE_PROFILE, standing: [{ id: 'lint', checker: 'cmd', ref: 'true', paths: ['src/'] }] };
+  const { runDir, worktree } = setup({ scenarios: [sc(S1, 'true')], profile, t: { checks: ['S-1', 'C-1'] }, checks: [{ id: 'C-1', checker: 'cmd', ref: 'true' }] });
+  put(worktree, 'src/t-001/x.js');
+  checkTask(runDir, 'T-001', 1);
+  assert.deepEqual(readdirSync(join(runDir, 'evidence')).sort(), ['S-1', 'S-1.json']);
+});
+
+test('fingerprint drops a trailing empty line first and replaces the worktree realpath too', () => {
+  const lines = Array.from({ length: 25 }, (_, i) => `line ${i}x`).join('\n');
+  assert.equal(fingerprint('S-1', 1, lines + '\n'), fingerprint('S-1', 1, lines));
+  const real = scratch();
+  const link = real + '-link';
+  symlinkSync(real, link);
+  assert.equal(fingerprint('S-1', 1, `at ${realpathSync(link)}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
+  assert.equal(fingerprint('S-1', 1, `at ${link}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
 });
