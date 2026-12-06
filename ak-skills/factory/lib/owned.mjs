@@ -1,0 +1,30 @@
+// The files in a run folder that only the factory CLI writes. The guard refuses the Write family
+// on them; everything else in the folder (spec.md, design.md, tasks.json, a worker's report) is
+// written by agents and stays writable. One list, so the guard and the CLI cannot drift: the guard
+// test walks a whole run and fails on any file that is neither listed here nor agent-written.
+export const OWNED_RUN_FILES = [
+  'run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl',
+  'decisions.md', 'outstanding.md', 'pr-body.md', 'facts.json', 'gaps.json', 'spec.html',
+];
+
+// Packets the CLI assembles at the top of the run folder for the planner and the decider.
+export const OWNED_RUN_PATTERNS = [/^(planner|decider)-[\w.-]+\.md$/];
+
+// Folders the CLI fills: final-round results and logs, and the evidence the checkers record.
+export const OWNED_RUN_DIRS = ['final', 'evidence'];
+
+// Names inside tasks/<T>/. `checks-<n>` is both the result file and the folder of its logs.
+export const OWNED_TASK_FILES = [
+  /^checks-\d+(\.json)?$/, /^review-\d+\.json$/, /^review-packet-\d+\.md$/, /^decision-\d+\.json$/,
+  /^done\.json$/, /^packet-\d+\.md$/, /^parked\.patch$/,
+];
+
+// `rel` is a path relative to the run folder, with `/` or the platform separator.
+export function isFactoryOwned(rel) {
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts.length === 1 && (OWNED_RUN_FILES.includes(parts[0]) || OWNED_RUN_PATTERNS.some((re) => re.test(parts[0])))) return true;
+  if (OWNED_RUN_DIRS.includes(parts[0]) && parts.length > 1) return true;
+  if (parts[0] === 'tasks' && parts.length >= 3) return OWNED_TASK_FILES.some((re) => re.test(parts[2]));
+  return false;
+}

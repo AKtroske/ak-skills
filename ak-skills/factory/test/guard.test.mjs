@@ -1,0 +1,318 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, lstatSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
+import { guardDecision } from '../lib/guard.mjs';
+import { allowRules } from '../lib/permissions.mjs';
+import { factoryHome, loadRun, saveRun } from '../lib/runs.mjs';
+import { isFactoryOwned } from '../lib/owned.mjs';
+import { drive, cleanup } from './drive.mjs';
+import * as happy from './fixtures/happy.mjs';
+
+const home = () => factoryHome();
+const sid = (() => { let n = 0; return () => `s${++n}`; })();
+const bash = (session_id, command, extra = {}) => ({ session_id, cwd: '/', tool_name: 'Bash', tool_input: { command }, ...extra });
+const write = (session_id, file_path, extra = {}) => ({ session_id, cwd: '/', tool_name: 'Write', tool_input: { file_path }, ...extra });
+const g = (input) => guardDecision(input, home());
+const denied = (d, re) => { assert.equal(d.allow, false, JSON.stringify(d)); if (re) assert.match(d.reason, re); };
+const allowed = (d) => assert.deepEqual({ allow: d.allow }, { allow: true }, JSON.stringify(d));
+
+// A started run, with a session bound to it by the same call an orchestrator would make.
+function bound(session = sid(), parts = {}) {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' });
+  const r = startedRun(repo, { tasks: tasksFile([task('T-001', { touches: ['src/'] })]), ...parts });
+  allowed(g(bash(session, `factory next --run ${r.runDir}`)));
+  return { ...r, session, repo };
+}
+
+test('S-19: in the run stage a protected command and an outside write are refused and logged', () => {
+  const { runDir, worktree, session } = bound('s-log');
+  const cli = (input) => factory(['guard'], { input: JSON.stringify(input) });
+  let r = cli(bash(session, 'cd x && git push origin main'));
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /protected command: git push/);
+  r = cli(write(session, '/tmp/elsewhere.txt'));
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /outside the run/);
+  r = cli(write(session, join(worktree, 'src', 'new.js')));
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '');
+  const log = readFileSync(join(runDir, 'guard.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(log.length, 2);
+  for (const l of log) {
+    assert.equal(l.run_id, loadRun(runDir).run_id);
+    assert.equal(l.session_id, session);
+    assert.deepEqual(Object.keys(l).sort(), ['agent_type', 'reason', 'run_id', 'session_id', 'time', 'tool']);
+  }
+  assert.equal(log[0].tool, 'Bash');
+  assert.ok(!JSON.stringify(log).includes('origin main'), 'the command text is never logged');
+});
+
+test('S-19: the same calls are allowed when the run is not in the run stage, and for an unbound session', () => {
+  allowed(g(bash('nobody', 'git push origin main')));
+  allowed(g(write('nobody', '/tmp/elsewhere.txt')));
+  const { runDir, session } = bound();
+  denied(g(bash(session, 'git push')), /protected/);
+  saveRun(runDir, { ...loadRun(runDir), stage: 'locked' });
+  allowed(g(bash(session, 'git push')));
+  allowed(g(write(session, '/tmp/elsewhere.txt')));
+});
+
+test('a protected entry inside an argument is not a match', () => {
+  const { session } = bound();
+  allowed(g(bash(session, 'echo "do not git push"')));
+  allowed(g(bash(session, 'grep -r "gh pr merge" .')));
+  denied(g(bash(session, 'ls; git push')), /protected command: git push/);
+  denied(g(bash(session, 'true || gh pr merge 5')), /protected command: gh pr merge/);
+  denied(g(bash(session, 'echo $(git push)')), /protected command: git push/);
+  denied(g(bash(session, 'git   push')), /protected command: git push/);
+  allowed(g(bash(session, 'git pushx')));
+});
+
+test('a symlink inside the worktree that points outside is refused', () => {
+  const { worktree, session } = bound();
+  const outside = mkdtempSync(join(tmpdir(), 'factory-outside-'));
+  symlinkSync(outside, join(worktree, 'escape'));
+  denied(g(write(session, join(worktree, 'escape', 'x.txt'))), /outside the run/);
+  denied(g(write(session, join(worktree, 'escape', 'deeper', 'x.txt'))), /outside the run/);
+  // join() would fold `escape/..` away; the kernel would not.
+  denied(g(write(session, `${worktree}/escape/../x.txt`)), /outside the run/);
+  allowed(g(write(session, join(worktree, 'src', 'x.txt'))));
+});
+
+test('a path that only shares a prefix with the run folder is outside it', () => {
+  const { runDir, worktree, session } = bound();
+  denied(g(write(session, `${runDir}-2/x.txt`)), /outside the run/);
+  denied(g(write(session, `${worktree}-copy/x.txt`)), /outside the run/);
+  // relative paths resolve against cwd
+  allowed(g({ ...write(session, 'src/new.js'), cwd: worktree }));
+  denied(g({ ...write(session, 'src/new.js'), cwd: '/' }), /outside the run/);
+});
+
+test('a planner may start a searcher and nothing else', () => {
+  const agent = (subagent_type, agent_type) => ({ session_id: 'p', cwd: '/', tool_name: 'Agent', tool_input: { subagent_type }, ...(agent_type ? { agent_id: 'a1', agent_type } : {}) });
+  denied(g(agent('ak-skills:worker', 'ak-skills:planner')), /planner/);
+  denied(g(agent('worker', 'planner')), /planner/);
+  allowed(g(agent('ak-skills:searcher', 'ak-skills:planner')));
+  allowed(g(agent('searcher', 'planner')));
+  allowed(g(agent('ak-skills:worker', undefined)));
+  allowed(g(agent('ak-skills:worker', 'ak-skills:worker')));
+});
+
+test('the CLI exits 2 with the reason on stderr for a deny and 0 with no output for an allow', () => {
+  const { session } = bound();
+  const deny = factory(['guard'], { input: JSON.stringify(bash(session, 'git push')) });
+  assert.equal(deny.code, 2);
+  assert.equal(deny.stdout, '');
+  assert.match(deny.stderr, /^protected command: git push\n?$/);
+  const ok = factory(['guard'], { input: JSON.stringify(bash(session, 'ls')) });
+  assert.equal(ok.code, 0);
+  assert.equal(ok.stdout, '');
+  assert.equal(ok.stderr, '');
+});
+
+test('S-20: permissions prints rules for the tool and both checkers and changes no file', () => {
+  const profile = { ...BASE_PROFILE, checkers: { ui: { cmd: 'npx playwright test --grep {ref}' }, unit: { cmd: 'node --test {ref}' } },
+    standing: [{ id: 'tests', checker: 'unit', ref: 'test/', paths: ['src/'] }] };
+  const repo = tmpRepo({ 'a.txt': 'a\n' }, profile);
+  const tree = (dir) => readdirSync(dir, { recursive: true }).sort().map((f) => {
+    const p = join(dir, f);
+    const st = statSync(p);
+    return `${f}:${st.isDirectory() ? 'd' : readFileSync(p, 'utf8')}`;
+  });
+  const before = [tree(repo.replace(/\/?$/, '')), tree(home())];
+  const r = factory(['permissions'], { cwd: repo });
+  assert.equal(r.code, 0, r.stderr);
+  const allow = r.json.permissions.allow;
+  for (const rule of ['Bash(factory *)', 'Bash(npx playwright test --grep *)', 'Bash(node --test *)', 'Bash(node --test test/)']) assert.ok(allow.includes(rule), `${rule} in ${allow}`);
+  const edits = allow.filter((x) => x.startsWith('Edit('));
+  assert.equal(edits.length, 2);
+  assert.ok(edits[0].startsWith('Edit(//') && edits[0].endsWith(`/runs/${repo.split('/').at(-1)}/**)`));
+  assert.ok(edits[1].endsWith(`/worktrees/${repo.split('/').at(-1)}/**)`));
+  assert.deepEqual([tree(repo), tree(home())], before);
+});
+
+test('a checker whose command is only a placeholder yields a note and no wildcard rule', () => {
+  const profile = { ...BASE_PROFILE, checkers: { raw: { cmd: '{ref}' } }, standing: [] };
+  const { rules, notes } = allowRules(profile, '/h', 'repo');
+  assert.deepEqual(rules, ['Bash(factory *)', 'Edit(//h/runs/repo/**)', 'Edit(//h/worktrees/repo/**)']);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /raw/);
+});
+
+// ---- decisions added by the controller ----
+
+test('binding: only the main session binds, and only on a factory command', () => {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' });
+  const { runDir } = startedRun(repo, { tasks: tasksFile([task('T-001', { touches: ['src/'] })]) });
+  const other = startedRun(tmpRepo({ 'src/keep.txt': 'keep\n' }), { tasks: tasksFile([task('T-001', { touches: ['src/'] })]) });
+  const bindingOf = (s) => join(home(), 'sessions', `${s}.json`);
+  const protectedCall = (s) => g(bash(s, 'git push'));
+  // text that merely mentions the command does not bind
+  allowed(g(bash('b1', `echo "factory next --run ${runDir}"`)));
+  allowed(g(bash('b1', `grep 'factory start --run ${runDir}' notes.txt`)));
+  assert.equal(existsSync(bindingOf('b1')), false);
+  allowed(protectedCall('b1'));
+  // the three forms bind
+  for (const [s, cmd] of [['b2', `factory next --run ${runDir}`], ['b3', `node /p/factory/cli.mjs start --run ${runDir}`], ['b4', `cd x && /p/bin/factory next --run ${runDir}`], ['b5', `FACTORY_HOME=${home()} factory next --run=${runDir}`]]) {
+    allowed(g(bash(s, cmd)));
+    assert.ok(existsSync(bindingOf(s)), cmd);
+    denied(protectedCall(s), /protected command/);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(bindingOf('b2'), 'utf8')), { run_dir: runDir });
+  // a run id binds like a path
+  allowed(g(bash('b6', `factory next --run ${loadRun(runDir).run_id}`)));
+  denied(protectedCall('b6'), /protected command/);
+  // a subagent never creates or changes a binding
+  allowed(g(bash('b7', `factory next --run ${runDir}`, { agent_id: 'a1', agent_type: 'ak-skills:worker' })));
+  assert.equal(existsSync(bindingOf('b7')), false);
+  const before = readFileSync(bindingOf('b2'), 'utf8');
+  denied(g(bash('b2', `factory next --run ${other.runDir}`, { agent_id: 'a1', agent_type: 'ak-skills:worker' })), /subagent: next/);
+  assert.equal(readFileSync(bindingOf('b2'), 'utf8'), before);
+  // a run that does not resolve does not bind; a bad session id is unbound
+  allowed(g(bash('b8', 'factory next --run no-such-run')));
+  assert.equal(existsSync(bindingOf('b8')), false);
+  allowed(g(bash('../evil', `factory next --run ${runDir}`)));
+  assert.equal(existsSync(join(home(), 'evil.json')), false);
+  allowed(g(bash('x'.repeat(129), `factory next --run ${runDir}`)));
+  // binding does not excuse the rest of the command
+  denied(g(bash('b9', `factory next --run ${runDir}; git push`)), /protected command: git push/);
+});
+
+test('factory-owned files cannot be written by the Write family; other run files can', () => {
+  const { runDir, worktree, session } = bound();
+  for (const rel of ['run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl', 'decisions.md', 'outstanding.md', 'pr-body.md', 'final/round-1.json', 'final/anything/x.txt',
+    'tasks/T-001/checks-2.json', 'tasks/T-001/review-1.json', 'tasks/T-001/decision-1.json', 'tasks/T-001/done.json', 'tasks/T-001/packet-1.md', 'tasks/T-001/parked.patch']) {
+    for (const tool_name of ['Write', 'Edit']) denied(g({ ...write(session, join(runDir, rel)), tool_name }), /^factory-owned file: /);
+  }
+  denied(g({ session_id: session, cwd: '/', tool_name: 'NotebookEdit', tool_input: { notebook_path: join(runDir, 'run.json') } }), /factory-owned/);
+  denied(g(write(session, join(runDir, 'tasks', 'T-001', '..', '..', 'run.json'))), /factory-owned/);
+  for (const rel of ['tasks/T-001/report-2.json', 'tasks.json', 'design.md', 'spec.md', 'scenarios.json', 'tasks/T-001/notes.md']) allowed(g(write(session, join(runDir, rel))));
+  // git metadata in the worktree
+  denied(g({ ...write(session, join(worktree, '.git')), tool_name: 'Edit' }), /git/);
+  denied(g(write(session, join(worktree, '.git', 'hooks', 'pre-commit'))), /git/);
+  denied(g(write(session, join(worktree, 'sub', '.git', 'config'))), /git/);
+  allowed(g(write(session, join(worktree, '.gitignore'))));
+  allowed(g(write(session, join(worktree, 'src', '.github', 'x'))));
+  // a symlink in the run folder to an owned file is still the owned file
+  symlinkSync(join(runDir, 'run.json'), join(runDir, 'alias.json'));
+  denied(g(write(session, join(runDir, 'alias.json'))), /factory-owned/);
+});
+
+test('a write call without a usable path is refused on a bound session in the run stage', () => {
+  const { session } = bound();
+  denied(g({ session_id: session, cwd: '/', tool_name: 'Write', tool_input: {} }), /path/);
+  denied(g({ session_id: session, cwd: '/', tool_name: 'Edit', tool_input: { file_path: 5 } }), /path/);
+  denied(g({ session_id: session, cwd: '/', tool_name: 'Write' }), /path/);
+  allowed(g({ session_id: 'unbound', cwd: '/', tool_name: 'Write', tool_input: {} }));
+});
+
+test('factory verbs from a subagent are refused except status', () => {
+  const { runDir, session } = bound();
+  const sub = (command) => bash(session, command, { agent_id: 'a1', agent_type: 'ak-skills:worker' });
+  denied(g(sub(`factory commit T-001 --run ${runDir}`)), /^factory verb from a subagent: commit$/);
+  denied(g(sub('cd x && node /p/factory/cli.mjs check T-001')), /subagent: check/);
+  denied(g(sub('/p/bin/factory next')), /subagent: next/);
+  allowed(g(sub(`factory status --run ${runDir}`)));
+  allowed(g(sub('echo factory commit')));
+  // the main session may run them
+  allowed(g(bash(session, `factory check T-001 --run ${runDir}`)));
+});
+
+test('shell writes into the run folder are refused; reads and factory calls are not', () => {
+  const { runDir, session } = bound();
+  denied(g(bash(session, `echo x > ${runDir}/run.json`)), /^shell write into the run folder$/);
+  for (const cmd of [`rm ${runDir}/tasks.json`, `mv ${runDir}/a ${runDir}/b`, `cp /tmp/x ${runDir}/y`, `sed -i s/a/b/ ${runDir}/spec.md`, `truncate -s0 ${runDir}/log.jsonl`,
+    `dd if=/dev/null of=${runDir}/x`, `ln -s /x ${runDir}/y`, `chmod 600 ${runDir}/run.json`, `cat a | tee ${runDir}/x`, `cd ${runDir} && echo x >> run.json`]) {
+    denied(g(bash(session, cmd)), /shell write/);
+  }
+  allowed(g(bash(session, `cat ${runDir}/tasks/T-001/packet-1.md`)));
+  allowed(g(bash(session, `cat ${runDir}/spec.md 2>&1`)));
+  allowed(g(bash(session, `grep -r x ${runDir} 2>/dev/null`)));
+  allowed(g(bash(session, `factory check T-001 --attempt 1 --run ${runDir}`)));
+  allowed(g(bash(session, `echo x > /tmp/elsewhere.txt`)));
+  denied(g(bash(session, `factory check T-001 --run ${runDir}; rm ${runDir}/run.json`)), /shell write/);
+});
+
+test('stale bindings are dropped: a missing run folder or a finished run', () => {
+  const { runDir, session } = bound();
+  const file = join(home(), 'sessions', `${session}.json`);
+  saveRun(runDir, { ...loadRun(runDir), stage: 'done' });
+  allowed(g(bash(session, 'git push')));
+  assert.equal(existsSync(file), false);
+  const second = bound();
+  writeFileSync(join(home(), 'sessions', 'gone.json'), JSON.stringify({ run_dir: join(second.runDir, 'nope') }));
+  allowed(g(bash('gone', 'git push')));
+  assert.equal(existsSync(join(home(), 'sessions', 'gone.json')), false);
+});
+
+test('an internal error allows an unbound session and denies a bound one', () => {
+  const { runDir, session } = bound();
+  writeFileSync(join(runDir, 'run.json'), '{ not json');
+  denied(g(bash(session, 'ls')), /^guard error: /);
+});
+
+test('the hook never breaks an ordinary session: bad stdin, unknown tools, no binding', () => {
+  for (const input of ['', 'not json', '[]', 'null', '42']) {
+    const r = factory(['guard'], { input });
+    assert.equal(r.code, 0, input);
+    assert.equal(r.stderr, '');
+  }
+  allowed(g({ tool_name: 'Mystery' }));
+  allowed(g({}));
+  allowed(g(null));
+  allowed(g({ session_id: 's', tool_name: 'Bash', tool_input: null }));
+  allowed(g({ session_id: 's', tool_name: 'Bash', tool_input: { command: 5 } }));
+  // with no home at all, the unbound path reads nothing
+  assert.equal(guardDecision(bash('zz', 'git push'), join(tmpdir(), 'no-such-home')).allow, true);
+});
+
+test('the guard and the CLI entry load none of the heavy modules', () => {
+  // Static imports, followed through the lib folder.
+  const seen = new Set();
+  const walk = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    for (const m of src.matchAll(/^import .* from '(\.{1,2}\/[^']+\.mjs)';$/gm)) walk(new URL(m[1], new URL(file, import.meta.url)).href.replace(new URL('.', import.meta.url).href, './'));
+  };
+  walk('../cli.mjs');
+  walk('../lib/guard.mjs');
+  const names = [...seen].map((f) => f.split('/').at(-1));
+  assert.ok(names.includes('guard.mjs') && names.includes('runs.mjs'), `the walk found ${names}`);
+  for (const heavy of ['render.mjs', 'md.mjs', 'diagram.mjs', 'gate.mjs', 'next.mjs', 'check.mjs', 'verbs.mjs']) assert.ok(!names.includes(heavy), `${heavy} is imported statically: ${names}`);
+});
+
+test('an unbound guard call is fast', () => {
+  const input = JSON.stringify(bash('fast', 'ls'));
+  const one = () => { const t = process.hrtime.bigint(); const r = factory(['guard'], { input }); assert.equal(r.code, 0); return Number(process.hrtime.bigint() - t) / 1e6; };
+  one();
+  const ms = Math.min(one(), one(), one());
+  assert.ok(ms < 500, `${ms} ms`);
+});
+
+test('hooks.json matches Bash, Write, Edit, NotebookEdit and Agent and runs the guard from the plugin root', () => {
+  const file = new URL('../../hooks/hooks.json', import.meta.url);
+  const hooks = JSON.parse(readFileSync(file, 'utf8'));
+  const [entry] = hooks.hooks.PreToolUse;
+  assert.equal(hooks.hooks.PreToolUse.length, 1);
+  assert.equal(entry.matcher, 'Bash|Write|Edit|NotebookEdit|Agent');
+  assert.equal(entry.hooks.length, 1);
+  assert.equal(entry.hooks[0].type, 'command');
+  assert.ok(entry.hooks[0].command.includes('${CLAUDE_PLUGIN_ROOT}/factory/cli.mjs'));
+  assert.match(entry.hooks[0].command, /\bguard$/);
+});
+
+test('every file the CLI writes into a run folder is factory-owned or one an agent writes', () => {
+  const r = drive(happy);
+  try {
+    const agentWritten = [/^request\.md$/, /^spec\.md$/, /^scenarios\.json$/, /^design\.md$/, /^tasks\.json$/, /^tasks\/T-\d+\/report-\d+\.json$/, /^tasks\/T-\d+\/(worker|reviewer)[^/]*$/];
+    const files = readdirSync(r.runDir, { recursive: true }).filter((f) => !lstatSync(join(r.runDir, f)).isDirectory());
+    const stray = files.filter((f) => !isFactoryOwned(f) && !agentWritten.some((re) => re.test(f)));
+    assert.deepEqual(stray, []);
+    assert.ok(files.some((f) => isFactoryOwned(f)));
+  } finally { cleanup(r); }
+});

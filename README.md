@@ -60,3 +60,16 @@ ak-skills/                       # marketplace (this repo)
 ## License
 
 [MIT](LICENSE).
+
+## factory guard
+
+The `factory` run loop ships a pre-tool-use hook (`ak-skills/hooks/hooks.json`) that runs
+`factory guard` before every Bash, Write, Edit, NotebookEdit and Agent call. A session is only
+guarded after it has run `factory next` or `factory start --run <run>`, and only while that run
+is in its `run` stage; every other session is allowed at once. In a guarded session it refuses
+the profile's protected commands, writes outside the run's worktree and run folder, writes to
+files the factory CLI owns, and `factory` verbs (other than `status`) from subagents.
+
+It is a seatbelt, not a sandbox. It reads shell commands as text, so a redirect, a script or
+`sh -c` can still write anywhere. `factory permissions` prints allow rules for your own
+settings; it writes nothing.
