@@ -62,14 +62,14 @@ export function drive(fixture, opts = {}) {
     cleanup({ repo: mine[0], home: mine[1] });
     throw e;
   } finally {
-    process.env.FACTORY_HOME = before;
+    if (before === undefined) delete process.env.FACTORY_HOME; else process.env.FACTORY_HOME = before;
   }
 }
 
 // A verb may exit non-zero as a normal outcome: `validate tasks` with findings (the planner is
 // sent back) and `next` refusing. Any other non-zero exit is a failure of the run.
 function checkExit(action, r) {
-  const normal = r.json?.action === 'refuse' || (/\bvalidate tasks\b/.test(action) && r.json?.ok === false);
+  const normal = (action === 'factory next' && r.json?.action === 'refuse') || (/\bvalidate tasks\b/.test(action) && r.json?.ok === false);
   if (r.code !== 0 && !normal) throw new Error(`${action} exited ${r.code}: ${r.stderr}`);
 }
 
