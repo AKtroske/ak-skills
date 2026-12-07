@@ -1,8 +1,8 @@
 import { test } from 'node:test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE, openPlannerDispatch } from './helpers.mjs';
 import { normalizeTouch, pathsOverlap, matchesTouches, dependsOn, validateTasks, loadTasks } from '../lib/tasks.mjs';
 
 const repo = tmpRepo({ 'a.txt': 'x' });
@@ -150,6 +150,7 @@ test('a later plan may add tasks but may not change or remove a validated one', 
   const adopted = JSON.parse(readFileSync(join(runDir, 'tasks-validated.json'), 'utf8'));
   assert.deepEqual(adopted.tasks.map((t) => t.id), ['T-001', 'T-002']);
   const write = (t) => writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(t));
+  openPlannerDispatch(runDir);
   write(tasksFile([task('T-001', { touches: ['src/', 'test/'] }), task('T-003', { touches: ['src/c/'], after: ['T-001'] })]));
   const r = factory(['validate', 'tasks', '--run', runDir]);
   assert.equal(r.code, 1);
@@ -185,4 +186,52 @@ test('a planner check that starts a command with a protected command is refused'
   assert.deepEqual(r.json.errors.filter((e) => e.code === 'protected-command').map((e) => [e.id, e.message]), [['C-1', 'C-1 runs the protected command "git push"']]);
   const fine = [{ id: 'C-1', checker: 'cmd', ref: 'echo git push' }];
   assert.equal(factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks: fine }))]).code, 0);
+});
+
+test('a planner check needs a non-empty string ref and a known checker', () => {
+  for (const bad of [{ id: 'C-1', checker: 'cmd' }, { id: 'C-1', checker: 'cmd', ref: '' }, { id: 'C-1', checker: 'cmd', ref: 7 }, { id: 'C-1', checker: 'nope', ref: 'true' }]) {
+    const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks: [bad] }))]);
+    assert.equal(r.code, 1, JSON.stringify(bad));
+    assert.deepEqual(r.json.errors.filter((e) => e.code === 'bad-check').map((e) => e.id), ['C-1'], JSON.stringify(bad));
+  }
+});
+
+test('a check that becomes a protected command only once the runner resolves it is refused', () => {
+  const profile = { ...BASE_PROFILE, checkers: { ...BASE_PROFILE.checkers, git: { cmd: 'git {ref}', env: null, timeout_s: 60, alone: false } } };
+  const r2 = tmpRepo({ 'a.txt': 'x' }, profile);
+  const checks = [{ id: 'C-1', checker: 'git', ref: 'push origin HEAD' }];
+  const runDir = seedRun(r2, { ...LOCKED, tasks: tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks }), validated: false });
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'protected-command').map((e) => e.id), ['C-1']);
+});
+
+test('check ids are unique, and a kept id must appear exactly once, unchanged, for tasks and checks', () => {
+  const c1 = { id: 'C-1', checker: 'cmd', ref: 'true' };
+  const dup = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks: [c1, { ...c1, ref: 'false' }] }))]);
+  assert.equal(dup.code, 1);
+  assert.deepEqual(dup.json.errors.filter((e) => e.code === 'duplicate-check-id').map((e) => e.id), ['C-1']);
+  const runDir = run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks: [c1] }));
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
+  openPlannerDispatch(runDir);
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile(
+    [task('T-001', { checks: ['S-1', 'C-1'] }), task('T-001', { checks: ['S-1', 'C-1'], touches: ['src/', 'test/'] })],
+    { checks: [c1, { ...c1, ref: 'false' }] },
+  )));
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.filter((e) => /^changed-/.test(e.code)).map((e) => [e.code, e.id]), [['changed-task', 'T-001'], ['changed-check', 'C-1']]);
+});
+
+test('a draft is adopted only under an open planner dispatch', () => {
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]), validated: false });
+  rmSync(join(runDir, 'plan-dispatch.json'));
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(codes(r), ['no-planner-dispatch']);
+  assert.equal(existsSync(join(runDir, 'tasks-validated.json')), false);
+  openPlannerDispatch(runDir);
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
+  assert.equal(JSON.parse(readFileSync(join(runDir, 'plan-dispatch.json'), 'utf8')).open, false, 'adoption closes the dispatch');
+  assert.deepEqual(codes(factory(['validate', 'tasks', '--run', runDir])), ['no-planner-dispatch']);
 });

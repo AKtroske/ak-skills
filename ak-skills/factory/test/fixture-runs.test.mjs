@@ -16,6 +16,7 @@ import * as decision from './fixtures/decision.mjs';
 import * as finalPassRepair from './fixtures/final-pass-repair.mjs';
 import * as repairLimit from './fixtures/repair-limit.mjs';
 import * as rewritePlan from './fixtures/rewrite-plan.mjs';
+import * as appendTask from './fixtures/append-task.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -176,4 +177,13 @@ test('rewrite-plan: a worker that rewrites its own task in tasks.json is held to
   assert.deepEqual(checks.audit.outside, ['test/check.sh']);
   assert.deepEqual(checks.results.map((x) => x.id), ['S-1']);
   assert.equal(git(r.worktree, 'show', 'HEAD:test/check.sh'), '#!/bin/sh\ngrep -q hello out.txt');
+});
+
+test('append-task: a task a worker appends to tasks.json before a repair round never joins the plan or runs', () => {
+  const r = run(appendTask);
+  const ids = json(join(r.runDir, 'tasks-validated.json')).tasks.map((t) => t.id);
+  assert.deepEqual(ids, ['T-001', 'T-002', 'T-003']);
+  assert.equal(existsSync(join(r.runDir, 'tasks', 'T-009')), false);
+  assert.equal(git(r.worktree, 'show', 'HEAD:wired.txt'), 'wired');
+  assert.equal(grade(r.runDir).end_state, 'verified');
 });

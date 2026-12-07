@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2 } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, openPlannerDispatch } from './helpers.mjs';
 import { mdToHtml } from '../lib/md.mjs';
 import { sequenceSvg, graphSvg } from '../lib/diagram.mjs';
 import { renderPage } from '../lib/render.mjs';
@@ -239,15 +239,16 @@ test('factory render prints the page and no next field, and writes only spec.htm
 });
 
 test('validate tasks renders the page, and a render failure does not fail it', () => {
-  const run = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]) });
+  const run = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]), validated: false });
   const ok = factory(['validate', 'tasks', '--run', run]);
   assert.equal(ok.code, 0);
   assert.match(readFileSync(join(run, 'spec.html'), 'utf8'), /T-001/);
   assert.equal(ok.json.render_error, undefined);
   // A directory where the page goes makes the write fail.
-  const run2 = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]) });
+  const run2 = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]), validated: false });
   factory(['validate', 'tasks', '--run', run2]);
   rmSync(join(run2, 'spec.html')); mkdirSync(join(run2, 'spec.html'));
+  openPlannerDispatch(run2);
   const bad = factory(['validate', 'tasks', '--run', run2]);
   assert.equal(bad.code, 0);
   assert.equal(bad.json.ok, true);

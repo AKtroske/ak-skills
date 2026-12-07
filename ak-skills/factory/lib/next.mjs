@@ -4,7 +4,7 @@ import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mj
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateTasks, checkTaskId, hasValidatedPlan, draftDiffers, DRAFT_TASKS } from './tasks.mjs';
+import { loadTasks, validateTasks, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
@@ -278,8 +278,8 @@ function finalStep(runDir, c, t, parked) {
   if (t > 0 && !existsSync(roundFile)) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
     if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
-      // A draft the planner has written but that is not validated yet goes to validation.
-      if (draftDiffers(runDir)) return step(draftAction(runDir, c, 'repair', t));
+      // A draft the planner wrote for this round goes to validation; any other draft is dropped.
+      if (dispatchedFor(runDir, 'repair', t) && draftDiffers(runDir)) return step(draftAction(runDir, c, 'repair', t));
       return step(plannerAction(runDir, c, 'repair', null, t));
     }
     const stop = items.find((i) => i.action === 'halt');
@@ -302,7 +302,17 @@ function finalStep(runDir, c, t, parked) {
 
 // ---- The plan ----
 
-function plannerAction(runDir, c, mode, errors, round) {
+// True when `factory next` dispatched the planner in this mode (and repair round) and the
+// dispatch has not been closed by a validation that adopted its draft.
+function dispatchedFor(runDir, mode, round = null) {
+  const d = openPlanDispatch(runDir);
+  return !!d && d.mode === mode && (d.round ?? null) === (round ?? null);
+}
+
+// A dispatch without errors is fresh: it records the dispatch and resets the draft to the
+// validated plan first. With errors the planner fixes its own draft under the open dispatch.
+function plannerAction(runDir, c, mode, errors, round = null) {
+  if (!errors) openPlanDispatchFresh(runDir, mode, round);
   const packet = buildPlannerPacket(runDir, mode, mode === 'repair' ? { round } : {});
   if (errors) {
     const body = errors.map((e) => `- ${e.code}${e.id ? ` ${e.id}` : ''}: ${e.message}`).join('\n');
@@ -342,8 +352,8 @@ function decide(runDir) {
   // Until a plan validates, the run is planning. After that it reads only the validated copy,
   // whatever happens to the draft; a repair round is the one time the draft is read again.
   if (!hasValidatedPlan(runDir)) {
-    if (!existsSync(join(runDir, DRAFT_TASKS))) return plannerAction(runDir, { profile }, 'tasks');
-    return draftAction(runDir, { profile }, 'tasks');
+    if (dispatchedFor(runDir, 'tasks') && existsSync(join(runDir, DRAFT_TASKS))) return draftAction(runDir, { profile }, 'tasks');
+    return plannerAction(runDir, { profile }, 'tasks');
   }
   const tasks = loadTasks(runDir).tasks;
   const c = { profile, tasks };

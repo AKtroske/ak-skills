@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision, writePlan } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision, writePlan, openPlannerDispatch } from './helpers.mjs';
 import { nextAction, taskState, resumeRun } from '../lib/next.mjs';
 import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
 
@@ -24,7 +24,7 @@ function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder 
 }
 
 // Back to planning: no plan has validated yet.
-const unplan = (runDir) => rmSync(join(runDir, 'tasks-validated.json'), { force: true });
+const unplan = (runDir) => { rmSync(join(runDir, 'tasks-validated.json'), { force: true }); openPlannerDispatch(runDir); };
 
 const done = (runDir, id, state = 'approved') => putJson(join(runDir, 'tasks', id, 'done.json'), state === 'approved' ? { state, commit: 'abc' } : { state, reason: 'r' });
 const halt = (runDir) => loadRun(runDir).halt;
@@ -451,6 +451,7 @@ test('invalid tasks in a repair round send the planner back to the repair packet
   done(runDir, 'T-001');
   putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
   putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair')] });
+  openPlannerDispatch(runDir, 'repair', 1);
   putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1, touches: [] })]));
   const a = nextAction(runDir);
   assert.equal(a.agent, 'planner');

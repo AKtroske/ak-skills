@@ -98,11 +98,17 @@ status: complete
 export const LOCKED = { spec: SPEC, scenarios: [S1], design: DESIGN, lock: true };
 
 // Writes `tasks` as the planner's draft and, unless `validated` is false, also as the validated
-// copy the run reads its plan from, as a passing `factory validate tasks` leaves them.
+// copy the run reads its plan from, as a passing `factory validate tasks` leaves them. An
+// unvalidated draft is written as the planner's, under an open planner dispatch.
 export function writePlan(runDir, tasks, { validated = true } = {}) {
   const text = JSON.stringify(tasks, null, 2) + '\n';
   writeFileSync(join(runDir, 'tasks.json'), text);
   if (validated) writeFileSync(join(runDir, 'tasks-validated.json'), text);
+  else openPlannerDispatch(runDir);
+}
+
+export function openPlannerDispatch(runDir, mode = 'tasks', round = null) {
+  writeFileSync(join(runDir, 'plan-dispatch.json'), JSON.stringify({ open: true, mode, round }) + '\n');
 }
 
 // Creates a run in `repo`, writes the given files, adds gaps, optionally locks it.

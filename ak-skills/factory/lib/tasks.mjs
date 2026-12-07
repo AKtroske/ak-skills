@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { loadScenarios, parseSections } from './spec.mjs';
 import { protectedCommandIn } from './guard.mjs';
+import { resolveCommand } from './check.mjs';
 
 // The planner writes `tasks.json`, the draft. When `factory validate tasks` passes, the CLI
 // writes exactly what it validated to `tasks-validated.json`, a factory-owned file. Everything
@@ -43,15 +44,41 @@ export function draftDiffers(runDir) {
   return !isDeepStrictEqual(draft, readJson(join(runDir, VALIDATED_TASKS)));
 }
 
-// Validates the draft and, when it passes, writes it as the validated copy. The object that was
-// validated is the object written, so nothing can change in between.
+// The planner dispatch a draft belongs to. `factory next` records it, factory-owned, before it
+// dispatches the planner; only a draft written under an open dispatch is ever adopted.
+export const PLAN_DISPATCH = 'plan-dispatch.json';
+
+export function openPlanDispatch(runDir) {
+  let d = null;
+  try { d = readJson(join(runDir, PLAN_DISPATCH)); } catch { d = null; }
+  return d && d.open === true ? d : null;
+}
+
+// A fresh planner dispatch starts from the trusted plan: the draft is reset to the validated
+// copy, or removed when there is none, so a draft written by anyone else is never adopted.
+export function openPlanDispatchFresh(runDir, mode, round = null) {
+  const copy = join(runDir, VALIDATED_TASKS);
+  if (existsSync(copy)) writeJsonAtomic(join(runDir, DRAFT_TASKS), readJson(copy));
+  else rmSync(join(runDir, DRAFT_TASKS), { force: true });
+  writeJsonAtomic(join(runDir, PLAN_DISPATCH), { open: true, mode, round });
+}
+
+// Validates the draft and, when it passes and a planner dispatch is open, writes it as the
+// validated copy and closes the dispatch. The object that was validated is the object written.
 export function validateAndAdopt(runDir, profile) {
   let raw = null;
   let parseError = null;
   try { raw = readJson(join(runDir, DRAFT_TASKS)); } catch (e) { parseError = e.message; }
   const result = validateTasks(runDir, profile, raw);
   if (parseError) result.errors.unshift({ code: 'bad-json', id: null, message: `tasks.json is not valid JSON: ${parseError}` });
-  if (result.errors.length === 0) writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
+  const dispatch = openPlanDispatch(runDir);
+  if (result.errors.length === 0 && !dispatch) {
+    result.errors.push({ code: 'no-planner-dispatch', id: null, message: 'tasks.json is adopted only after factory next has dispatched the planner for it' });
+  }
+  if (result.errors.length === 0) {
+    writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
+    writeJsonAtomic(join(runDir, PLAN_DISPATCH), { ...dispatch, open: false });
+  }
   return result;
 }
 
@@ -153,7 +180,9 @@ function unchangedEntries(runDir, file, errors) {
   for (const [field, what] of [['tasks', 'task'], ['checks', 'check']]) {
     for (const old of kept[field]) {
       const now = file[field].filter((x) => x && x.id === old?.id);
-      if (now.length === 0) errors.push({ code: `removed-${what}`, id: old?.id, message: `${old?.id} is in the validated plan and was removed; existing ${field} cannot change, only new ones can be added` });
+      // Exactly one entry per kept id, equal to the old one: with two, which a reader picks is undefined.
+      if (now.length > 1) errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} appears ${now.length} times; an entry of the validated plan must appear once, unchanged` });
+      else if (now.length === 0) errors.push({ code: `removed-${what}`, id: old?.id, message: `${old?.id} is in the validated plan and was removed; existing ${field} cannot change, only new ones can be added` });
       else if (!now.some((x) => isDeepStrictEqual(x, old))) errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} differs from the validated plan; existing ${field} cannot change, only new ones can be added` });
     }
   }
@@ -165,10 +194,21 @@ const ROLES = new Set(['build', 'check']);
 // command with a protected command is refused here, with the guard's own matcher.
 function protectedChecks(file, profile, errors) {
   const entries = profile.protected?.commands ?? [];
+  const seen = new Set();
   for (const c of file.checks) {
-    if (!c || typeof c.ref !== 'string') continue;
-    const tpl = profile.checkers?.[c.checker]?.cmd;
-    const resolved = typeof tpl === 'string' ? tpl.replace(/\{(id|ref|artifacts|worktree)\}/g, (_, k) => (k === 'ref' ? c.ref : k === 'id' ? String(c.id) : '')) : c.ref;
+    const id = c?.id;
+    if (seen.has(id)) errors.push({ code: 'duplicate-check-id', id, message: `${id} is used by more than one check` });
+    seen.add(id);
+    if (!c || typeof c.ref !== 'string' || !c.ref.trim()) {
+      errors.push({ code: 'bad-check', id: id ?? null, message: `${id} has no ref: a check needs a non-empty string ref` });
+      continue;
+    }
+    // The command the runner will execute, resolved by the runner's own function.
+    const resolved = resolveCommand(profile, c, { worktree: '', artifactsDir: '' });
+    if (resolved === null) {
+      errors.push({ code: 'bad-check', id, message: `${id} names checker ${JSON.stringify(c.checker)}, which the profile does not define` });
+      continue;
+    }
     const hit = protectedCommandIn(c.ref, entries) ?? protectedCommandIn(resolved, entries);
     if (hit) errors.push({ code: 'protected-command', id: c.id, message: `${c.id} runs the protected command ${JSON.stringify(hit)}` });
   }
