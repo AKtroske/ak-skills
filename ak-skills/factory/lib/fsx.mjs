@@ -32,6 +32,25 @@ export function proseComplete(path) {
   return lines.length > 0 && lines[lines.length - 1].startsWith('status:');
 }
 
+// Every record of a JSON-lines file. A last line that does not parse is a write that was cut
+// short: it is removed from the file (atomic rewrite) and left out of the result, so no later
+// reader meets it. A bad line anywhere else is damage, not a cut-short write, and is an error.
+export function readJsonLines(path) {
+  if (!existsSync(path)) return [];
+  const text = readFileSync(path, 'utf8');
+  const lines = text.split('\n');
+  const last = lines.findLastIndex((l) => l.trim());
+  const out = [];
+  for (let i = 0; i <= last; i++) {
+    if (!lines[i].trim()) continue;
+    try { out.push(JSON.parse(lines[i])); } catch (e) {
+      if (i !== last) throw new Error(`${path} line ${i + 1} is not valid JSON: ${e.message}`);
+      writeTextAtomic(path, lines.slice(0, last).map((l) => `${l}\n`).join(''));
+    }
+  }
+  return out;
+}
+
 export function appendLine(path, line) {
   mkdirSync(dirname(path), { recursive: true });
   // A last line that is complete JSON but lacks its newline is kept and gets the newline. One

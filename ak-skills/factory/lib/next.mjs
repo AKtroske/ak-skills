@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
+import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
@@ -114,19 +114,6 @@ function newerDecision(dir, k) {
   const path = join(dir, latest.f);
   const decision = readJson(path);
   return Number.isInteger(decision?.attempt) && decision.attempt >= k ? { path, ...decision } : null;
-}
-
-// Each non-empty line of a JSON-lines file. A last line that does not parse is a write that
-// was cut short and is skipped; a bad line anywhere else is an error.
-function readLines(path) {
-  if (!existsSync(path)) return [];
-  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
-  return lines.flatMap((l, i) => {
-    try { return [JSON.parse(l)]; } catch (e) {
-      if (i === lines.length - 1) return [];
-      throw new Error(`${path} line ${i + 1} is not valid JSON: ${e.message}`);
-    }
-  });
 }
 
 function decisionsOf(runDir, tasks) {
@@ -336,7 +323,7 @@ function draftAction(runDir, c, mode, round = null) {
 function planFailedThreeTimes(runDir) {
   const path = join(runDir, 'plan-attempts.jsonl');
   if (!existsSync(path)) return false;
-  const lines = readLines(path);
+  const lines = readJsonLines(path);
   return lines.length >= 3 && lines.slice(-3).every((l) => l.ok === false);
 }
 
@@ -378,7 +365,7 @@ function guardRepeat(runDir, action) {
   if (action.action !== 'dispatch' && action.action !== 'exec') return action;
   if (isGate(action)) return action;
   const path = join(runDir, ACTIONS_LOG);
-  const recent = readLines(path).slice(-STUCK_REPEATS);
+  const recent = readJsonLines(path).slice(-STUCK_REPEATS);
   const mine = withoutTime(action);
   if (recent.length === STUCK_REPEATS && recent.every((l) => withoutTime(l) === mine)) {
     const what = action.action === 'dispatch' ? `${action.agent}${action.task ? ` for ${action.task}` : ''}` : action.command;

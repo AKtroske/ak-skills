@@ -117,6 +117,8 @@ test('approve commits the files inside touches with both trailers, and records f
   const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] })]));
   put(worktree, 'src/a.js', 'export const foo = 1;\n');
   putJson(runDir, 'tasks/T-001/report-1.json', REPORT);
+  // A log write cut short by an earlier crash neither blocks the approval nor stays in the file.
+  writeFileSync(join(runDir, 'log.jsonl'), '{"task":"T-0');
   const { commit } = approve(runDir, 'T-001');
   assert.equal(commit, head(worktree));
   assert.equal(sh(worktree, 'show', '--name-only', '--format=', commit), 'src/a.js');

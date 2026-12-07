@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
+import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
 import { auditCtx, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree } from './git.mjs';
@@ -49,8 +49,7 @@ function logLine(runDir, task, state, files) {
 // One line per task and state: a recovery that repeats the step must not repeat the line.
 function appendLog(runDir, line) {
   const path = join(runDir, 'log.jsonl');
-  const seen = existsSync(path) && readFileSync(path, 'utf8').split('\n').filter(Boolean)
-    .some((l) => { const o = JSON.parse(l); return o.task === line.task && o.state === line.state; });
+  const seen = readJsonLines(path).some((o) => o.task === line.task && o.state === line.state);
   if (!seen) appendLine(path, JSON.stringify(line));
 }
 
