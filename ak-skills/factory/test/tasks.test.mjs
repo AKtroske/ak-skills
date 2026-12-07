@@ -1,10 +1,12 @@
 import { test } from 'node:test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE } from './helpers.mjs';
 import { normalizeTouch, pathsOverlap, matchesTouches, dependsOn, validateTasks, loadTasks } from '../lib/tasks.mjs';
 
 const repo = tmpRepo({ 'a.txt': 'x' });
-const run = (tasks, extra = {}) => seedRun(repo, { ...LOCKED, ...extra, tasks });
+const run = (tasks, extra = {}) => seedRun(repo, { ...LOCKED, ...extra, tasks, validated: false });
 const codes = (r) => r.json.errors.map((e) => e.code);
 
 test('a single default task passes', () => {
@@ -140,4 +142,47 @@ test('a task id that is not T-<digits> is rejected, because ids become path segm
   const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('../evil')]))]);
   assert.equal(r.code, 1);
   assert.ok(codes(r).includes('bad-task-id'));
+});
+
+test('a later plan may add tasks but may not change or remove a validated one', () => {
+  const runDir = run(tasksFile([task('T-001'), task('T-002', { touches: ['src/b/'], after: ['T-001'] })]));
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
+  const adopted = JSON.parse(readFileSync(join(runDir, 'tasks-validated.json'), 'utf8'));
+  assert.deepEqual(adopted.tasks.map((t) => t.id), ['T-001', 'T-002']);
+  const write = (t) => writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(t));
+  write(tasksFile([task('T-001', { touches: ['src/', 'test/'] }), task('T-003', { touches: ['src/c/'], after: ['T-001'] })]));
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.filter((e) => /^(changed|removed)-/.test(e.code)).map((e) => [e.code, e.id]), [['changed-task', 'T-001'], ['removed-task', 'T-002']]);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'tasks-validated.json'), 'utf8')), adopted, 'a failed validate leaves the copy alone');
+  write(tasksFile([task('T-001'), task('T-002', { touches: ['src/b/'], after: ['T-001'] }), task('T-003', { touches: ['src/c/'], after: ['T-002'] })]));
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'tasks-validated.json'), 'utf8')).tasks.map((t) => t.id), ['T-001', 'T-002', 'T-003']);
+});
+
+test('a duplicate task id and a role other than build or check are errors', () => {
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001'), task('T-001', { touches: ['src/z/'], after: [] }), task('T-002', { role: 'deploy', touches: ['src/y/'] })]))]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'duplicate-task-id').map((e) => e.id), ['T-001']);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'bad-role').map((e) => e.id), ['T-002']);
+});
+
+test('a build task may not touch any check task\'s test paths, even for another scenario', () => {
+  const t = tasksFile([
+    task('T-001', { role: 'check', touches: ['test/s2.test.js'], checks: ['S-2'] }),
+    task('T-002', { touches: ['test/'], checks: ['S-1'], after: ['T-001'] }),
+  ]);
+  const r = factory(['validate', 'tasks', '--run', run(t, { scenarios: [S1, S2] })]);
+  assert.equal(r.code, 1);
+  const f = r.json.errors.find((e) => e.code === 'build-touches-test');
+  assert.match(f.message, /build task T-002 touches paths owned by check task T-001/);
+});
+
+test('a planner check that starts a command with a protected command is refused', () => {
+  const checks = [{ id: 'C-1', checker: 'cmd', ref: 'npm test && git push origin HEAD' }];
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks }))]);
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'protected-command').map((e) => [e.id, e.message]), [['C-1', 'C-1 runs the protected command "git push"']]);
+  const fine = [{ id: 'C-1', checker: 'cmd', ref: 'echo git push' }];
+  assert.equal(factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001', { checks: ['S-1', 'C-1'] })], { checks: fine }))]).code, 0);
 });

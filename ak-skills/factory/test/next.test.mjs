@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision, writePlan } from './helpers.mjs';
 import { nextAction, taskState, resumeRun } from '../lib/next.mjs';
 import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
 
@@ -22,6 +22,9 @@ function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder 
   const { worktree, branch } = startRun(runDir);
   return { runDir, worktree, branch, repo };
 }
+
+// Back to planning: no plan has validated yet.
+const unplan = (runDir) => rmSync(join(runDir, 'tasks-validated.json'), { force: true });
 
 const done = (runDir, id, state = 'approved') => putJson(join(runDir, 'tasks', id, 'done.json'), state === 'approved' ? { state, commit: 'abc' } : { state, reason: 'r' });
 const halt = (runDir) => loadRun(runDir).halt;
@@ -83,6 +86,7 @@ test('an end state is done, and a halt goes to the gate', () => {
 
 test('invalid tasks send the planner back with the errors; three failed validations halt the run', () => {
   const { runDir } = setup();
+  unplan(runDir);
   putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
   const a = nextAction(runDir);
   assert.equal(a.agent, 'planner');
@@ -96,6 +100,7 @@ test('invalid tasks send the planner back with the errors; three failed validati
 
 test('factory validate tasks appends its outcome to plan-attempts.jsonl and prints the next action', () => {
   const { runDir } = setup();
+  unplan(runDir);
   putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
   const bad = factory(['validate', 'tasks', '--run', runDir]);
   assert.equal(bad.code, 1);
@@ -357,8 +362,10 @@ test('a repair triage dispatches the planner; finished repair tasks start round 
   assert.equal(p.agent, 'planner');
   assert.match(p.after, /factory validate tasks/);
   assert.match(readFileSync(p.packet, 'utf8'), /Planner: repair/);
-  // the planner adds a repair task for round 1
+  // the planner adds a repair task for round 1; it is validated before anything uses it
   putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
   const w = nextAction(runDir);
   assert.equal(w.agent, 'worker');
   assert.equal(w.task, 'T-002');
@@ -400,7 +407,7 @@ test('a triage with repair and decide items plans the repair, records the decisi
   assert.match(readFileSync(join(runDir, 'decisions.md'), 'utf8'), /## D-1 S-2/);
   assert.equal(nextAction(runDir).agent, 'planner');
   assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-2']);
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  writePlan(runDir, tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
   done(runDir, 'T-002');
   // The repair is checked in round 2; the decide scenario alone does not cause a round.
   assert.match(nextAction(runDir).command, /^factory check --final /);
@@ -424,7 +431,7 @@ test('a triage with a repair item and a halt item plans the repair first, then h
   putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair'), item('halt', 'S-2')] });
   assert.equal(nextAction(runDir).agent, 'planner');
   assert.equal(halt(runDir), null);
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  writePlan(runDir, tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
   done(runDir, 'T-002');
   assert.match(nextAction(runDir).command, /^factory gate /);
   assert.deepEqual(halt(runDir), { reason: 'triage', detail: 'S-2' });
@@ -485,6 +492,7 @@ test('a torn last line in actions.jsonl or plan-attempts.jsonl is skipped; a bad
   assert.equal(nextAction(runDir).agent, 'worker');
   assert.equal(factory(['next', '--resume', '--run', runDir]).code, 0);
   assert.ok(jsonl(log).length >= 2, 'the torn line did not swallow the next write');
+  unplan(runDir);
   putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
   put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\n{"ok":false}\n{"ok"');
   assert.equal(nextAction(runDir).agent, 'planner', 'two failures plus a torn line is not three');
@@ -512,7 +520,7 @@ test('a repair item still failing after the last repair round is outstanding wit
   putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
   putJson(join(runDir, 'final', 'triage-1.json'), { items: [{ ...item('repair', 'S-1'), where: ['a.txt'], text: 'a.txt is missing' }, item('repair', 'S-2')] });
   // Repair has not been tried yet: nothing is outstanding.
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  writePlan(runDir, tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
   done(runDir, 'T-002');
   nextAction(runDir);
   assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), []);
@@ -601,6 +609,7 @@ test('the next verb prints the action as its last line and exits 0', () => {
 
 test('a task id read from tasks.json that is not a task id is refused before any path is built', () => {
   const { runDir } = setup();
+  unplan(runDir);
   putJson(join(runDir, 'tasks.json'), tasksFile([task('../evil')]));
   const a = nextAction(runDir);
   assert.equal(a.agent, 'planner', 'validation catches it first');

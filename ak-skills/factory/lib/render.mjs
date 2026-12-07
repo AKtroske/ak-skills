@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg } from './diagram.mjs';
+import { VALIDATED_TASKS } from './tasks.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
 // text: markdown goes through mdToHtml, other text through esc, and the one data block is
@@ -112,7 +113,7 @@ function gapsHtml(runDir) {
 }
 
 function tasksHtml(runDir, counter) {
-  const d = readData(runDir, 'tasks.json');
+  const d = readData(runDir, VALIDATED_TASKS);
   if (!d) return '';
   if (d.broken) return section('tasks', 'Tasks', brokenLine(d.broken));
   const raw = d.value && typeof d.value === 'object' ? d.value : {};

@@ -218,13 +218,13 @@ test('the title and summary come from spec.md before its first R- heading', () =
   assert.match(html, /<p>Buyers can take a request back\.<\/p>/);
 });
 
-test('an unparsable gaps.json or tasks.json is named in its section and the page still renders', () => {
+test('an unparsable gaps.json or tasks-validated.json is named in its section and the page still renders', () => {
   const run = seedRun(repo, LOCKED);
   writeFileSync(join(run, 'gaps.json'), '{nope');
-  writeFileSync(join(run, 'tasks.json'), '[[');
+  writeFileSync(join(run, 'tasks-validated.json'), '[[');
   const html = page(run);
   assert.match(section(html, 'gaps'), /gaps\.json/);
-  assert.match(section(html, 'tasks'), /tasks\.json/);
+  assert.match(section(html, 'tasks'), /tasks-validated\.json/);
   assert.ok(section(html, 'behaviour'));
 });
 

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadRun } from './runs.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks } from './tasks.mjs';
+import { loadTasks, hasValidatedPlan } from './tasks.mjs';
 import { taskState } from './next.mjs';
 
 const oneLine = (s, max = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -12,7 +12,7 @@ export function statusInfo(runDir) {
   const run = loadRun(runDir);
   const counts = { approved: 0, parked: 0, pending: 0 };
   let inProgress = null;
-  const tasks = existsSync(join(runDir, 'tasks.json')) ? loadTasks(runDir).tasks : [];
+  const tasks = hasValidatedPlan(runDir) ? loadTasks(runDir).tasks : [];
   for (const t of tasks) {
     const s = taskState(runDir, t);
     counts[s.state]++;

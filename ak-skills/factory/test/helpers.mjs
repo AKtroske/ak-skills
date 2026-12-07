@@ -97,13 +97,21 @@ status: complete
 
 export const LOCKED = { spec: SPEC, scenarios: [S1], design: DESIGN, lock: true };
 
+// Writes `tasks` as the planner's draft and, unless `validated` is false, also as the validated
+// copy the run reads its plan from, as a passing `factory validate tasks` leaves them.
+export function writePlan(runDir, tasks, { validated = true } = {}) {
+  const text = JSON.stringify(tasks, null, 2) + '\n';
+  writeFileSync(join(runDir, 'tasks.json'), text);
+  if (validated) writeFileSync(join(runDir, 'tasks-validated.json'), text);
+}
+
 // Creates a run in `repo`, writes the given files, adds gaps, optionally locks it.
-export function seedRun(repo, { spec, scenarios, design, gaps, lock, tasks } = {}) {
+export function seedRun(repo, { spec, scenarios, design, gaps, lock, tasks, validated = true } = {}) {
   const { runDir } = createRun({ cwd: repo, request: 'seeded run' });
   if (spec !== undefined) writeFileSync(join(runDir, 'spec.md'), spec);
   if (scenarios !== undefined) writeFileSync(join(runDir, 'scenarios.json'), JSON.stringify(scenarios, null, 2) + '\n');
   if (design !== undefined) writeFileSync(join(runDir, 'design.md'), design);
-  if (tasks !== undefined) writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasks, null, 2) + '\n');
+  if (tasks !== undefined) writePlan(runDir, tasks, { validated });
   for (const g of gaps || []) addGaps(runDir, g.perspective, [g]);
   if (lock) {
     const r = factory(['lock', '--run', runDir]);

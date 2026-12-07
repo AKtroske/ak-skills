@@ -4,7 +4,7 @@ import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mj
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateTasks, checkTaskId } from './tasks.mjs';
+import { loadTasks, validateTasks, checkTaskId, hasValidatedPlan, draftDiffers, DRAFT_TASKS } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
@@ -278,6 +278,8 @@ function finalStep(runDir, c, t, parked) {
   if (t > 0 && !existsSync(roundFile)) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
     if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
+      // A draft the planner has written but that is not validated yet goes to validation.
+      if (draftDiffers(runDir)) return step(draftAction(runDir, c, 'repair', t));
       return step(plannerAction(runDir, c, 'repair', null, t));
     }
     const stop = items.find((i) => i.action === 'halt');
@@ -310,6 +312,15 @@ function plannerAction(runDir, c, mode, errors, round) {
   return dispatch('planner', c.profile.models.strong, packet, null, null, factoryCmd(runDir, 'validate', 'tasks'));
 }
 
+// The planner wrote a draft that is not the validated plan: validate it, or send the planner
+// back with the errors, or stop after three failed validations in a row.
+function draftAction(runDir, c, mode, round = null) {
+  const { errors } = validateTasks(runDir, c.profile);
+  if (!errors.length) return execAction(factoryCmd(runDir, 'validate', 'tasks'));
+  if (planFailedThreeTimes(runDir)) return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
+  return plannerAction(runDir, c, mode, errors, round);
+}
+
 function planFailedThreeTimes(runDir) {
   const path = join(runDir, 'plan-attempts.jsonl');
   if (!existsSync(path)) return false;
@@ -328,15 +339,11 @@ function decide(runDir) {
   if (run.halt) return gate(runDir);
   if (run.stage === 'locked') return execAction(factoryCmd(runDir, 'start'));
   const profile = loadProfile(run.repo_root);
-  if (!existsSync(join(runDir, 'tasks.json'))) return plannerAction(runDir, { profile }, 'tasks');
-  const { errors } = validateTasks(runDir, profile);
-  if (errors.length) {
-    if (planFailedThreeTimes(runDir)) return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
-    // In a repair round the planner is working from the repair packet, which keeps the
-    // existing tasks as they are.
-    const t = triageFiles(runDir).length;
-    const repairing = t > 0 && (readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? []).some((i) => i.action === 'repair');
-    return repairing ? plannerAction(runDir, { profile }, 'repair', errors, t) : plannerAction(runDir, { profile }, 'tasks', errors);
+  // Until a plan validates, the run is planning. After that it reads only the validated copy,
+  // whatever happens to the draft; a repair round is the one time the draft is read again.
+  if (!hasValidatedPlan(runDir)) {
+    if (!existsSync(join(runDir, DRAFT_TASKS))) return plannerAction(runDir, { profile }, 'tasks');
+    return draftAction(runDir, { profile }, 'tasks');
   }
   const tasks = loadTasks(runDir).tasks;
   const c = { profile, tasks };

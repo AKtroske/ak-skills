@@ -5,7 +5,7 @@ import { git } from './git.mjs';
 import { loadProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, startRun, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap } from './spec.mjs';
-import { validateTasks, checkTaskId } from './tasks.mjs';
+import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
@@ -65,7 +65,8 @@ export const verbs = {
     if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');
     const { runDir, profile } = runContext(flags);
     if (positionals[0] === 'tasks') {
-      const { errors, warnings } = validateTasks(runDir, profile);
+      // On success this also writes the validated copy the rest of the run reads the plan from.
+      const { errors, warnings } = validateAndAdopt(runDir, profile);
       // `next` reads these lines: three failures in a row stop the planning loop.
       appendLine(join(runDir, 'plan-attempts.jsonl'), JSON.stringify({ ok: errors.length === 0, at: new Date().toISOString() }));
       const out = withNext({ ok: errors.length === 0, errors, warnings }, runDir);

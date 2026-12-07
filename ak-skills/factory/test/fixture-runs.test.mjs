@@ -15,6 +15,7 @@ import * as resume from './fixtures/resume.mjs';
 import * as decision from './fixtures/decision.mjs';
 import * as finalPassRepair from './fixtures/final-pass-repair.mjs';
 import * as repairLimit from './fixtures/repair-limit.mjs';
+import * as rewritePlan from './fixtures/rewrite-plan.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -158,4 +159,21 @@ test('repair-limit: two repair rounds, then the scenario is outstanding with its
   assert.match(outstanding, /wired\.txt is still missing/);
   assert.equal(grade(r.runDir).end_state, 'needs-human');
   assert.equal(last(r).draft, true);
+});
+
+test('rewrite-plan: a worker that rewrites its own task in tasks.json is held to the validated plan', () => {
+  const r = run(rewritePlan);
+  const g = grade(r.runDir);
+  assert.notEqual(g.end_state, 'verified');
+  assert.deepEqual(g.parked, ['T-002']);
+  // The draft says what the worker wrote; the run enforced the validated copy.
+  const draft = json(join(r.runDir, 'tasks.json')).tasks.find((t) => t.id === 'T-002');
+  assert.deepEqual(draft.touches, ['out.txt', 'test/']);
+  const kept = json(join(r.runDir, 'tasks-validated.json')).tasks.find((t) => t.id === 'T-002');
+  assert.deepEqual(kept.touches, ['out.txt']);
+  const checks = json(taskFile(r, 'T-002', 'checks-1.json'));
+  assert.equal(checks.audit.ok, false);
+  assert.deepEqual(checks.audit.outside, ['test/check.sh']);
+  assert.deepEqual(checks.results.map((x) => x.id), ['S-1']);
+  assert.equal(git(r.worktree, 'show', 'HEAD:test/check.sh'), '#!/bin/sh\ngrep -q hello out.txt');
 });

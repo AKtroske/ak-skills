@@ -1,16 +1,58 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from './fsx.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { loadScenarios, parseSections } from './spec.mjs';
+import { protectedCommandIn } from './guard.mjs';
 
-export function loadTasks(runDir) {
-  const raw = readJson(join(runDir, 'tasks.json')) ?? {};
+// The planner writes `tasks.json`, the draft. When `factory validate tasks` passes, the CLI
+// writes exactly what it validated to `tasks-validated.json`, a factory-owned file. Everything
+// the run does after planning reads the plan from that copy, so a later edit of the draft (by a
+// worker, say, widening its own touches) changes nothing the run enforces.
+export const DRAFT_TASKS = 'tasks.json';
+export const VALIDATED_TASKS = 'tasks-validated.json';
+
+function withDefaults(raw) {
+  const file = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
-    ...raw,
-    checks: Array.isArray(raw.checks) ? raw.checks : [],
-    tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
-    not_built: Array.isArray(raw.not_built) ? raw.not_built : [],
+    ...file,
+    checks: Array.isArray(file.checks) ? file.checks : [],
+    tasks: Array.isArray(file.tasks) ? file.tasks : [],
+    not_built: Array.isArray(file.not_built) ? file.not_built : [],
   };
+}
+
+// The plan the run works from: the validated copy. Empty before the first plan is validated.
+export function loadTasks(runDir) {
+  return withDefaults(readJson(join(runDir, VALIDATED_TASKS)));
+}
+
+// The planner's draft, as it is on disk now. Only planning reads it.
+export function loadDraftTasks(runDir) {
+  return withDefaults(readJson(join(runDir, DRAFT_TASKS)));
+}
+
+export const hasValidatedPlan = (runDir) => existsSync(join(runDir, VALIDATED_TASKS));
+
+// True when the draft says something the validated copy does not: the planner has written a
+// plan (or a repair) that has not been validated yet, or something else changed the draft.
+export function draftDiffers(runDir) {
+  if (!existsSync(join(runDir, DRAFT_TASKS))) return false;
+  let draft;
+  try { draft = readJson(join(runDir, DRAFT_TASKS)); } catch { return true; }
+  return !isDeepStrictEqual(draft, readJson(join(runDir, VALIDATED_TASKS)));
+}
+
+// Validates the draft and, when it passes, writes it as the validated copy. The object that was
+// validated is the object written, so nothing can change in between.
+export function validateAndAdopt(runDir, profile) {
+  let raw = null;
+  let parseError = null;
+  try { raw = readJson(join(runDir, DRAFT_TASKS)); } catch (e) { parseError = e.message; }
+  const result = validateTasks(runDir, profile, raw);
+  if (parseError) result.errors.unshift({ code: 'bad-json', id: null, message: `tasks.json is not valid JSON: ${parseError}` });
+  if (result.errors.length === 0) writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
+  return result;
 }
 
 // A task id becomes a folder name, so only `T-<digits>` is accepted anywhere.
@@ -104,10 +146,39 @@ function safeTouches(task, findings) {
 
 const anyOverlap = (xs, ys) => xs.some((x) => ys.some((y) => pathsOverlap(x, y)));
 
-export function validateTasks(runDir, profile) {
+// Entries of the validated copy must stay exactly as they are; a later plan may only add.
+function unchangedEntries(runDir, file, errors) {
+  if (!hasValidatedPlan(runDir)) return;
+  const kept = loadTasks(runDir);
+  for (const [field, what] of [['tasks', 'task'], ['checks', 'check']]) {
+    for (const old of kept[field]) {
+      const now = file[field].filter((x) => x && x.id === old?.id);
+      if (now.length === 0) errors.push({ code: `removed-${what}`, id: old?.id, message: `${old?.id} is in the validated plan and was removed; existing ${field} cannot change, only new ones can be added` });
+      else if (!now.some((x) => isDeepStrictEqual(x, old))) errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} differs from the validated plan; existing ${field} cannot change, only new ones can be added` });
+    }
+  }
+}
+
+const ROLES = new Set(['build', 'check']);
+
+// A planner-written check runs inside `factory check`, which the guard exempts. One that starts a
+// command with a protected command is refused here, with the guard's own matcher.
+function protectedChecks(file, profile, errors) {
+  const entries = profile.protected?.commands ?? [];
+  for (const c of file.checks) {
+    if (!c || typeof c.ref !== 'string') continue;
+    const tpl = profile.checkers?.[c.checker]?.cmd;
+    const resolved = typeof tpl === 'string' ? tpl.replace(/\{(id|ref|artifacts|worktree)\}/g, (_, k) => (k === 'ref' ? c.ref : k === 'id' ? String(c.id) : '')) : c.ref;
+    const hit = protectedCommandIn(c.ref, entries) ?? protectedCommandIn(resolved, entries);
+    if (hit) errors.push({ code: 'protected-command', id: c.id, message: `${c.id} runs the protected command ${JSON.stringify(hit)}` });
+  }
+}
+
+// `raw` is the parsed draft; when omitted the draft is read from disk.
+export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT_TASKS))) {
   const errors = [];
   const warnings = [];
-  const file = loadTasks(runDir);
+  const file = withDefaults(raw);
   const tasks = file.tasks;
   const scenariosRaw = loadScenarios(runDir);
   const scenarios = Array.isArray(scenariosRaw) ? scenariosRaw.filter((s) => s && s.id) : [];
@@ -122,11 +193,18 @@ export function validateTasks(runDir, profile) {
   const taskIds = new Set(tasks.map((t) => t.id));
   const checkIds = new Set(file.checks.map((c) => c.id));
 
+  unchangedEntries(runDir, file, errors);
+  protectedChecks(file, profile, errors);
+
   const touches = new Map();
+  const seen = new Set();
   for (const t of tasks) {
     if (typeof t.id !== 'string' || !/^T-\d+$/.test(t.id)) {
       errors.push({ code: 'bad-task-id', id: String(t.id), message: `task id ${JSON.stringify(t.id)} must look like T-001` });
     }
+    if (seen.has(t.id)) errors.push({ code: 'duplicate-task-id', id: t.id, message: `${t.id} is used by more than one task` });
+    seen.add(t.id);
+    if (!ROLES.has(t.role)) errors.push({ code: 'bad-role', id: t.id, message: `${t.id} has role ${JSON.stringify(t.role)}; it must be "build" or "check"` });
     if (!Array.isArray(t.touches) || t.touches.length === 0) {
       errors.push({ code: 'missing-touches', id: t.id, message: `${t.id} lists no touches` });
     }
@@ -174,7 +252,9 @@ export function validateTasks(runDir, profile) {
         errors.push({ code: 'red-first-unchecked', id: t.id, message: `${t.id} builds ${s}, which is red-first, with no earlier check task for ${s}` });
       }
     }
-    for (const k of tasks.filter((x) => isCheck(x) && (x.checks ?? []).some((c) => (t.checks ?? []).includes(c)))) {
+    // Every check task's test paths, whatever scenario either task lists: a test is only ever
+    // extended by another check task.
+    for (const k of tasks.filter(isCheck)) {
       if (anyOverlap(touches.get(t.id), touches.get(k.id))) {
         errors.push({ code: 'build-touches-test', id: t.id, message: `build task ${t.id} touches paths owned by check task ${k.id}` });
       }

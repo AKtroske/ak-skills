@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
-import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
+import { loadTasks, matchesTouches, normalizeTouch, VALIDATED_TASKS } from './tasks.mjs';
 import { designFiles, loadScenarios, parseSections } from './spec.mjs';
 import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
 import { ENV_COMMAND_LIMIT_S, execShell, summarize, tailLines, taskCheckCommands } from './check.mjs';
@@ -343,7 +343,7 @@ export function buildDeciderPacket(runDir, what) {
     parts = [
       section('Read', [
         `The task folder: ${join(runDir, 'tasks', what.taskId)} (packets, reports, reviews, checks, earlier decisions).`,
-        bullets([join(runDir, 'spec.md'), join(runDir, 'tasks.json')]),
+        bullets([join(runDir, 'spec.md'), join(runDir, VALIDATED_TASKS)]),
       ].join('\n')),
       section('Decide', `Task ${what.taskId} is stuck. Decide the cause and what to do next.`),
       section('Return', `Return JSON in this shape:\n\n${fence(DECISION, 'json')}`),

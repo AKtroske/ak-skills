@@ -1,10 +1,13 @@
 // The files in a run folder that only the factory CLI writes. The guard refuses the Write family
-// on them; everything else in the folder (spec.md, design.md, tasks.json, a worker's report) is
-// written by agents and stays writable. One list, so the guard and the CLI cannot drift: the guard
-// test walks a whole run and fails on any file that is neither listed here nor agent-written.
+// on them for everyone; the other files in the folder are each written by one kind of agent, and
+// the guard allows only that agent (see AGENT_RUN_WRITES in guard.mjs). One list, so the guard and
+// the CLI cannot drift: the guard test walks a whole run and fails on any file that is neither
+// listed here nor agent-written. `tasks-validated.json` is the plan the run enforces, copied from
+// the planner's `tasks.json` when it validates.
 export const OWNED_RUN_FILES = [
   'run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl',
   'decisions.md', 'outstanding.md', 'pr-body.md', 'facts.json', 'gaps.json', 'spec.html',
+  'tasks-validated.json',
 ];
 
 // Packets the CLI assembles at the top of the run folder for the planner and the decider, and
