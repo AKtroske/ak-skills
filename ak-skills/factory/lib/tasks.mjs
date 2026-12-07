@@ -56,26 +56,60 @@ export function openPlanDispatch(runDir) {
 
 // A fresh planner dispatch starts from the trusted plan: the draft is reset to the validated
 // copy, or removed when there is none, so a draft written by anyone else is never adopted.
-export function openPlanDispatchFresh(runDir, mode, round = null) {
+// `ref` says what the dispatch is for: `{round}` for a repair, `{task, decision}` for an amendment.
+export function openPlanDispatchFresh(runDir, mode, ref = {}) {
   const copy = join(runDir, VALIDATED_TASKS);
   if (existsSync(copy)) writeJsonAtomic(join(runDir, DRAFT_TASKS), readJson(copy));
   else rmSync(join(runDir, DRAFT_TASKS), { force: true });
-  writeJsonAtomic(join(runDir, PLAN_DISPATCH), { open: true, mode, round });
+  const amend = mode === 'amend' ? { task: checkTaskId(ref.task), decision: ref.decision } : {};
+  writeJsonAtomic(join(runDir, PLAN_DISPATCH), { open: true, mode, round: ref.round ?? null, ...amend });
 }
 
-// Validates the draft and, when it passes and a planner dispatch is open, writes it as the
-// validated copy and closes the dispatch. The object that was validated is the object written.
-export function validateAndAdopt(runDir, profile) {
+// ---- Amending one task ----
+
+// The fields of a task an amendment may change. Its checks, cites and role never change, so a
+// correction to a task's paths cannot drop what the task has to pass.
+const AMENDABLE = ['touches', 'after'];
+const amendable = (t) => Object.fromEntries(AMENDABLE.map((k) => [k, t?.[k] ?? []]));
+const withoutAmendable = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => !AMENDABLE.includes(k)));
+
+// The open dispatch when it is an amendment. `target` is the one task whose paths may change, or
+// null when that task is already approved or parked: a finished task is never amended.
+function amendment(runDir) {
+  const d = openPlanDispatch(runDir);
+  if (d?.mode !== 'amend' || typeof d.task !== 'string' || !/^T-\d+$/.test(d.task)) return null;
+  const finished = existsSync(join(runDir, 'tasks', d.task, 'done.json'));
+  return { target: finished ? null : d.task, task: d.task, decision: d.decision };
+}
+
+// The draft, parsed, with a draft that is not JSON reported as an error like any other.
+export function validateDraft(runDir, profile) {
   let raw = null;
   let parseError = null;
   try { raw = readJson(join(runDir, DRAFT_TASKS)); } catch (e) { parseError = e.message; }
   const result = validateTasks(runDir, profile, raw);
   if (parseError) result.errors.unshift({ code: 'bad-json', id: null, message: `tasks.json is not valid JSON: ${parseError}` });
+  return { ...result, raw };
+}
+
+// Validates the draft and, when it passes and a planner dispatch is open, writes it as the
+// validated copy and closes the dispatch. The object that was validated is the object written.
+export function validateAndAdopt(runDir, profile) {
+  const { raw, ...result } = validateDraft(runDir, profile);
   const dispatch = openPlanDispatch(runDir);
   if (result.errors.length === 0 && !dispatch) {
     result.errors.push({ code: 'no-planner-dispatch', id: null, message: 'tasks.json is adopted only after factory next has dispatched the planner for it' });
   }
   if (result.errors.length === 0) {
+    // An amendment leaves a record in the task's folder, written first: `factory next` reads it
+    // to know the decision was acted on, and the gate lists what changed.
+    const amend = amendment(runDir);
+    if (amend) {
+      const entry = (file) => withDefaults(file).tasks.find((t) => t?.id === amend.task);
+      const before = amendable(entry(readJson(join(runDir, VALIDATED_TASKS))));
+      const now = amendable(entry(raw));
+      writeJsonAtomic(join(runDir, 'tasks', amend.task, `amend-${amend.decision}.json`), { decision: amend.decision, changed: !isDeepStrictEqual(before, now), before, now });
+    }
     writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
     writeJsonAtomic(join(runDir, PLAN_DISPATCH), { ...dispatch, open: false });
   }
@@ -173,17 +207,32 @@ function safeTouches(task, findings) {
 
 const anyOverlap = (xs, ys) => xs.some((x) => ys.some((y) => pathsOverlap(x, y)));
 
-// Entries of the validated copy must stay exactly as they are; a later plan may only add.
+// Entries of the validated copy must stay exactly as they are; a later plan may only add. An
+// amendment is the one exception, and it is narrower still: the `touches` and `after` of its one
+// task may change, and nothing is added.
 function unchangedEntries(runDir, file, errors) {
   if (!hasValidatedPlan(runDir)) return;
   const kept = loadTasks(runDir);
+  const amend = amendment(runDir);
   for (const [field, what] of [['tasks', 'task'], ['checks', 'check']]) {
+    const keptIds = new Set(kept[field].map((x) => x?.id));
     for (const old of kept[field]) {
       const now = file[field].filter((x) => x && x.id === old?.id);
+      const target = what === 'task' && amend?.target === old?.id;
       // Exactly one entry per kept id, equal to the old one: with two, which a reader picks is undefined.
       if (now.length > 1) errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} appears ${now.length} times; an entry of the validated plan must appear once, unchanged` });
       else if (now.length === 0) errors.push({ code: `removed-${what}`, id: old?.id, message: `${old?.id} is in the validated plan and was removed; existing ${field} cannot change, only new ones can be added` });
-      else if (!now.some((x) => isDeepStrictEqual(x, old))) errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} differs from the validated plan; existing ${field} cannot change, only new ones can be added` });
+      else if (target) {
+        if (!isDeepStrictEqual(withoutAmendable(now[0]), withoutAmendable(old))) errors.push({ code: 'changed-task', id: old.id, message: `${old.id}: an amendment may change only its ${AMENDABLE.join(' and ')}; every other field must stay as it is` });
+      } else if (!isDeepStrictEqual(now[0], old)) {
+        const why = amend ? `this amendment is for ${amend.task} only` : `existing ${field} cannot change, only new ones can be added`;
+        errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} differs from the validated plan; ${why}` });
+      }
+    }
+    if (amend) {
+      for (const x of file[field]) {
+        if (!keptIds.has(x?.id)) errors.push({ code: 'amend-adds', id: x?.id ?? null, message: `${x?.id} is new; an amendment adds no ${what}` });
+      }
     }
   }
 }

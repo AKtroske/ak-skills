@@ -35,7 +35,9 @@ export function extractJson(text) {
 
 const REVIEW_VERDICTS = ['approve', 'request-changes', 'open-question'];
 const CAUSES = ['code', 'check', 'environment', 'spec-gap'];
-const DECISION_ACTIONS = ['decide', 'park', 'halt'];
+// A stuck task has one cause triage does not: the plan gave it the wrong paths.
+const DECISION_CAUSES = [...CAUSES, 'plan'];
+const DECISION_ACTIONS = ['decide', 'replan', 'park', 'halt'];
 const TRIAGE_ACTIONS = ['repair', 'decide', 'park', 'halt'];
 const PLANNER_STATUS = ['done', 'needs-input'];
 const PLANNER_MODES = ['design', 'tasks', 'repair'];
@@ -66,8 +68,11 @@ function validateReview(r) {
 }
 
 function validateDecision(r) {
-  oneOf('cause', r.cause, CAUSES);
+  oneOf('cause', r.cause, DECISION_CAUSES);
   oneOf('action', r.action, DECISION_ACTIONS);
+  // `replan` corrects the plan and nothing else does; any other pairing is a mistake in the reply.
+  if (r.action === 'replan' && r.cause !== 'plan') throw new Error('action replan goes only with cause plan');
+  if (r.cause === 'plan' && r.action === 'decide') throw new Error('cause plan takes replan, park or halt; decide is for a spec-gap');
   needText('text', r.text);
   needStrings('rejected', r.rejected);
 }

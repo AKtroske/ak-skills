@@ -445,6 +445,7 @@ test('the session writes an agent reply to replies/ and records it with --from, 
   const { runDir, session } = bound();
   const file = join(runDir, 'replies', 'reviewer-T-001-1.json');
   assert.equal(isFactoryOwned('replies/reviewer-T-001-1.json'), false);
+  assert.equal(isFactoryOwned('tasks/T-001/amend-1.json'), true, 'the record of a path correction is the CLI\'s');
   allowed(g(write(session, file)));
   // The reply text never reaches the command line, so text the guard would refuse as a command
   // cannot get the record refused.

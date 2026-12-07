@@ -46,6 +46,18 @@ function decisionsOf(runDir) {
   return parts;
 }
 
+// The path corrections the planner made to a task during the run: what its `touches` gained
+// and lost each time. A person reading the pull request sees that the plan changed mid-run.
+function correctionsOf(runDir, id) {
+  const dir = join(runDir, 'tasks', id);
+  const list = (v) => (Array.isArray(v) ? v.filter((p) => typeof p === 'string') : []);
+  return numbered(dir, /^amend-(\d+)\.json$/).map(({ f }) => readJson(join(dir, f))).filter((a) => a?.changed === true).map((a) => {
+    const before = list(a.before?.touches);
+    const now = list(a.now?.touches);
+    return { task: id, added: now.filter((p) => !before.includes(p)), removed: before.filter((p) => !now.includes(p)) };
+  });
+}
+
 // Why a scenario's evidence is not counted, in words; null when it is.
 function whyNot(e, headSha) {
   if (!e) return 'no evidence was recorded';
@@ -119,13 +131,14 @@ export function computeGate(runDir) {
   for (const item of Array.isArray(triage) ? triage : []) add('triage', item.scenario, [item.text, item.where?.length ? `Where: ${item.where.join(', ')}` : ''].filter(Boolean).join('\n'));
 
   const decisions = decisionsOf(runDir);
+  const corrections = tasks.flatMap((t) => correctionsOf(runDir, t.id));
   const hr = run.halt?.reason;
   let result;
   // A plan halt with approved work is handed to a person; with none there is nothing to hand over.
   if (hr === 'blocked' || approved === 0) result = 'blocked';
   else if (outstanding.length === 0 && decisions.length === 0 && parked === 0 && !run.halt) result = 'verified';
   else result = 'needs-human';
-  return { state: result, evidence, decisions, outstanding, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
+  return { state: result, evidence, decisions, corrections, outstanding, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
 }
 
 // ---- Files ----
@@ -143,6 +156,14 @@ function prBody(g) {
   const out = [];
   if (g.decisions.length) out.push('## Decisions made without you', '', ...g.decisions.flatMap((d) => [quoted(d), '']));
   if (g.outstanding.length) out.push('## Outstanding', '', outstandingList(g), '');
+  if (g.corrections.length) {
+    const code = (p) => `\`${oneLine(p, 200).replaceAll('`', "'")}\``;
+    const line = (c) => [
+      c.added.length ? `was also allowed to change ${c.added.map(code).join(', ')}` : '',
+      c.removed.length ? `was no longer allowed to change ${c.removed.map(code).join(', ')}` : '',
+    ].filter(Boolean).join('; ') || 'had its order among the tasks changed';
+    out.push('## Paths corrected during the run', '', ...g.corrections.map((c) => `- ${code(c.task)} ${line(c)}`), '');
+  }
   out.push('## Evidence', '', '| Scenario | Title | Result | Commit |', '| --- | --- | --- | --- |');
   for (const e of g.evidence) out.push(`| ${cell(e.scenario)} | ${cell(e.title)} | ${cell(e.result)}${e.counted ? '' : ' (not counted)'} | ${e.commit ? cell(e.commit.slice(0, 10)) : '-'} |`);
   out.push('');

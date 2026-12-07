@@ -4,7 +4,7 @@ import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic }
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateTasks, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
+import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
@@ -153,8 +153,26 @@ function actOnDecision(runDir, c, task, k, dir, decision) {
     }
     return parkAction(runDir, task.id, `decision allowance spent: ${decision.text}`);
   }
+  if (decision.action === 'replan') return replanAction(runDir, c, task, k, dir, decision);
   if (decision.action === 'halt') return halt(runDir, 'decider', task.id);
   return parkAction(runDir, task.id, decision.text);
+}
+
+// The decider found that the plan gave the task the wrong paths. The planner amends that one
+// task; `validate tasks` adopts the amendment and leaves `amend-<n>.json` in the task's folder.
+// Then the task gets one more attempt at the rung it was on: the plan failed, not the worker.
+function replanAction(runDir, c, task, k, dir, decision) {
+  const j = Number(/decision-(\d+)\.json$/.exec(decision.path)[1]);
+  const amend = readJson(join(dir, `amend-${j}.json`));
+  if (amend) {
+    if (!amend.changed) return parkAction(runDir, task.id, `the planner made no path correction: ${decision.text}`);
+    return workerAt(runDir, c, task, k + 1, rungOfAttempt(dir, k, task), 'The plan for this task was corrected after the last attempt. Its `touches` in the Task section are the new ones.');
+  }
+  const replans = numbered(dir, /^decision-(\d+)\.json$/).filter(({ f }) => readJson(join(dir, f))?.action === 'replan').length;
+  if (replans > c.profile.limits.replans) return parkAction(runDir, task.id, `path corrections spent: ${decision.text}`);
+  const ref = { task: task.id, decision: j };
+  if (dispatchedFor(runDir, 'amend', ref) && draftDiffers(runDir)) return draftAction(runDir, c, 'amend', ref);
+  return plannerAction(runDir, c, 'amend', null, ref);
 }
 
 // The checks were made on a tree other than the one in the worktree now.
@@ -268,8 +286,8 @@ function finalStep(runDir, c, t, parked) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
     if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
       // A draft the planner wrote for this round goes to validation; any other draft is dropped.
-      if (dispatchedFor(runDir, 'repair', t) && draftDiffers(runDir)) return step(draftAction(runDir, c, 'repair', t));
-      return step(plannerAction(runDir, c, 'repair', null, t));
+      if (dispatchedFor(runDir, 'repair', { round: t }) && draftDiffers(runDir)) return step(draftAction(runDir, c, 'repair', { round: t }));
+      return step(plannerAction(runDir, c, 'repair', null, { round: t }));
     }
     const stop = items.find((i) => i.action === 'halt');
     if (stop) return step(halt(runDir, 'triage', stop.scenario), t);
@@ -291,18 +309,26 @@ function finalStep(runDir, c, t, parked) {
 
 // ---- The plan ----
 
-// True when `factory next` dispatched the planner in this mode (and repair round) and the
-// dispatch has not been closed by a validation that adopted its draft.
-function dispatchedFor(runDir, mode, round = null) {
+const PLAN_ATTEMPTS = 'plan-attempts.jsonl';
+
+// True when `factory next` dispatched the planner in this mode for the same thing (`ref`: the
+// repair round, or the task and decision of an amendment) and the dispatch has not been closed
+// by a validation that adopted its draft.
+function dispatchedFor(runDir, mode, ref = {}) {
   const d = openPlanDispatch(runDir);
-  return !!d && d.mode === mode && (d.round ?? null) === (round ?? null);
+  return !!d && d.mode === mode && ['round', 'task', 'decision'].every((key) => (d[key] ?? null) === (ref[key] ?? null));
 }
 
 // A dispatch without errors is fresh: it records the dispatch and resets the draft to the
 // validated plan first. With errors the planner fixes its own draft under the open dispatch.
-function plannerAction(runDir, c, mode, errors, round = null) {
-  if (!errors) openPlanDispatchFresh(runDir, mode, round);
-  const packet = buildPlannerPacket(runDir, mode, mode === 'repair' ? { round } : {});
+function plannerAction(runDir, c, mode, errors, ref = {}) {
+  if (!errors) {
+    const again = dispatchedFor(runDir, mode, ref);
+    openPlanDispatchFresh(runDir, mode, ref);
+    // A new dispatch gets its own three validations: failures of an earlier one do not count.
+    if (!again) appendLine(join(runDir, PLAN_ATTEMPTS), JSON.stringify({ fresh: mode, at: new Date().toISOString() }));
+  }
+  const packet = buildPlannerPacket(runDir, mode, ref);
   if (errors) {
     const body = errors.map((e) => `- ${e.code}${e.id ? ` ${e.id}` : ''}: ${e.message}`).join('\n');
     const text = readFileSync(packet, 'utf8');
@@ -313,15 +339,19 @@ function plannerAction(runDir, c, mode, errors, round = null) {
 
 // The planner wrote a draft that is not the validated plan: validate it, or send the planner
 // back with the errors, or stop after three failed validations in a row.
-function draftAction(runDir, c, mode, round = null) {
-  const { errors } = validateTasks(runDir, c.profile);
+function draftAction(runDir, c, mode, ref = {}) {
+  const { errors } = validateDraft(runDir, c.profile);
   if (!errors.length) return execAction(factoryCmd(runDir, 'validate', 'tasks'));
-  if (planFailedThreeTimes(runDir)) return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
-  return plannerAction(runDir, c, mode, errors, round);
+  if (planFailedThreeTimes(runDir)) {
+    // A failed amendment costs its one task; a run without a plan cannot go on at all.
+    if (mode === 'amend') return parkAction(runDir, ref.task, 'the path correction failed validation three times');
+    return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
+  }
+  return plannerAction(runDir, c, mode, errors, ref);
 }
 
 function planFailedThreeTimes(runDir) {
-  const path = join(runDir, 'plan-attempts.jsonl');
+  const path = join(runDir, PLAN_ATTEMPTS);
   if (!existsSync(path)) return false;
   const lines = readJsonLines(path);
   return lines.length >= 3 && lines.slice(-3).every((l) => l.ok === false);
@@ -383,7 +413,8 @@ export function nextAction(runDir, { log = true } = {}) {
 }
 
 // Clears the halt and removes checks files that came out blocked, so they are made again.
-// A pass or a fail is never deleted. A marker in the action log starts the repeat count over.
+// A pass or a fail is never deleted. A marker in the action log starts the repeat count over,
+// and one in the plan-attempts log starts the count of failed validations over.
 // A run that ended blocked goes back to the run stage; its halt is kept as `last_halt`. A run
 // that ended verified or needs-human is finished: the answer is a refusal.
 export function resumeRun(runDir) {
@@ -410,6 +441,9 @@ export function resumeRun(runDir) {
     if (blocked(p)) { rmSync(p); removed.push(p); }
   }
   if (run.halt) saveRun(runDir, { ...run, halt: null });
-  appendLine(join(runDir, ACTIONS_LOG), JSON.stringify({ resume: true, at: new Date().toISOString() }));
+  const at = new Date().toISOString();
+  appendLine(join(runDir, ACTIONS_LOG), JSON.stringify({ resume: true, at }));
+  // The planner gets its three validations again: a resumed plan halt would otherwise halt at once.
+  if (existsSync(join(runDir, PLAN_ATTEMPTS))) appendLine(join(runDir, PLAN_ATTEMPTS), JSON.stringify({ resume: true, at }));
   return { removed };
 }

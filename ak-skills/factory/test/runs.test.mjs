@@ -108,7 +108,7 @@ test('writeJsonAtomic leaves no temp file; proseComplete needs a final status li
 test('loadProfile fills default limits', () => {
   const repo = tmpRepo({}, { ...BASE_PROFILE, limits: {}, plan: undefined });
   const p = loadProfile(repo);
-  assert.deepEqual(p.limits, { decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, tasks_at_once: 1 });
+  assert.deepEqual(p.limits, { decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, tasks_at_once: 1, replans: 2 });
   assert.equal(p.plan.design, true);
 });
 

@@ -297,6 +297,31 @@ test('the repair planner packet lists the triage file and the round', () => {
   assert.throws(() => buildPlannerPacket(runDir, 'bogus'), /mode/);
 });
 
+test('the amend planner packet names the one task, the decision and what may change', () => {
+  const { runDir } = setup();
+  putJson(runDir, 'tasks/T-001/decision-2.json', { cause: 'plan', action: 'replan', text: 'NEEDS-SHARED', rejected: [], attempt: 1 });
+  const path = buildPlannerPacket(runDir, 'amend', { task: 'T-001', decision: 2 });
+  assert.equal(path, join(runDir, 'planner-amend-T-001-2.md'));
+  const text = read(path);
+  assert.match(text, /^# Planner: amend/);
+  assert.ok(text.includes(join(runDir, 'tasks.json')));
+  assert.ok(text.includes(join(runDir, 'tasks', 'T-001')));
+  assert.ok(text.includes('NEEDS-SHARED'));
+  assert.ok(text.includes('"id": "T-001"'));
+  assert.ok(text.includes('only its `touches` and its `after`'));
+  assert.ok(text.includes('add no task and no check'));
+  assert.throws(() => buildPlannerPacket(runDir, 'amend', { task: 'T-001' }), /decision/);
+  assert.throws(() => buildPlannerPacket(runDir, 'amend', { task: 'T-009', decision: 2 }), /no task T-009/);
+});
+
+test('the stuck decider packet offers the plan cause and the replan action', () => {
+  const { runDir } = setup();
+  const text = read(buildDeciderPacket(runDir, { kind: 'stuck', taskId: 'T-001' }));
+  assert.ok(text.includes('"plan"') && text.includes('"replan"'));
+  const triage = read(buildDeciderPacket(runDir, { kind: 'triage', round: 1 }));
+  assert.equal(triage.includes('"replan"'), false);
+});
+
 test('decider packets list the task folder, or the round file, logs and changed paths', () => {
   const { runDir, worktree } = setup();
   const stuck = read(buildDeciderPacket(runDir, { kind: 'stuck', taskId: 'T-001' }));

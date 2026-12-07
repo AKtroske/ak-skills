@@ -77,8 +77,16 @@ settings. The run's guard is a seatbelt, not a sandbox: see [factory guard](#fac
 A run that ended blocked carries on, once its cause is fixed, with
 `factory next --run <run-id> --resume` (or ask `/factory-run` to resume it).
 
+Each task lists the paths it may change (`touches`), and a change outside them fails the attempt.
+When the plan gave a task the wrong paths, the worker says which ones it needs, the decider
+confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
+may change, under the same validation as the first plan. A task gets `limits.replans`
+corrections (2 by default); the pull request lists every one.
+
 ### Limits
 
+- A path correction can widen one unfinished task. It cannot change a task's checks, add a task,
+  or give a build task a test file; a task that needs one of those is parked for a person.
 - Only a **blocked** run can be resumed. **verified** and **needs-human** are final: a change
   needs a new run.
 - A session stays bound to its run while the run is in its run stage. Start another run in a new
@@ -137,8 +145,9 @@ subagents. Inside the run folder each writer may write only its own files:
 | any other agent | nothing |
 
 The plan a run enforces is `tasks-validated.json`, which `factory validate tasks` writes from the
-planner's `tasks.json` only under a planner dispatch; its entries never change, only new ones are
-added.
+planner's `tasks.json` only under a planner dispatch. Its entries never change and only new ones
+are added, with one exception: a path correction, which changes the `touches` and `after` of the
+one unfinished task the decider named and adds nothing.
 
 It is a seatbelt, not a sandbox. It reads shell commands as text, so a redirect, a script or
 `sh -c` can still write anywhere. `factory permissions` prints allow rules for your own

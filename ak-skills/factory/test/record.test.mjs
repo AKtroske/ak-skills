@@ -95,6 +95,24 @@ test('a decide decision is appended to decisions.md as D-1 with its rejected opt
   assert.match(bad.stderr, /cause/);
 });
 
+test('a replan decision is recorded, takes none of the decision allowance and is not in decisions.md', () => {
+  const { runDir } = setup();
+  const d = { cause: 'plan', action: 'replan', text: 'The task also needs src/shared.js.', rejected: [] };
+  const r = factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify(d) });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/decision-1.json')), { ...d, attempt: 1 });
+  assert.equal(existsSync(join(runDir, 'decisions.md')), false);
+  // `replan` is the action for the cause `plan`, and for no other.
+  for (const bad of [{ ...d, cause: 'code' }, { ...d, action: 'decide' }]) {
+    const b = factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify(bad) });
+    assert.equal(b.code, 1, JSON.stringify(bad));
+    assert.match(b.stderr, /replan/);
+  }
+  // Triage has no replan: a repair task already carries its own paths.
+  const t = factory(['record', 'triage', '--round', '1', '--run', runDir], { input: JSON.stringify({ items: [{ scenario: 'S-1', cause: 'plan', action: 'repair', where: [], text: 'x' }] }) });
+  assert.equal(t.code, 1);
+});
+
 test('triage, gaps and planner results are written where the brief says', () => {
   const { runDir } = setup();
   const triage = { items: [

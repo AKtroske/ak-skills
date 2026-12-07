@@ -708,3 +708,197 @@ test('the planner tasks and repair packets list design.md only when it exists', 
   assert.equal(factory(['start', '--run', withDesign]).code, 0);
   assert.match(readFileSync(nextAction(withDesign).packet, 'utf8'), /design\.md/);
 });
+
+// ---- Correcting a task's paths mid-run ----
+
+const REPLAN = { cause: 'plan', action: 'replan', text: 'the task also needs src/shared.js' };
+const narrow = () => [task('T-001', { touches: ['src/t-001/'] }), task('T-002', { touches: ['src/t-002/'] })];
+const widened = (extra = {}) => tasksFile([task('T-001', { touches: ['src/t-001/', 'src/shared.js'], ...extra }), task('T-002', { touches: ['src/t-002/'] })]);
+
+// A task whose worker asked for a path and whose decider answered `replan`.
+function replanned(tasks = narrow(), opts = {}) {
+  const s = setup(tasks, opts);
+  fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: { question: 'I need src/shared.js, which is outside touches' } });
+  fakeDecision(s.runDir, 'T-001', REPLAN);
+  return s;
+}
+
+test('a replan decision dispatches the planner to amend that one task', () => {
+  const { runDir } = replanned();
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.equal(a.model, 'opus');
+  assert.match(a.after, /^factory validate tasks /);
+  assert.equal(a.reply_file, undefined);
+  const text = readFileSync(a.packet, 'utf8');
+  assert.match(text, /^# Planner: amend/);
+  assert.match(text, /T-001/);
+  assert.match(text, /the task also needs src\/shared\.js/);
+  assert.match(text, /only its `touches` and its `after`/);
+  assert.deepEqual(readJ(join(runDir, 'plan-dispatch.json')), { open: true, mode: 'amend', round: null, task: 'T-001', decision: 1 });
+});
+
+test('an adopted amendment gives the task one more attempt at the same rung, with the new touches', () => {
+  const { runDir } = replanned();
+  nextAction(runDir);
+  putJson(join(runDir, 'tasks.json'), widened());
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.code, 0, v.stderr);
+  assert.deepEqual(readJ(join(runDir, 'tasks', 'T-001', 'amend-1.json')), {
+    decision: 1, changed: true,
+    before: { touches: ['src/t-001/'], after: [] },
+    now: { touches: ['src/t-001/', 'src/shared.js'], after: [] },
+  });
+  assert.deepEqual(readJ(join(runDir, 'tasks-validated.json')).tasks[0].touches, ['src/t-001/', 'src/shared.js']);
+  const w = v.json.next;
+  assert.equal(w.agent, 'worker');
+  assert.equal(w.task, 'T-001');
+  assert.equal(w.attempt, 2);
+  assert.equal(w.model, 'haiku');
+  const packet = readFileSync(w.packet, 'utf8');
+  assert.match(packet, /^<!-- rung: 1 -->/);
+  assert.match(packet, /src\/shared\.js/);
+  assert.match(packet, /The plan for this task was corrected/);
+});
+
+test('an amendment may change only the touches and after of its one task, and adds nothing', () => {
+  const cases = [
+    [widened({ checks: [] }), 'changed-task', 'T-001'],
+    [widened({ title: 'Another task' }), 'changed-task', 'T-001'],
+    [tasksFile([task('T-001', { touches: ['src/t-001/'] }), task('T-002', { touches: ['src/t-002/', 'src/shared.js'] })]), 'changed-task', 'T-002'],
+    [tasksFile([...widened().tasks, task('T-003')]), 'amend-adds', 'T-003'],
+    [tasksFile(widened().tasks, { checks: [{ id: 'C-1', checker: 'cmd', ref: 'true' }] }), 'amend-adds', 'C-1'],
+  ];
+  for (const [draft, code, id] of cases) {
+    const { runDir } = replanned();
+    nextAction(runDir);
+    const before = readFileSync(join(runDir, 'tasks-validated.json'), 'utf8');
+    putJson(join(runDir, 'tasks.json'), draft);
+    const v = factory(['validate', 'tasks', '--run', runDir]);
+    assert.equal(v.code, 1, `${code} ${id}`);
+    assert.ok(v.json.errors.some((e) => e.code === code && e.id === id), `${code} ${id}: ${JSON.stringify(v.json.errors)}`);
+    assert.equal(readFileSync(join(runDir, 'tasks-validated.json'), 'utf8'), before);
+    assert.equal(existsSync(join(runDir, 'tasks', 'T-001', 'amend-1.json')), false);
+    assert.equal(v.json.next.agent, 'planner');
+    assert.match(readFileSync(v.json.next.packet, 'utf8'), /Planner: amend[\s\S]*Errors in the current tasks\.json/);
+  }
+});
+
+test('an amendment may order its task after another to settle an overlap', () => {
+  const { runDir } = replanned([task('T-001', { touches: ['src/t-001/'] }), task('T-002', { touches: ['src/shared.js'] })]);
+  nextAction(runDir);
+  const both = (after) => tasksFile([task('T-001', { touches: ['src/t-001/', 'src/shared.js'], after }), task('T-002', { touches: ['src/shared.js'] })]);
+  putJson(join(runDir, 'tasks.json'), both([]));
+  const bad = factory(['validate', 'tasks', '--run', runDir]);
+  assert.ok(bad.json.errors.some((e) => e.code === 'overlap'));
+  putJson(join(runDir, 'tasks.json'), both(['T-002']));
+  const ok = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(ok.code, 0, ok.stderr);
+  // T-001 now waits for T-002, so T-002 is worked on first.
+  assert.equal(ok.json.next.task, 'T-002');
+  done(runDir, 'T-002');
+  const w = nextAction(runDir);
+  assert.deepEqual([w.agent, w.task, w.attempt], ['worker', 'T-001', 2]);
+});
+
+test('a build task is never given a path a check task owns, even in an amendment', () => {
+  const tasks = [task('T-001', { role: 'check', touches: ['test/a.test.js'] }), task('T-002', { touches: ['src/t-002/'], after: ['T-001'] })];
+  const { runDir } = setup(tasks);
+  done(runDir, 'T-001');
+  fakeAttempt(runDir, 'T-002', 1, { rung: 1, report: { question: 'I need to change test/a.test.js' } });
+  fakeDecision(runDir, 'T-002', REPLAN);
+  nextAction(runDir);
+  putJson(join(runDir, 'tasks.json'), tasksFile([tasks[0], { ...tasks[1], touches: ['src/t-002/', 'test/a.test.js'] }]));
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.code, 1);
+  assert.ok(v.json.errors.some((e) => e.code === 'build-touches-test'));
+});
+
+test('an amendment that changes nothing parks the task', () => {
+  const { runDir } = replanned();
+  nextAction(runDir);
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.code, 0, v.stderr);
+  assert.equal(readJ(join(runDir, 'tasks', 'T-001', 'amend-1.json')).changed, false);
+  assert.match(v.json.next.command, /^factory commit T-001 --park --reason 'the planner made no path correction: /);
+});
+
+test('three failed validations of an amendment park the task; the run goes on', () => {
+  const { runDir } = replanned();
+  nextAction(runDir);
+  putJson(join(runDir, 'tasks.json'), widened({ checks: [] }));
+  for (const _ of [1, 2]) assert.equal(factory(['validate', 'tasks', '--run', runDir]).json.next.agent, 'planner');
+  const third = factory(['validate', 'tasks', '--run', runDir]);
+  assert.match(third.json.next.command, /^factory commit T-001 --park --reason 'the path correction failed validation three times' /);
+  assert.equal(halt(runDir), null);
+});
+
+test('a task gets limits.replans path corrections; one more replan parks it', () => {
+  assert.equal(BASE_PROFILE.limits.replans, undefined, 'the default applies');
+  const { runDir } = setup(narrow());
+  const dir = join(runDir, 'tasks', 'T-001');
+  for (const j of [1, 2]) {
+    fakeAttempt(runDir, 'T-001', j, { rung: 1, report: { question: 'another path' } });
+    fakeDecision(runDir, 'T-001', REPLAN);
+    putJson(join(dir, `amend-${j}.json`), { decision: j, changed: true, before: {}, now: {} });
+    const w = nextAction(runDir);
+    assert.deepEqual([w.agent, w.attempt], ['worker', j + 1]);
+  }
+  fakeAttempt(runDir, 'T-001', 3, { rung: 1, report: { question: 'yet another path' } });
+  fakeDecision(runDir, 'T-001', REPLAN);
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --park --reason 'path corrections spent: /);
+});
+
+test('an amendment is not offered for a task that is already finished', () => {
+  const { runDir } = replanned();
+  nextAction(runDir);
+  done(runDir, 'T-001', 'parked');
+  putJson(join(runDir, 'tasks.json'), widened());
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.code, 1);
+  assert.ok(v.json.errors.some((e) => e.code === 'changed-task' && e.id === 'T-001'));
+});
+
+test('a draft that is not valid JSON sends the planner back with the error', () => {
+  const { runDir } = setup();
+  unplan(runDir);
+  put(join(runDir, 'tasks.json'), '{"tasks": [');
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.match(readFileSync(a.packet, 'utf8'), /bad-json/);
+});
+
+test('a fresh planner dispatch starts the count of failed validations over', () => {
+  const { runDir } = setup([task('T-001')]);
+  put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\n{"ok":false}\n{"ok":false}\n');
+  done(runDir, 'T-001');
+  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair')] });
+  assert.equal(nextAction(runDir).agent, 'planner');
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1, touches: [] })]));
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner', 'the first failure of the repair plan goes back to the planner');
+  assert.equal(halt(runDir), null);
+});
+
+test('resuming a run that halted on its plan gives the planner three more validations', () => {
+  const { runDir } = setup();
+  unplan(runDir);
+  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
+  put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\n{"ok":false}\n{"ok":false}\n');
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  resumeRun(runDir);
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.match(readFileSync(a.packet, 'utf8'), /scenario-uncovered/);
+});
+
+test('recording a replan decision prints the planner amendment as the next action', () => {
+  const { runDir } = setup(narrow());
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: { question: 'I need src/shared.js' } });
+  const r = factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify({ ...REPLAN, rejected: [] }) });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.next.agent, 'planner');
+  assert.match(r.json.next.packet, /planner-amend-T-001-1\.md$/);
+});

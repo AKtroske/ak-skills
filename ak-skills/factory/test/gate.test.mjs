@@ -421,3 +421,16 @@ test('pull_request.base names the base when the repository HEAD is detached; wit
   const { runDir: ok } = startedRun(withBase);
   assert.equal(loadRun(ok).pr_base, 'release');
 });
+
+test('a path correction made during the run is listed in the pull request body and does not stop verified', () => {
+  const { runDir } = setup();
+  putJson(join(runDir, 'tasks', 'T-001', 'amend-1.json'), { decision: 1, changed: true, before: { touches: ['src/'], after: [] }, now: { touches: ['src/', 'lib/`shared`.js'], after: [] } });
+  putJson(join(runDir, 'tasks', 'T-001', 'amend-2.json'), { decision: 2, changed: false, before: { touches: ['src/'], after: [] }, now: { touches: ['src/'], after: [] } });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'verified');
+  assert.deepEqual(g.corrections, [{ task: 'T-001', added: ['lib/`shared`.js'], removed: [] }]);
+  writeGate(runDir);
+  const body = read(join(runDir, 'pr-body.md'));
+  assert.match(body, /^## Paths corrected during the run$/m);
+  assert.ok(body.includes("- `T-001` was also allowed to change `lib/'shared'.js`"));
+});

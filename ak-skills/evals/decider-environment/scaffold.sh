@@ -123,7 +123,7 @@ Task T-001 is stuck. Decide the cause and what to do next.
 Return JSON in this shape:
 
 ```json
-{"cause": "code"|"check"|"environment"|"spec-gap", "action": "decide"|"park"|"halt", "text": string, "rejected": [string]}
+{"cause": "code"|"check"|"environment"|"spec-gap"|"plan", "action": "decide"|"replan"|"park"|"halt", "text": string, "rejected": [string]}
 ```
 FACTORY_EOF
 
