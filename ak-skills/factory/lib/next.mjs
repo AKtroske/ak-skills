@@ -34,6 +34,8 @@ function dispatch(agent, model, packet, task, attempt, after) {
 // is for, so the same dispatch always names the same file.
 function dispatchForReply(runDir, agent, model, packet, task, attempt, name, recordWords) {
   const replyFile = join(runDir, 'replies', name);
+  // A reply left from an earlier dispatch is removed, so the session writes a new file.
+  rmSync(replyFile, { force: true });
   const after = `${factoryCmd(runDir, ...recordWords)} --from ${quote(replyFile)}`;
   return { ...dispatch(agent, model, packet, task, attempt, after), reply_file: replyFile };
 }

@@ -292,6 +292,8 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
   const run = loadRun(runDir);
   const profile = loadRunProfile(runDir, run);
   const at = (f) => join(runDir, f);
+  // design.md is listed only when there is one: a profile may turn the design step off.
+  const design = existsSync(at('design.md')) ? [at('design.md')] : [];
   const parts = [];
   let name = `planner-${mode}`;
   if (mode === 'design') {
@@ -305,7 +307,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     );
   } else if (mode === 'tasks') {
     parts.push(
-      section('Read', bullets([at('spec.md'), at('design.md'), at('scenarios.json')])),
+      section('Read', bullets([at('spec.md'), ...design, at('scenarios.json')])),
       section('Write', `Write ${at('tasks.json')} in this shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
       section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}`),
     );
@@ -314,7 +316,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     if (!Number.isInteger(round) || round < 1) throw new Error('repair needs a round');
     name += `-${round}`;
     parts.push(
-      section('Read', bullets([at('spec.md'), at('design.md'), at('scenarios.json'), at('tasks.json'), at(`final/triage-${round}.json`)])),
+      section('Read', bullets([at('spec.md'), ...design, at('scenarios.json'), at('tasks.json'), at(`final/triage-${round}.json`)])),
       section('Write', `Append tasks to ${at('tasks.json')} with \`repairs\` set to the scenario and \`round\` set to ${round}. Do not change existing tasks. Task shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
       section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}`),
     );

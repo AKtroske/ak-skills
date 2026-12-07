@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
@@ -128,7 +128,10 @@ export const verbs = {
       perspective: flags.perspective, mode: flags.mode,
     };
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
-    return withNext(recordResult(runDir, kind, opts, text), runDir);
+    const out = recordResult(runDir, kind, opts, text);
+    // Recorded: the reply file has done its job. A failed record leaves it for the retry.
+    if (typeof flags.from === 'string') rmSync(flags.from, { force: true });
+    return withNext(out, runDir);
   },
   commit({ flags, positionals }) {
     if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text>] --run <run>');

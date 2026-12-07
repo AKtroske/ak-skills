@@ -678,3 +678,33 @@ test('the planner of the run stage has no reply_file: its after validates the fi
   assert.equal(a.agent, 'planner');
   assert.equal('reply_file' in a, false);
 });
+
+test('a leftover reply_file is removed before its dispatch is returned, and a successful record --from removes it', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  const replyFile = join(runDir, 'replies', 'reviewer-T-001-1.json');
+  putJson(replyFile, { stale: true });
+  const r = nextAction(runDir);
+  assert.equal(r.reply_file, replyFile);
+  assert.equal(existsSync(replyFile), false, 'the stale reply is gone, so the session writes a fresh file');
+  writeFileSync(replyFile, 'not json at all');
+  const bad = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir, '--from', replyFile]);
+  assert.notEqual(bad.code, 0);
+  assert.equal(existsSync(replyFile), true, 'a failed record keeps the reply for the retry');
+  writeFileSync(replyFile, JSON.stringify({ verdict: 'approve', findings: [], question: null }));
+  const ok = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir, '--from', replyFile]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(existsSync(replyFile), false);
+});
+
+test('the planner tasks and repair packets list design.md only when it exists', () => {
+  const repo = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, plan: { design: false } });
+  const runDir = seedRun(repo, { ...LOCKED, design: undefined });
+  assert.equal(factory(['start', '--run', runDir]).code, 0);
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.doesNotMatch(readFileSync(a.packet, 'utf8'), /design\.md/);
+  const withDesign = seedRun(tmpRepo({ 'a.txt': 'x' }), LOCKED);
+  assert.equal(factory(['start', '--run', withDesign]).code, 0);
+  assert.match(readFileSync(nextAction(withDesign).packet, 'utf8'), /design\.md/);
+});
