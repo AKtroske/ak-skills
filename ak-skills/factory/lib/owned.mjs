@@ -4,11 +4,11 @@
 // the CLI cannot drift: the guard test walks a whole run and fails on any file that is neither
 // listed here nor agent-written. `tasks-validated.json` is the plan the run enforces, copied from
 // the planner's `tasks.json` when it validates; `plan-dispatch.json` records the planner dispatch
-// whose draft alone may be adopted.
+// whose draft alone may be adopted; `profile.json` is the profile frozen at lock.
 export const OWNED_RUN_FILES = [
   'run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl',
   'decisions.md', 'outstanding.md', 'pr-body.md', 'facts.json', 'gaps.json', 'spec.html',
-  'tasks-validated.json', 'plan-dispatch.json',
+  'tasks-validated.json', 'plan-dispatch.json', 'profile.json',
 ];
 
 // Packets the CLI assembles at the top of the run folder for the planner and the decider, and

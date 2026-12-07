@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { devNull } from 'node:os';
 import { join, dirname } from 'node:path';
 import { loadRun, approvedHead } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditTask } from './audit.mjs';
@@ -210,7 +210,7 @@ export function taskChecks(runDir, taskId) {
 // Each check of a task with the command `checkTask` runs for it in the given attempt.
 export function taskCheckCommands(runDir, taskId, attempt) {
   const run = loadRun(runDir);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const logDir = join(runDir, 'tasks', taskId, `checks-${attempt}`);
   return taskChecks(runDir, taskId).map(({ check }) => ({
     id: check.id,
@@ -238,7 +238,7 @@ function requireLock(runDir) {
 export function checkTask(runDir, taskId, attempt) {
   requireLock(runDir);
   const run = loadRun(runDir);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
   const changed = changedFiles(auditCtx(run), approvedHead(run));
@@ -267,7 +267,7 @@ export function checkTask(runDir, taskId, attempt) {
 export function checkFinal(runDir, round) {
   requireLock(runDir);
   const run = loadRun(runDir);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
   const scenarios = loadScenarios(runDir);

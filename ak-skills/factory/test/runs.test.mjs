@@ -150,3 +150,35 @@ test('init names the plugin checklist directory by absolute path', () => {
   assert.ok(isAbsolute(r.json.checklists));
   for (const n of ['experience', 'checks', 'technical']) assert.ok(existsSync(join(r.json.checklists, `${n}.md`)), n);
 });
+
+test('lock snapshots the profile into the run; after lock the repository profile no longer matters', async () => {
+  const { seedRun, LOCKED, task, tasksFile } = await import('./helpers.mjs');
+  const { sha256File } = await import('../lib/fsx.mjs');
+  const { rmSync } = await import('node:fs');
+  const repo = tmpRepo({ 'a.txt': 'x' });
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001')]) });
+  const snap = join(runDir, 'profile.json');
+  assert.deepEqual(readJson(snap), readJson(profilePath(repo)));
+  assert.equal(loadRun(runDir).profile_digest, sha256File(snap));
+  const before = factory(['next', '--run', runDir]);
+  assert.equal(before.code, 0, before.stderr);
+  // Editing, then deleting, the repository's profile changes nothing for the run.
+  writeFileSync(profilePath(repo), JSON.stringify({ ...BASE_PROFILE, branch: { pattern: 'other/{run}', never_commit: [] }, protected: { paths: [], commands: [] } }));
+  const edited = factory(['start', '--run', runDir]);
+  assert.equal(edited.code, 0, edited.stderr);
+  assert.match(edited.json.branch, /^factory\//);
+  rmSync(profilePath(repo));
+  const gone = factory(['next', '--run', runDir]);
+  assert.equal(gone.code, 0, gone.stderr);
+  assert.equal(before.json.action, 'exec');
+  assert.equal(gone.json.agent, 'worker');
+  // A missing or changed snapshot is an error that names it.
+  writeFileSync(snap, JSON.stringify({ ...BASE_PROFILE, protected: { paths: [], commands: [] } }));
+  const changed = factory(['next', '--run', runDir]);
+  assert.notEqual(changed.code, 0);
+  assert.match(changed.stderr, /profile\.json/);
+  rmSync(snap);
+  const missing = factory(['next', '--run', runDir]);
+  assert.notEqual(missing.code, 0);
+  assert.match(missing.stderr, /profile\.json/);
+});

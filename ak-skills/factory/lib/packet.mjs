@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch, VALIDATED_TASKS } from './tasks.mjs';
 import { designFiles, loadScenarios, parseSections } from './spec.mjs';
 import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
@@ -38,7 +38,7 @@ const assemble = (parts) => parts.join('\n');
 function context(runDir, taskId) {
   const run = loadRun(runDir);
   if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const task = loadTasks(runDir).tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   return { run, profile, task };
@@ -290,7 +290,7 @@ const dataPaths = (paths) => paths.map((p) => `- ${JSON.stringify(p)}`).join('\n
 export function buildPlannerPacket(runDir, mode, extra = {}) {
   if (!['design', 'tasks', 'repair'].includes(mode)) throw new Error(`planner mode must be design, tasks or repair; got ${mode}`);
   const run = loadRun(runDir);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const at = (f) => join(runDir, f);
   const parts = [];
   let name = `planner-${mode}`;

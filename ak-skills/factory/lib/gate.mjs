@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
-import { loadProfile, PR_PLACEHOLDERS } from './profile.mjs';
+import { loadRunProfile, PR_PLACEHOLDERS } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
@@ -166,7 +166,7 @@ export function finishedAction(runDir) {
   const body = join(runDir, 'pr-body.md');
   // One pass, so a value that contains `{body}` is never substituted again. Each placeholder is
   // a whole shell word (the profile checks that), so a single-quoted value is one safe word.
-  const pr = loadProfile(run.repo_root).pull_request;
+  const pr = loadRunProfile(runDir, run).pull_request;
   const values = { branch: shellQuote(run.branch ?? ''), base: shellQuote(pr.base ?? run.pr_base ?? ''), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
   const filled = pr.command.replace(PR_PLACEHOLDERS, (_, k) => values[k]).trim();
   // The command runs in the run's worktree, whatever folder the caller is in.
@@ -192,7 +192,7 @@ export function writeGate(runDir, report = {}) {
   const g = computeGate(runDir);
   writeTextAtomic(join(runDir, 'outstanding.md'), outstandingMd(g));
   if (g.state !== 'blocked') writeTextAtomic(join(runDir, 'pr-body.md'), prBody(g));
-  stopEnvironments(run, loadProfile(run.repo_root));
+  stopEnvironments(run, loadRunProfile(runDir, run));
   saveRun(runDir, { ...loadRun(runDir), end_state: g.state, stage: 'done' });
   try { renderPage(runDir); } catch (e) {
     process.stderr.write(`render: ${e.message}\n`);

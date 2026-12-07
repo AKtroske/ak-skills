@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks, validateTasks, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
@@ -94,7 +94,7 @@ function rungOfAttempt(dir, k, task) {
 // The state of one task, read from its folder.
 export function taskState(runDir, task) {
   const dir = taskDir(runDir, task.id);
-  const profile = loadProfile(loadRun(runDir).repo_root);
+  const profile = loadRunProfile(runDir, loadRun(runDir));
   const done = readJson(join(dir, 'done.json'));
   const attempt = highestPacket(dir);
   const rung = attempt ? rungOfAttempt(dir, attempt, task) : null;
@@ -348,7 +348,7 @@ function decide(runDir) {
   if (run.end_state) return finishedAction(runDir);
   if (run.halt) return gate(runDir);
   if (run.stage === 'locked') return execAction(factoryCmd(runDir, 'start'));
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   // Until a plan validates, the run is planning. After that it reads only the validated copy,
   // whatever happens to the draft; a repair round is the one time the draft is read again.
   if (!hasValidatedPlan(runDir)) {

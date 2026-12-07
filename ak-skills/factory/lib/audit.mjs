@@ -1,5 +1,5 @@
 import { loadRun, approvedHead } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
 import { verifyLock } from './lock.mjs';
 import { changedFiles, hiddenFiles, onBranchAt, auditCtx, tamperingIn } from './git.mjs';
@@ -17,7 +17,7 @@ export function auditTask(runDir, taskId) {
   if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
   const task = loadTasks(runDir).tasks.find((t) => t.id === taskId);
   if (!task) throw new Error(`no task ${taskId}`);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const ctx = auditCtx(run);
   const since = approvedHead(run);
   const changed = changedFiles(ctx, since);

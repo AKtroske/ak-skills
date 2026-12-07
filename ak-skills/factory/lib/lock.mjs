@@ -1,8 +1,9 @@
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, sha256File } from './fsx.mjs';
 import { loadRun, saveRun } from './runs.mjs';
 import { validateSpec, openBlocking } from './spec.mjs';
+import { profilePath, RUN_PROFILE } from './profile.mjs';
 
 export class LockRefused extends Error {
   constructor(findings, gaps) {
@@ -35,9 +36,13 @@ export function lockRun(runDir, profile, { relock = false } = {}) {
   for (const f of LOCKED_FILES) {
     if (existsSync(join(runDir, f))) files[f] = sha256File(join(runDir, f));
   }
+  // The profile is frozen with the spec: the run reads this snapshot from now on.
+  const snap = join(runDir, RUN_PROFILE);
+  copyFileSync(profilePath(run.repo_root), `${snap}.tmp`);
+  renameSync(`${snap}.tmp`, snap);
   const lock = { files, locked_at: new Date().toISOString() };
   writeJsonAtomic(join(runDir, 'lock.json'), lock);
-  saveRun(runDir, { ...run, stage: 'locked' });
+  saveRun(runDir, { ...run, stage: 'locked', profile_digest: sha256File(snap) });
   return lock;
 }
 

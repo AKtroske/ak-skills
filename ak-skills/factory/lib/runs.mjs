@@ -3,7 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readJson, writeJsonAtomic, writeTextAtomic, sha256File } from './fsx.mjs';
 import { git, head, createWorktree, gitConfigHash, onBranchAt } from './git.mjs';
-import { profilePath, loadProfile } from './profile.mjs';
+import { profilePath, loadRunProfile } from './profile.mjs';
 
 export function factoryHome() {
   return process.env.FACTORY_HOME || join(homedir(), '.factory');
@@ -95,7 +95,7 @@ function startBranch(repoRoot) {
 export function startRun(runDir) {
   const run = loadRun(runDir);
   if (run.stage !== 'locked' && run.stage !== 'run') throw new Error(`cannot start a run in stage ${run.stage}; lock it first`);
-  const profile = loadProfile(run.repo_root);
+  const profile = loadRunProfile(runDir, run);
   const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
   if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
   const prBase = run.pr_base ?? profile.pull_request.base ?? startBranch(run.repo_root);

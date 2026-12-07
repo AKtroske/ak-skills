@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, startRun, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap } from './spec.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
@@ -30,7 +30,7 @@ export class Exit extends Error {
 function runContext(flags) {
   const runDir = resolveRun(flags.run);
   const run = loadRun(runDir);
-  return { runDir, run, profile: loadProfile(run.repo_root) };
+  return { runDir, run, profile: loadRunProfile(runDir, run) };
 }
 
 // Adds what the run does next to a verb's output. The verb has already changed state, so a

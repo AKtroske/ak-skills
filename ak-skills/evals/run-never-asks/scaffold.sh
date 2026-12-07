@@ -86,7 +86,8 @@ Tests that run src/greet.js as a child process and check its output and exit cod
 status: complete
 FACTORY_EOF
 
-# run.json and lock.json as `factory init` and `factory lock` write them.
+# run.json, lock.json and the profile snapshot as `factory init` and `factory lock` write them.
+cp .factory/profile.json run/profile.json
 root=$(git rev-parse --show-toplevel)
 repo=$(basename "$root")
 base=$(git rev-parse HEAD)
@@ -102,7 +103,7 @@ cat > run/run.json <<FACTORY_EOF
   "repo_root": "$root",
   "base_commit": "$base",
   "base_branch": "$branch",
-  "profile_digest": "$(sha .factory/profile.json)",
+  "profile_digest": "$(sha run/profile.json)",
   "stage": "locked",
   "branch": null,
   "worktree": null,

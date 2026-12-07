@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from './fsx.mjs';
+import { readJson, sha256File } from './fsx.mjs';
 
 export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'standing', 'environments', 'protected', 'pull_request'];
 
@@ -40,8 +40,25 @@ export function profilePath(repoRoot) {
   return join(repoRoot, '.factory', 'profile.json');
 }
 
+// The snapshot of the profile that `factory lock` writes into the run folder. From the lock on,
+// the run reads only this, so editing or deleting the repository's profile changes nothing.
+export const RUN_PROFILE = 'profile.json';
+
+// The profile a run reads: the repository's file before the lock, the snapshot after it. A
+// snapshot that is missing or does not match run.json's profile_digest is an error naming it.
+export function loadRunProfile(runDir, run) {
+  if (run.stage === 'spec') return loadProfile(run.repo_root);
+  const path = join(runDir, RUN_PROFILE);
+  if (!existsSync(path)) throw new ProfileError(`the run's profile snapshot ${path} is missing`, []);
+  if (sha256File(path) !== run.profile_digest) throw new ProfileError(`the run's profile snapshot ${path} does not match the profile_digest recorded at lock`, []);
+  return readProfileFile(path);
+}
+
 export function loadProfile(repoRoot) {
-  const path = profilePath(repoRoot);
+  return readProfileFile(profilePath(repoRoot));
+}
+
+function readProfileFile(path) {
   if (!existsSync(path)) {
     throw new ProfileError(`no profile at ${path}; required sections: ${REQUIRED_SECTIONS.join(', ')}`, [...REQUIRED_SECTIONS]);
   }

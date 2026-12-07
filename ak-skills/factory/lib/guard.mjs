@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { appendLine, readJson, writeJsonAtomic } from './fsx.mjs';
 import { factoryHome, resolveRun } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { isFactoryOwned } from './owned.mjs';
 
 // The pre-tool-use guard is a SEATBELT, not a sandbox. It stops an agent that wanders (a push, a
@@ -227,7 +227,7 @@ function checkBash(command, input, ctx, run, home) {
     if (writes) return deny('shell write into the run folder', ctx);
   }
   // 5: protected commands, only at the start of a command.
-  const hit = protectedCommandIn(command, loadProfile(run.repo_root).protected?.commands);
+  const hit = protectedCommandIn(command, loadRunProfile(ctx.run_dir, run).protected?.commands);
   if (hit !== null) return deny(`protected command: ${hit}`, ctx);
   return ALLOW;
 }
