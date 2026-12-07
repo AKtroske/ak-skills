@@ -142,8 +142,8 @@ export const verbs = {
   },
   next({ flags }) {
     const runDir = resolveRun(flags.run);
-    if (flags.resume === true) resumeRun(runDir);
-    const action = nextAction(runDir);
+    const resumed = flags.resume === true ? resumeRun(runDir) : null;
+    const action = resumed?.refuse ?? nextAction(runDir);
     if (action.action === 'refuse') throw new Exit(1, action, `refused: ${action.reason}${action.files.length ? `: ${action.files.join(', ')}` : ''}`);
     return action;
   },

@@ -149,7 +149,8 @@ function boundRun(home, session) {
   try { run = readJson(join(run_dir, 'run.json')); } catch (e) { return { run_dir, run: null, broken: `run.json: ${e.message}` }; }
   if (!run) return { run_dir, run: null, broken: 'run.json is missing' };
   if (typeof run !== 'object' || Array.isArray(run) || typeof run.stage !== 'string') return { run_dir, run: null, broken: 'run.json is not a run' };
-  if (run?.stage === 'done') return drop();
+  // A finished run guards nothing, but its binding stays: `next --resume` can bring it back.
+  if (run?.stage === 'done') return null;
   return { run_dir, run };
 }
 

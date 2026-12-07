@@ -73,7 +73,7 @@ function checkExit(action, r) {
   if (r.code !== 0 && !normal) throw new Error(`${action} exited ${r.code}: ${r.stderr}`);
 }
 
-function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null }, mine) {
+function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null, resumeFlag = false }, mine) {
   const home = resume ? resume.home : tmpHome();
   process.env.FACTORY_HOME = home;
   if (!resume) mine[1] = home;
@@ -93,8 +93,11 @@ function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null }, 
     const lock = factory(['lock', '--run', runDir], { cwd: repo });
     if (lock.code !== 0) throw new Error(`lock failed: ${lock.stderr}`);
   }
+  // `resumeFlag` asks the first `next` with --resume, as a person does after fixing a blocked run.
+  let flag = resumeFlag ? ' --resume' : '';
   const ask = () => {
-    const r = shell(`factory next --run ${JSON.stringify(runDir)}`, { cwd: repo, home });
+    const r = shell(`factory next --run ${JSON.stringify(runDir)}${flag}`, { cwd: repo, home });
+    flag = '';
     checkExit('factory next', r);
     if (!r.json) throw new Error(`next printed no JSON: ${r.stderr}`);
     return r.json;

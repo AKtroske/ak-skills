@@ -36,3 +36,4 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 - Never skip, reorder or change an action.
 - Never retry a tool call the guard refused, and never work around it.
 - Never run a command that an action did not give you, other than `factory next` and `factory status` as above.
+- When the owner asks to resume a run that ended blocked, start with `factory next --run <run-id> --resume` in place of step 1. A run that ended verified or needs-human is not resumed: report the refusal and stop.

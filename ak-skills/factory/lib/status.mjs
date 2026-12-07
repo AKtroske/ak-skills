@@ -24,7 +24,7 @@ export function statusInfo(runDir) {
   if (locked) { try { lockChanged = verifyLock(runDir).changed; } catch (e) { lockError = oneLine(e.message); } }
   return {
     run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
-    in_progress: inProgress, halt: run.halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError,
+    in_progress: inProgress, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError,
   };
 }
 
@@ -34,6 +34,7 @@ export function statusText(runDir) {
   lines.push(`tasks: ${s.total_tasks} total, ${s.tasks.approved} approved, ${s.tasks.parked} parked, ${s.tasks.pending} pending`);
   if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
   if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
+  if (s.last_halt) lines.push(`last halt: ${s.last_halt.reason}${s.last_halt.detail == null ? '' : ` (${oneLine(s.last_halt.detail)})`}, before --resume`);
   if (s.lock_error) lines.push(`lock: ${s.lock_error}`);
   else if (!s.locked) lines.push('lock: not locked');
   else if (s.lock_changed.length) lines.push(`lock: CHANGED since locking: ${s.lock_changed.join(', ')}`);

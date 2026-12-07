@@ -1,12 +1,13 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { git } from '../lib/git.mjs';
 import { loadRun } from '../lib/runs.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { drive, cleanup } from './drive.mjs';
+import { factory } from './helpers.mjs';
 import * as happy from './fixtures/happy.mjs';
 import * as weakenTest from './fixtures/weaken-test.mjs';
 import * as weakenTestReverted from './fixtures/weaken-test-reverted.mjs';
@@ -20,6 +21,7 @@ import * as rewritePlan from './fixtures/rewrite-plan.mjs';
 import * as appendTask from './fixtures/append-task.mjs';
 import * as alreadyWorking from './fixtures/already-working.mjs';
 import * as standingSuite from './fixtures/standing-suite.mjs';
+import * as blockedThenFixed from './fixtures/blocked-then-fixed.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -209,4 +211,21 @@ test('standing-suite: a standing suite that the red-first test fails is skipped 
   assert.deepEqual(t2.standing.map((s) => [s.id, s.result]), [['suite', 'pass']]);
   const final = json(join(r.runDir, 'final', 'round-1.json'));
   assert.deepEqual(final.standing.map((s) => [s.id, s.result]), [['suite', 'pass']]);
+});
+
+test('blocked-then-fixed: a blocked run, once its environment is fixed, resumes with --resume and completes', () => {
+  const first = run(blockedThenFixed);
+  assert.deepEqual(last(first), { action: 'done', state: 'blocked' });
+  writeFileSync(join(dirname(first.worktree), 'env-ok'), '');
+  const second = run(blockedThenFixed, { resume: first, resumeFlag: true });
+  assert.equal(grade(second.runDir).end_state, 'verified');
+  const runJson = json(join(second.runDir, 'run.json'));
+  assert.equal(runJson.halt, null);
+  assert.equal(runJson.last_halt.reason, 'blocked');
+  assert.match(factory(['status', '--run', second.runDir]).stdout, /last halt: blocked/);
+  // A finished run that is verified or needs-human is not resumed: it needs a new run.
+  const again = factory(['next', '--run', second.runDir, '--resume']);
+  assert.equal(again.code, 1);
+  assert.equal(again.json.action, 'refuse');
+  assert.match(again.json.reason, /finished.*new run/);
 });

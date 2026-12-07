@@ -249,12 +249,15 @@ test('shell writes into the run folder are refused; reads and factory calls are 
   denied(g(bash(session, `factory check T-001 --run ${runDir}; rm ${runDir}/run.json`)), /shell write/);
 });
 
-test('stale bindings are dropped: a missing run folder or a finished run', () => {
+test('a finished run guards nothing but keeps its binding, so a resumed run is guarded again; a missing run folder is dropped', () => {
   const { runDir, session } = bound();
   const file = join(home(), 'sessions', `${session}.json`);
-  saveRun(runDir, { ...loadRun(runDir), stage: 'done' });
+  saveRun(runDir, { ...loadRun(runDir), stage: 'done', end_state: 'blocked' });
   allowed(g(bash(session, 'git push')));
-  assert.equal(existsSync(file), false);
+  allowed(g(bash(session, `factory next --run ${runDir} --resume`)));
+  assert.equal(existsSync(file), true);
+  saveRun(runDir, { ...loadRun(runDir), stage: 'run', end_state: null });
+  denied(g(bash(session, 'git push')), /protected command/);
   const second = bound();
   writeFileSync(join(home(), 'sessions', 'gone.json'), JSON.stringify({ run_dir: join(second.runDir, 'nope') }));
   allowed(g(bash('gone', 'git push')));

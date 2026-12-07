@@ -395,8 +395,18 @@ export function nextAction(runDir, { log = true } = {}) {
 
 // Clears the halt and removes checks files that came out blocked, so they are made again.
 // A pass or a fail is never deleted. A marker in the action log starts the repeat count over.
+// A run that ended blocked goes back to the run stage; its halt is kept as `last_halt`. A run
+// that ended verified or needs-human is finished: the answer is a refusal.
 export function resumeRun(runDir) {
-  const run = loadRun(runDir);
+  let run = loadRun(runDir);
+  if (run.end_state && run.end_state !== 'blocked') {
+    return { refuse: { action: 'refuse', reason: `the run finished ${run.end_state}; a new run is needed to change it`, files: [] } };
+  }
+  if (run.end_state === 'blocked') {
+    const { halt, ...rest } = run;
+    run = { ...rest, end_state: null, stage: run.worktree ? 'run' : 'locked', halt: null, last_halt: halt ?? run.last_halt ?? null };
+    saveRun(runDir, run);
+  }
   const removed = [];
   const blocked = (path) => existsSync(path) && readJson(path)?.verdict === 'blocked';
   const tasksDir = join(runDir, 'tasks');
