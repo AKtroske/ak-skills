@@ -135,10 +135,13 @@ test('a halt for a blocked check -> blocked and action done, no pr-body.md', () 
   assert.ok(existsSync(join(runDir, 'outstanding.md')));
 });
 
-test('a plan halt, or no approved task, is blocked', () => {
+test('a plan halt is blocked with no approved task and needs-human with one; no approved task is blocked', () => {
   const a = setup();
   saveRun(a.runDir, { ...loadRun(a.runDir), halt: { reason: 'plan', detail: 'x' } });
-  assert.equal(computeGate(a.runDir).state, 'blocked');
+  assert.equal(computeGate(a.runDir).state, 'needs-human', 'approved work exists, so a person takes it over');
+  const c = setup({ approve: false });
+  saveRun(c.runDir, { ...loadRun(c.runDir), halt: { reason: 'plan', detail: 'x' } });
+  assert.equal(computeGate(c.runDir).state, 'blocked');
   const b = setup({ approve: false });
   assert.equal(computeGate(b.runDir).state, 'blocked');
 });

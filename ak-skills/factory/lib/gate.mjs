@@ -121,7 +121,8 @@ export function computeGate(runDir) {
   const decisions = decisionsOf(runDir);
   const hr = run.halt?.reason;
   let result;
-  if (hr === 'blocked' || hr === 'plan' || approved === 0) result = 'blocked';
+  // A plan halt with approved work is handed to a person; with none there is nothing to hand over.
+  if (hr === 'blocked' || approved === 0) result = 'blocked';
   else if (outstanding.length === 0 && decisions.length === 0 && parked === 0 && !run.halt) result = 'verified';
   else result = 'needs-human';
   return { state: result, evidence, decisions, outstanding, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
