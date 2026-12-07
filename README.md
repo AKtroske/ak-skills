@@ -102,8 +102,6 @@ corrections (2 by default); the pull request lists every one.
 - Runs are filed under the repository's folder name, so two repositories with the same folder name
   share `runs/<name>/`.
 - The `run-never-asks` eval case writes under your real Factory home unless `FACTORY_HOME` is set.
-The full design is in
-[docs/superpowers/specs/2026-12-05-factory-loop-design.html](docs/superpowers/specs/2026-12-05-factory-loop-design.html).
 
 ## Layout
 
