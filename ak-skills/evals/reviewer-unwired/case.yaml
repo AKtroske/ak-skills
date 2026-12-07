@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: reviewer-unwired
+description: The reviewer requests changes when the diff builds a function that nothing calls, even though its checks pass.
+context:
+  scaffold_script: scaffold.sh

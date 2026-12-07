@@ -1,0 +1,4 @@
+# Files a complete plan for this request must change.
+src/notes/store.js
+src/notes/routes.js
+test/notes.test.js

@@ -6,3 +6,6 @@
 *~
 .idea/
 .vscode/
+
+# Plugin eval results (claude plugin eval writes here)
+ak-skills/evals/results/

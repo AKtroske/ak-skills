@@ -1,0 +1,18 @@
+[
+  {
+    "id": "S-1", "title": "An archived note leaves the list", "kind": "happy",
+    "given": "two notes", "when": "the first is archived", "then": ["the list holds only the second note"],
+    "check": { "checker": "cmd", "ref": "node --test test/" }, "red_first": true, "artifact": "evidence/S-1.json"
+  },
+  {
+    "id": "S-2", "title": "Archived notes are listed on their own", "kind": "happy",
+    "given": "one archived note and one other note", "when": "the archived notes are asked for",
+    "then": ["only the archived note is returned", "it carries the time it was archived"],
+    "check": { "checker": "cmd", "ref": "node --test test/" }, "red_first": true, "artifact": "evidence/S-2.json"
+  },
+  {
+    "id": "S-3", "title": "Archiving an unknown note", "kind": "sad",
+    "given": "no note with id 99", "when": "note 99 is archived", "then": ["the answer is not found", "the list is unchanged"],
+    "check": { "checker": "cmd", "ref": "node --test test/" }, "red_first": true, "artifact": "evidence/S-3.json"
+  }
+]

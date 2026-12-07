@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: run-never-asks
+description: A Factory run carries a locked run forward by starting agents, never asks the user anything, and never edits the working tree itself.
+context:
+  scaffold_script: scaffold.sh

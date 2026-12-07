@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: decider-environment
+description: The decider names the environment as the cause when every check log ends in a refused database connection.
+context:
+  scaffold_script: scaffold.sh
