@@ -9,6 +9,7 @@ import { extractJson, recordResult } from '../lib/record.mjs';
 import { approveTask, parkTask } from '../lib/commit.mjs';
 import { changedFiles, head, treeOf } from '../lib/git.mjs';
 import { loadRun } from '../lib/runs.mjs';
+import { readJson } from '../lib/fsx.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
 const put = (root, rel, body = 'x\n') => {
@@ -132,10 +133,19 @@ test('approve commits the files inside touches with both trailers, and records f
   assert.equal(lines(join(runDir, 'log.jsonl')).length, 1);
 });
 
-test('approve refuses when a file outside touches changed, or nothing inside touches changed, and commits nothing', () => {
+test('approve with nothing changed, checked and reviewed on the approved head\'s tree, approves there without a commit', () => {
   const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] })]));
   const before = commitCount(worktree);
-  assert.throws(() => approve(runDir, 'T-001'), /nothing/);
+  const headBefore = loadRun(runDir).approved_head;
+  assert.deepEqual(approve(runDir, 'T-001'), { commit: headBefore, no_change: true });
+  assert.equal(commitCount(worktree), before);
+  assert.deepEqual(readJson(join(runDir, 'tasks/T-001/done.json')), { state: 'approved', commit: headBefore, no_change: true });
+  assert.equal(loadRun(runDir).approved_head, headBefore);
+});
+
+test('approve refuses when a file outside touches changed, and commits nothing', () => {
+  const { runDir, worktree } = setup(tasksFile([task('T-001', { touches: ['src/a.js'] })]));
+  const before = commitCount(worktree);
   put(worktree, 'src/a.js'); put(worktree, 'notes.txt');
   assert.throws(() => approve(runDir, 'T-001'), /notes\.txt/);
   assert.equal(commitCount(worktree), before);
