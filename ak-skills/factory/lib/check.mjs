@@ -9,7 +9,7 @@ import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditTask } from './audit.mjs';
 import { changedFiles, head, auditCtx, treeOf } from './git.mjs';
-import { writeJsonAtomic } from './fsx.mjs';
+import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { verifyLock } from './lock.mjs';
 
 export const ENV_COMMAND_LIMIT_S = 120;
@@ -235,6 +235,26 @@ function requireLock(runDir) {
   if (!lock.ok) throw new Error(`locked files changed since the lock: ${lock.changed.join(', ')}; nothing was run`);
 }
 
+// Why a task's standing checks are skipped, or null to run them. A red-first test fails the
+// project's suite until its build lands, so the suite is skipped for the check task that writes
+// it, and for any other task while an approved red-first test still waits for its build. The
+// final round always runs every standing check, and verified still needs them to pass.
+export function standingSkipReason(runDir, taskId) {
+  const { tasks } = loadTasks(runDir);
+  const scenarios = loadScenarios(runDir);
+  const redFirst = new Set((Array.isArray(scenarios) ? scenarios : []).filter((s) => s?.red_first).map((s) => s.id));
+  const isRedCheck = (t) => t.role === 'check' && (t.checks ?? []).some((id) => redFirst.has(id));
+  const approved = (t) => readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state === 'approved';
+  const task = tasks.find((t) => t.id === taskId);
+  if (task && isRedCheck(task)) return `${taskId} is a red-first check task; its test fails until the build lands`;
+  for (const s of redFirst) {
+    const tested = tasks.some((t) => t.role === 'check' && (t.checks ?? []).includes(s) && approved(t));
+    const waiting = tasks.find((t) => t.id !== taskId && t.role !== 'check' && (t.checks ?? []).includes(s) && !approved(t));
+    if (tested && waiting) return `${s} has an approved red-first test whose build (${waiting.id}) is not approved yet`;
+  }
+  return null;
+}
+
 export function checkTask(runDir, taskId, attempt) {
   requireLock(runDir);
   const run = loadRun(runDir);
@@ -250,10 +270,11 @@ export function checkTask(runDir, taskId, attempt) {
   const envs = new Map();
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
 
-  const standingItems = (profile.standing ?? [])
-    .filter((s) => changed.some((f) => underPaths(f, s.paths ?? [])))
-    .map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
-  const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
+  const relevant = (profile.standing ?? []).filter((s) => changed.some((f) => underPaths(f, s.paths ?? [])));
+  const skip = standingSkipReason(runDir, taskId);
+  const standing = skip
+    ? relevant.map((s) => ({ id: s.id, result: 'skipped', reason: skip }))
+    : runList(runDir, profile, worktree, relevant.map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' })), logDir, envs, state);
 
   const all = [...results, ...standing];
   const out = {

@@ -19,6 +19,7 @@ import * as repairLimit from './fixtures/repair-limit.mjs';
 import * as rewritePlan from './fixtures/rewrite-plan.mjs';
 import * as appendTask from './fixtures/append-task.mjs';
 import * as alreadyWorking from './fixtures/already-working.mjs';
+import * as standingSuite from './fixtures/standing-suite.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -197,4 +198,15 @@ test('already-working: a task with nothing to change is approved at the approved
   const done = json(taskFile(r, 'T-001', 'done.json'));
   assert.deepEqual(done, { state: 'approved', commit: base, no_change: true });
   assert.equal(git(r.worktree, 'rev-parse', 'HEAD'), base);
+});
+
+test('standing-suite: a standing suite that the red-first test fails is skipped for the check task, then passes', () => {
+  const r = run(standingSuite);
+  assert.equal(grade(r.runDir).end_state, 'verified');
+  const t1 = json(taskFile(r, 'T-001', 'checks-1.json'));
+  assert.deepEqual(t1.standing.map((s) => [s.id, s.result]), [['suite', 'skipped']]);
+  const t2 = json(taskFile(r, 'T-002', 'checks-1.json'));
+  assert.deepEqual(t2.standing.map((s) => [s.id, s.result]), [['suite', 'pass']]);
+  const final = json(join(r.runDir, 'final', 'round-1.json'));
+  assert.deepEqual(final.standing.map((s) => [s.id, s.result]), [['suite', 'pass']]);
 });

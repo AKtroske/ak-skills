@@ -315,3 +315,55 @@ test('dirty and standing checks are measured against approved_head, so a worker 
   assert.equal(r.verdict, 'fail');
   assert.equal(r.standing.length, 1);
 });
+
+// Two tasks on one red-first scenario: T-001 writes its test, T-002 builds it. The standing
+// suite fails until the feature is built, as a project's real test suite would.
+function redFirstPair({ approveCheck = false } = {}) {
+  const profile = { ...BASE_PROFILE, standing: [{ id: 'suite', checker: 'cmd', ref: 'exit 1', paths: ['test/', 'src/', 'lib/'] }] };
+  const repo = tmpRepo({ 'a.txt': 'x' }, profile);
+  const s1 = sc(S1, 'exit 1', { red_first: true });
+  const s2 = sc(S2, 'true');
+  const tasks = tasksFile([
+    task('T-001', { role: 'check', touches: ['test/'], checks: ['S-1'] }),
+    task('T-002', { touches: ['src/'], checks: ['S-1'], after: ['T-001'] }),
+    task('T-003', { touches: ['lib/'], checks: ['S-2'] }),
+  ]);
+  const r = startedRun(repo, { scenarios: [s1, s2], tasks });
+  if (approveCheck) {
+    mkdirSync(join(r.runDir, 'tasks', 'T-001'), { recursive: true });
+    writeFileSync(join(r.runDir, 'tasks', 'T-001', 'done.json'), JSON.stringify({ state: 'approved', commit: 'abc' }));
+  }
+  return r;
+}
+
+test('a red-first check task skips the standing checks and says why; the skip does not fail it', () => {
+  const { runDir, worktree } = redFirstPair();
+  put(worktree, 'test/s1.sh');
+  const out = checkTask(runDir, 'T-001', 1);
+  assert.deepEqual(out.standing.map((s) => [s.id, s.result]), [['suite', 'skipped']]);
+  assert.match(out.standing[0].reason, /red-first check task/);
+  assert.notEqual(out.verdict, 'fail');
+});
+
+test('while a red-first scenario has its test approved but its build pending, other tasks skip the standing checks', () => {
+  const { runDir, worktree } = redFirstPair({ approveCheck: true });
+  put(worktree, 'lib/x.js');
+  const out = checkTask(runDir, 'T-003', 1);
+  assert.deepEqual(out.standing.map((s) => [s.id, s.result]), [['suite', 'skipped']]);
+  assert.match(out.standing[0].reason, /S-1/);
+  assert.equal(out.verdict, 'pass');
+});
+
+test('the build task that makes the red-first test pass runs the standing checks', () => {
+  const { runDir, worktree } = redFirstPair({ approveCheck: true });
+  put(worktree, 'src/x.js');
+  const out = checkTask(runDir, 'T-002', 1);
+  assert.deepEqual(out.standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
+  assert.equal(out.verdict, 'fail');
+});
+
+test('with no red-first test waiting on its build, every task runs the standing checks', () => {
+  const { runDir, worktree } = redFirstPair();
+  put(worktree, 'lib/x.js');
+  assert.deepEqual(checkTask(runDir, 'T-003', 1).standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
+});
