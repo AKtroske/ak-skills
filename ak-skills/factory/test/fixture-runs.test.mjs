@@ -2,6 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { git } from '../lib/git.mjs';
+import { loadRun } from '../lib/runs.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import * as finalPassRepair from './fixtures/final-pass-repair.mjs';
 import * as repairLimit from './fixtures/repair-limit.mjs';
 import * as rewritePlan from './fixtures/rewrite-plan.mjs';
 import * as appendTask from './fixtures/append-task.mjs';
+import * as alreadyWorking from './fixtures/already-working.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -186,4 +188,13 @@ test('append-task: a task a worker appends to tasks.json before a repair round n
   assert.equal(existsSync(join(r.runDir, 'tasks', 'T-009')), false);
   assert.equal(git(r.worktree, 'show', 'HEAD:wired.txt'), 'wired');
   assert.equal(grade(r.runDir).end_state, 'verified');
+});
+
+test('already-working: a task with nothing to change is approved at the approved head, with no new commit', () => {
+  const r = run(alreadyWorking);
+  const base = loadRun(r.runDir).base_commit;
+  assert.equal(grade(r.runDir).end_state, 'verified');
+  const done = json(taskFile(r, 'T-001', 'done.json'));
+  assert.deepEqual(done, { state: 'approved', commit: base, no_change: true });
+  assert.equal(git(r.worktree, 'rev-parse', 'HEAD'), base);
 });

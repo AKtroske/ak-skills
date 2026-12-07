@@ -131,12 +131,13 @@ function settleFinished(runDir) {
 }
 
 // The pending entry goes last, so a crash anywhere in here is still recoverable.
-function finishApproval(runDir, task, commit) {
+// `noChange` marks an approval with nothing to commit: the task is approved at the approved head.
+function finishApproval(runDir, task, commit, noChange = false) {
   const run = loadRun(runDir);
   saveRun(runDir, { ...run, approved_head: commit });
   mergeFacts(runDir, task.id, taskStats(runDir, task.id).lastReport?.facts);
-  appendLog(runDir, logLine(runDir, task, 'approved', filesInCommit(auditCtx(run), commit).length));
-  writeJsonAtomic(join(runDir, 'tasks', task.id, 'done.json'), { state: 'approved', commit });
+  appendLog(runDir, logLine(runDir, task, 'approved', noChange ? 0 : filesInCommit(auditCtx(run), commit).length));
+  writeJsonAtomic(join(runDir, 'tasks', task.id, 'done.json'), { state: 'approved', commit, ...(noChange ? { no_change: true } : {}) });
   const { pending_commit: _gone, ...rest } = loadRun(runDir);
   saveRun(runDir, rest);
   return { commit };
@@ -159,6 +160,9 @@ export function approveTask(runDir, taskId) {
   requireCleanAudit(runDir, taskId);
   const tree = requirePassingChecks(runDir, run, taskId);
   const since = approvedHead(run);
+  // The checks passed and the reviewer approved this very tree, which is already the approved
+  // head's: the task needed no change. It is approved there, with no new commit.
+  if (tree === gitHookless(auditCtx(run), ['rev-parse', `${since}^{tree}`])) return { ...finishApproval(runDir, task, since, true), no_change: true };
   if (!changedFiles(auditCtx(run), since).length) throw new Error(`nothing inside touches changed for ${taskId}; nothing to commit`);
   saveRun(runDir, { ...loadRun(runDir), pending_commit: { task: taskId, parent: since, tree } });
   // Commit exactly the tree that was checked, without hooks: commit-tree makes the commit, the
