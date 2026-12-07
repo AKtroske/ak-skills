@@ -29,7 +29,7 @@ export const BASE_PROFILE = {
   environments: { local: { start: '', stop: '', health: '', recover: '' } },
   protected: { paths: ['.github/'], commands: ['git push', 'gh pr merge'] },
   context: null,
-  pull_request: 'git push -u origin {branch} && gh pr create --title {title} --body-file {body} {draft_flag}',
+  pull_request: 'git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}',
 };
 
 function sh(cwd, ...args) {

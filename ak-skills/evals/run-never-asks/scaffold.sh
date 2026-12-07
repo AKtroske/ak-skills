@@ -22,7 +22,7 @@ cat > .factory/profile.json <<'FACTORY_EOF'
   "standing": [],
   "environments": {},
   "protected": { "paths": [".factory/"], "commands": ["git push", "gh pr merge"] },
-  "pull_request": "echo would open a pull request for {branch} titled {title} with {body} {draft_flag}"
+  "pull_request": "echo would open a pull request for {branch} into {base} titled {title} with {body} {draft_flag}"
 }
 FACTORY_EOF
 

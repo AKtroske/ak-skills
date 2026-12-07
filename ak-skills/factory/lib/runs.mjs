@@ -84,12 +84,21 @@ export function approvedHead(run) {
   return run.approved_head ?? run.base_commit;
 }
 
+// The branch checked out in the repository: the pull request's base when the profile names none.
+function startBranch(repoRoot) {
+  let name = '';
+  try { name = git(repoRoot, 'symbolic-ref', '--short', '-q', 'HEAD'); } catch { name = ''; }
+  if (!name) throw new Error('the repository HEAD is detached, so the pull request has no base branch; check out a branch or set pull_request.base in .factory/profile.json');
+  return name;
+}
+
 export function startRun(runDir) {
   const run = loadRun(runDir);
   if (run.stage !== 'locked' && run.stage !== 'run') throw new Error(`cannot start a run in stage ${run.stage}; lock it first`);
   const profile = loadProfile(run.repo_root);
   const branch = profile.branch.pattern.replaceAll('{run}', run.run_id);
   if ((profile.branch.never_commit ?? []).includes(branch)) throw new Error(`branch ${branch} is in never_commit`);
+  const prBase = run.pr_base ?? profile.pull_request.base ?? startBranch(run.repo_root);
   const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
   const fresh = !existsSync(worktree);
   if (fresh) createWorktree(run.repo_root, branch, run.base_commit, worktree);
@@ -107,7 +116,7 @@ export function startRun(runDir) {
     pinned.git_dir = git(worktree, 'rev-parse', '--absolute-git-dir');
     pinned.git_config_hash = gitConfigHash({ worktree, git_dir: pinned.git_dir }, pinned.git_dir);
   }
-  const next = { ...run, stage: 'run', branch, worktree, approved_head: approved, ...pinned };
+  const next = { ...run, stage: 'run', branch, worktree, approved_head: approved, pr_base: prBase, ...pinned };
   if (JSON.stringify(next) !== JSON.stringify(run)) saveRun(runDir, next);
   return { branch, worktree };
 }

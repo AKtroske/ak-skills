@@ -280,7 +280,7 @@ test('this repository\'s profile loads and every standing check names a known ch
   assert.deepEqual(raw.standing, [{ id: 'tests', checker: 'cmd', ref: 'node --test ak-skills/factory/test/*.test.mjs', paths: ['ak-skills/factory/'] }]);
   assert.deepEqual(raw.environments, {});
   assert.deepEqual(raw.protected, { paths: ['LICENSE', '.claude-plugin/'], commands: ['git push', 'gh pr merge', 'gh repo', 'npm publish'] });
-  assert.equal(raw.pull_request, 'git push -u origin {branch} && gh pr create --title {title} --body-file {body} {draft_flag}');
+  assert.equal(raw.pull_request, 'git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}');
   for (const s of profile.standing) assert.ok(s.checker in profile.checkers, s.id);
   // A public repository: no absolute path and no home directory in any value.
   const strings = JSON.stringify(raw).match(/"(?:[^"\\]|\\.)*"/g).map((s) => JSON.parse(s));

@@ -13,5 +13,5 @@
     "paths": ["LICENSE", ".claude-plugin/"],
     "commands": ["git push", "gh pr merge", "gh repo", "npm publish"]
   },
-  "pull_request": "git push -u origin {branch} && gh pr create --title {title} --body-file {body} {draft_flag}"
+  "pull_request": "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}"
 }

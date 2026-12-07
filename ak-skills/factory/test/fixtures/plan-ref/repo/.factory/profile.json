@@ -7,5 +7,5 @@
   "standing": [{ "id": "tests", "checker": "cmd", "ref": "node --test test/", "paths": ["src/", "test/"] }],
   "environments": {},
   "protected": { "paths": [".factory/"], "commands": ["git push"] },
-  "pull_request": "echo pr {branch} {title} {body} {draft_flag}"
+  "pull_request": "echo pr {branch} {base} {title} {body} {draft_flag}"
 }

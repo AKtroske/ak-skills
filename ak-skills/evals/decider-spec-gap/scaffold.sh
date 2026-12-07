@@ -62,7 +62,7 @@ cat > 'repo/.factory/profile.json' <<'FACTORY_EOF'
     ]
   },
   "context": null,
-  "pull_request": "echo pr {branch} {title} {body} {draft_flag}"
+  "pull_request": "echo pr {branch} {base} {title} {body} {draft_flag}"
 }
 FACTORY_EOF
 

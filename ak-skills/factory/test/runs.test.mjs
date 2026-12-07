@@ -131,8 +131,10 @@ test('a pull_request template with a placeholder that is not a whole shell word 
     ['git push origin x{branch}', '{branch}'],
     ['gh pr create --body-file {body}.md', '{body}'],
     ['gh pr create {draft_flag};', '{draft_flag}'],
+    ['gh pr create --base={base}', '{base}'],
   ]) {
     const repo = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: tpl });
+    assert.throws(() => loadProfile(tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: { command: tpl, base: 'main' } })), (e) => e instanceof ProfileError && e.message.includes(name), tpl);
     assert.throws(() => loadProfile(repo), (e) => e instanceof ProfileError && e.message.includes(name), tpl);
   }
   const ok = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: '{title}' });

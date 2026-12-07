@@ -62,7 +62,9 @@ with the evidence, asking nobody anything on the way.
 
 Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
-commands, `pull_request` (the command that pushes and opens the pull request), and optionally
+commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
+run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
+else the branch checked out when the run started), and optionally
 `models`, `plan`, `review` and `context`. This repository's own profile is at
 [`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
 `~/.factory` (or `$FACTORY_HOME`).

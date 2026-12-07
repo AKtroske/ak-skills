@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
-import { loadProfile } from './profile.mjs';
+import { loadProfile, PR_PLACEHOLDERS } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
@@ -166,8 +166,11 @@ export function finishedAction(runDir) {
   const body = join(runDir, 'pr-body.md');
   // One pass, so a value that contains `{body}` is never substituted again. Each placeholder is
   // a whole shell word (the profile checks that), so a single-quoted value is one safe word.
-  const values = { branch: shellQuote(run.branch ?? ''), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
-  const command = loadProfile(run.repo_root).pull_request.replace(/\{(branch|title|body|draft_flag)\}/g, (_, k) => values[k]).trim();
+  const pr = loadProfile(run.repo_root).pull_request;
+  const values = { branch: shellQuote(run.branch ?? ''), base: shellQuote(pr.base ?? run.pr_base ?? ''), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
+  const filled = pr.command.replace(PR_PLACEHOLDERS, (_, k) => values[k]).trim();
+  // The command runs in the run's worktree, whatever folder the caller is in.
+  const command = run.worktree ? `cd ${shellQuote(run.worktree)} && ${filled}` : filled;
   return { action: 'open_pr', draft, body, command };
 }
 

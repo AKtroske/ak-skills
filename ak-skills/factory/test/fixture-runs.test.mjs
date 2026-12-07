@@ -44,7 +44,7 @@ test('happy: verified, evidence counted at head, no decisions, nothing outstandi
   assert.match(readFileSync(join(r.runDir, 'outstanding.md'), 'utf8'), /Nothing is outstanding\./);
   assert.equal(last(r).action, 'open_pr');
   assert.equal(last(r).draft, false);
-  assert.match(last(r).command, /^echo pr /);
+  assert.match(last(r).command, /^cd '[^']+' && echo pr '[^']+' 'main' /);
   // The check task is red first: its S-1 result is a wanted failure.
   const t1 = json(taskFile(r, 'T-001', 'checks-1.json'));
   assert.equal(t1.results[0].result, 'fail');

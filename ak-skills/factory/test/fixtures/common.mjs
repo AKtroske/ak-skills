@@ -9,7 +9,7 @@ export const FILES = { '.gitignore': 'node_modules/\n', 'README.md': '# Fixture 
 export const profile = (over = {}) => ({
   ...BASE_PROFILE,
   standing: [],
-  pull_request: 'echo pr {branch} {title} {body} {draft_flag}',
+  pull_request: 'echo pr {branch} {base} {title} {body} {draft_flag}',
   ...over,
 });
 

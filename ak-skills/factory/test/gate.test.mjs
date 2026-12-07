@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, rmSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, statSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { tmpRepo, factory, startedRun, task, tasksFile, BASE_PROFILE, S1, S2, fakeAttempt } from './helpers.mjs';
+import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, BASE_PROFILE, LOCKED, S1, S2, fakeAttempt } from './helpers.mjs';
 import { computeGate, writeGate } from '../lib/gate.mjs';
 import { statusText } from '../lib/status.mjs';
 import { nextAction } from '../lib/next.mjs';
@@ -65,7 +66,7 @@ test('all approved, all counted, no decisions -> verified and a non-draft open_p
   assert.equal(a.action, 'open_pr');
   assert.equal(a.draft, false);
   assert.equal(a.body, join(runDir, 'pr-body.md'));
-  assert.match(a.command, /^git push -u origin /);
+  assert.match(a.command, /^cd '[^']+' && git push -u origin /);
   assert.ok(a.command.includes(run.run_id));
   assert.ok(!a.command.includes('{'));
   assert.ok(!a.command.includes('--draft'));
@@ -336,7 +337,7 @@ test('the pull request command is one single-pass, shell-safe substitution', () 
   const { runDir } = setup();
   writeFileSync(join(runDir, 'request.md'), "do $(touch x) `id` it's {body} {draft_flag}\nmore\n");
   const a = writeGate(runDir);
-  const out = execFileSync('sh', ['-c', `set -f; q() { for a in "$@"; do printf '%s\\n' "$a"; done; }; q ${a.command.replace(/^git push -u origin\s+\S+\s+&&\s+gh pr create/, '')}`], { encoding: 'utf8' });
+  const out = execFileSync('sh', ['-c', `set -f; q() { for a in "$@"; do printf '%s\\n' "$a"; done; }; q ${a.command.replace(/^cd\s+\S+\s+&&\s+git push -u origin\s+\S+\s+&&\s+gh pr create/, '')}`], { encoding: 'utf8' });
   assert.ok(out.includes("do $(touch x) `id` it's {body} {draft_flag}"), out);
   assert.ok(!existsSync(join(process.cwd(), 'x')));
   assert.ok(out.includes(a.body));
@@ -379,4 +380,41 @@ test('a page that cannot be rendered does not fail the gate; the output says why
   assert.equal(r.json.state, 'verified');
   assert.equal(r.json.next.action, 'open_pr');
   assert.equal(typeof r.json.render_error, 'string');
+});
+
+const PR_TEMPLATE = 'git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}';
+
+test('the pull request command runs from any folder: it pushes the run branch and opens against the start branch', () => {
+  const { runDir, sha, repo } = setup({ profile: { ...BASE_PROFILE, pull_request: PR_TEMPLATE } });
+  const run = loadRun(runDir);
+  assert.equal(run.pr_base, 'main', 'start records the branch checked out in the repository');
+  const remote = mkdtempSync(join(tmpdir(), 'factory-remote-'));
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: repo });
+  const bin = mkdtempSync(join(tmpdir(), 'factory-bin-'));
+  const log = join(bin, 'gh.log');
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\npwd -P > '${log}'\nfor a in "$@"; do printf '%s\\n' "$a" >> '${log}'; done\n`, { mode: 0o755 });
+  const a = writeGate(runDir);
+  assert.equal(a.action, 'open_pr');
+  const elsewhere = mkdtempSync(join(tmpdir(), 'factory-cwd-'));
+  execFileSync('sh', ['-c', a.command], { cwd: elsewhere, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: 'ignore' });
+  assert.equal(execFileSync('git', ['rev-parse', `refs/heads/${run.branch}`], { cwd: remote, encoding: 'utf8' }).trim(), sha);
+  const [cwd, ...args] = read(log).trim().split('\n');
+  assert.equal(cwd, realpathSync(run.worktree));
+  assert.deepEqual(args.slice(0, 6), ['pr', 'create', '--base', 'main', '--head', run.branch]);
+});
+
+test('pull_request.base names the base when the repository HEAD is detached; without it start refuses', () => {
+  const detach = (repo) => execFileSync('git', ['checkout', '-q', '--detach'], { cwd: repo });
+  const plain = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: PR_TEMPLATE });
+  detach(plain);
+  const runDir = seedRun(plain, LOCKED);
+  const r = factory(['start', '--run', runDir]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /detached/);
+  assert.match(r.stderr, /pull_request\.base/);
+  const withBase = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: { command: PR_TEMPLATE, base: 'release' } });
+  detach(withBase);
+  const { runDir: ok } = startedRun(withBase);
+  assert.equal(loadRun(ok).pr_base, 'release');
 });

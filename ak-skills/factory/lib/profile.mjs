@@ -14,6 +14,28 @@ export class ProfileError extends Error {
   }
 }
 
+export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
+
+// `pull_request` is the command, or `{ command, base }` where `base` names the branch the pull
+// request targets. Without `base`, `{base}` is the branch checked out when the run started.
+function pullRequestOf(value) {
+  const pr = typeof value === 'string' ? { command: value, base: null } : value;
+  if (!pr || typeof pr !== 'object' || typeof pr.command !== 'string' || !pr.command.trim()) {
+    throw new ProfileError('profile pull_request must be a command string, or an object with a command string and an optional base branch', []);
+  }
+  if (pr.base !== undefined && pr.base !== null && (typeof pr.base !== 'string' || !pr.base.trim())) {
+    throw new ProfileError('profile pull_request.base must be a branch name', []);
+  }
+  for (const m of pr.command.matchAll(PR_PLACEHOLDERS)) {
+    const before = pr.command[m.index - 1];
+    const after = pr.command[m.index + m[0].length];
+    if ((before !== undefined && !/\s/.test(before)) || (after !== undefined && !/\s/.test(after))) {
+      throw new ProfileError(`profile pull_request: ${m[0]} must stand alone as a shell word, with whitespace or the string edge on both sides (no quotes around it)`, []);
+    }
+  }
+  return { command: pr.command, base: pr.base ?? null };
+}
+
 export function profilePath(repoRoot) {
   return join(repoRoot, '.factory', 'profile.json');
 }
@@ -38,15 +60,7 @@ export function loadProfile(repoRoot) {
       throw new ProfileError(`profile protected.paths entry ${JSON.stringify(entry)} must be a relative path without ..`, []);
     }
   }
-  if (typeof raw.pull_request === 'string') {
-    for (const m of raw.pull_request.matchAll(/\{(branch|title|body|draft_flag)\}/g)) {
-      const before = raw.pull_request[m.index - 1];
-      const after = raw.pull_request[m.index + m[0].length];
-      if ((before !== undefined && !/\s/.test(before)) || (after !== undefined && !/\s/.test(after))) {
-        throw new ProfileError(`profile pull_request: ${m[0]} must stand alone as a shell word, with whitespace or the string edge on both sides (no quotes around it)`, []);
-      }
-    }
-  }
+  const pullRequest = pullRequestOf(raw.pull_request);
   return {
     ...raw,
     limits: { ...DEFAULT_LIMITS, ...raw.limits },
@@ -54,5 +68,6 @@ export function loadProfile(repoRoot) {
     plan: { design: true, ...(raw.plan || {}) },
     review: { perspectives: [], ...(raw.review || {}) },
     context: raw.context ?? null,
+    pull_request: pullRequest,
   };
 }
