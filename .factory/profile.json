@@ -1,0 +1,17 @@
+{
+  "branch": { "pattern": "factory/{run}", "never_commit": ["main"] },
+  "ladder": ["haiku", "sonnet", "opus"],
+  "limits": {},
+  "checkers": {
+    "cmd": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false }
+  },
+  "standing": [
+    { "id": "tests", "checker": "cmd", "ref": "node --test ak-skills/factory/test/*.test.mjs", "paths": ["ak-skills/factory/"] }
+  ],
+  "environments": {},
+  "protected": {
+    "paths": ["LICENSE", ".claude-plugin/"],
+    "commands": ["git push", "gh pr merge", "gh repo", "npm publish"]
+  },
+  "pull_request": "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}"
+}

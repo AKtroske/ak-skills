@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: planner-question
+description: In design mode, the planner asks how real-time updates should work instead of inventing a mechanism the project does not have.
+context:
+  scaffold_script: scaffold.sh

@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: gap-technical
+description: The technical perspective reports that a new required field says nothing about records that already exist, and that this blocks.
+context:
+  scaffold_script: scaffold.sh

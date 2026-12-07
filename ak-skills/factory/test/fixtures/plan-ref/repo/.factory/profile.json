@@ -1,0 +1,11 @@
+{
+  "branch": { "pattern": "factory/{run}", "never_commit": ["main"] },
+  "ladder": ["haiku", "sonnet", "opus"],
+  "limits": {},
+  "plan": { "design": true },
+  "checkers": { "cmd": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false } },
+  "standing": [{ "id": "tests", "checker": "cmd", "ref": "node --test test/", "paths": ["src/", "test/"] }],
+  "environments": {},
+  "protected": { "paths": [".factory/"], "commands": ["git push"] },
+  "pull_request": "echo pr {branch} {base} {title} {body} {draft_flag}"
+}

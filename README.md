@@ -18,9 +18,10 @@ This repository is a Claude Code **marketplace** containing one plugin,
 | Type | Name | What it does |
 |------|------|--------------|
 | Skill | **mental-model** | Builds deep understanding of code through structured teaching + an adaptive quiz. Analyzes a branch diff, PR, directory, or whole repo; teaches with ASCII diagrams + bite-sized notes; then runs a Leitner-system spaced-repetition quiz. |
+| Skill | **factory-spec** | Turns a product request into a locked spec for a Factory run, in conversation with you. |
+| Skill | **factory-run** | Carries out a locked Factory run, unattended, and opens a pull request. |
 
-Agents may be added under [`ak-skills/agents/`](ak-skills/agents/) later — the
-slot is scaffolded.
+The agents under [`ak-skills/agents/`](ak-skills/agents/) serve Factory runs.
 
 ## mental-model
 
@@ -46,6 +47,62 @@ insight), then quizzes you with a three-round Leitner box system — promoting
 notes you know and re-teaching the ones you miss — and finally offers to save
 your notes for later.
 
+## Factory
+
+Factory turns a request into a reviewed pull request in two stages. In the spec stage you and
+Claude write the behaviour, its scenarios and their checks, close the gaps reviewers find, and
+lock the spec once you approve its page. In the run stage a fresh session plans tasks, has
+agents build and review each one against its checks, runs a final pass, and opens a pull request
+with the evidence, asking nobody anything on the way.
+
+```
+/factory-spec <request>   # spec stage: a conversation that ends with a locked run id
+/factory-run <run-id>     # run stage: unattended, in a new session
+```
+
+Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
+per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
+commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
+run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
+else the branch checked out when the run started), and optionally
+`models`, `plan`, `review` and `context`. This repository's own profile is at
+[`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
+`~/.factory` (or `$FACTORY_HOME`).
+
+A run ends in one of three states: **verified** (every scenario's evidence counted at the head
+commit; a ready pull request), **needs-human** (decisions made without you or work left
+outstanding; a draft pull request that lists them), or **blocked** (no pull request).
+`factory permissions` prints allow rules for an unattended run; you add them to your own
+settings. The run's guard is a seatbelt, not a sandbox: see [factory guard](#factory-guard).
+A run that ended blocked carries on, once its cause is fixed, with
+`factory next --run <run-id> --resume` (or ask `/factory-run` to resume it).
+
+Each task lists the paths it may change (`touches`), and a change outside them fails the attempt.
+When the plan gave a task the wrong paths, the worker says which ones it needs, the decider
+confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
+may change, under the same validation as the first plan. A task gets `limits.replans`
+corrections (2 by default); the pull request lists every one.
+
+### Limits
+
+- A path correction can widen one unfinished task. It cannot change a task's checks, add a task,
+  or give a build task a test file; a task that needs one of those is parked for a person.
+- Only a **blocked** run can be resumed. **verified** and **needs-human** are final: a change
+  needs a new run.
+- A session stays bound to its run while the run is in its run stage. Start another run in a new
+  session.
+- The guard is a seatbelt, not a sandbox. A shell command run by the same OS user can write
+  anywhere.
+- No eval case has been run against a model yet, so which grader options work is unconfirmed.
+- Checks run in the worktree and see its git-ignored files.
+- An approval commits without running git hooks.
+- A checker must not write files git does not ignore: the audit counts them as changes.
+- The profile is frozen at `factory lock`; later edits to `.factory/profile.json` do not reach
+  the run.
+- Runs are filed under the repository's folder name, so two repositories with the same folder name
+  share `runs/<name>/`.
+- The `run-never-asks` eval case writes under your real Factory home unless `FACTORY_HOME` is set.
+
 ## Layout
 
 ```
@@ -54,9 +111,42 @@ ak-skills/                       # marketplace (this repo)
   ak-skills/                     # the plugin
     .claude-plugin/plugin.json
     skills/mental-model/SKILL.md
-    agents/                      # (placeholder)
+    skills/factory-spec/SKILL.md
+    skills/factory-run/SKILL.md
+    agents/                      # Factory agents
+    bin/factory                  # the launcher the skills and hook call
+    hooks/hooks.json             # the guard hook
+    factory/                     # the factory CLI, checklists, tools and tests
+    evals/                       # eval cases for the Factory agents and skills
+  .factory/profile.json          # this repository's Factory profile
 ```
 
 ## License
 
 [MIT](LICENSE).
+
+## factory guard
+
+The `factory` run loop ships a pre-tool-use hook (`ak-skills/hooks/hooks.json`) that runs
+`factory guard` before every Bash, Write, Edit, NotebookEdit and Agent call. A session is only
+guarded after it has run `factory next` or `factory start --run <run>`, and only while that run
+is in its `run` stage; every other session is allowed at once. In a guarded session it refuses
+the profile's protected commands, writes outside the run's worktree and run folder, any command
+or write that names the session bindings folder, and `factory` verbs (other than `status`) from
+subagents. Inside the run folder each writer may write only its own files:
+
+| Writer | May write in the run folder |
+|---|---|
+| `ak-skills:worker` | `tasks/<T-n>/report-<n>.json` |
+| `ak-skills:planner` | `design.md`, `tasks.json` |
+| main session | `replies/**` |
+| any other agent | nothing |
+
+The plan a run enforces is `tasks-validated.json`, which `factory validate tasks` writes from the
+planner's `tasks.json` only under a planner dispatch. Its entries never change and only new ones
+are added, with one exception: a path correction, which changes the `touches` and `after` of the
+one unfinished task the decider named and adds nothing.
+
+It is a seatbelt, not a sandbox. It reads shell commands as text, so a redirect, a script or
+`sh -c` can still write anywhere. `factory permissions` prints allow rules for your own
+settings; it writes nothing.
