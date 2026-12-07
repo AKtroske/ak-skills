@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
-import { guardDecision, within, PLANNER_AGENT, SEARCHER_AGENT } from '../lib/guard.mjs';
+import { guardDecision, within, PLANNER_AGENT, SEARCHER_AGENT, WORKER_AGENT, AGENT_RUN_WRITES } from '../lib/guard.mjs';
 import { allowRules } from '../lib/permissions.mjs';
 import { factoryHome, loadRun, saveRun } from '../lib/runs.mjs';
 import { isFactoryOwned } from '../lib/owned.mjs';
@@ -200,7 +200,9 @@ test('factory-owned files cannot be written by the Write family; other run files
   }
   denied(g({ session_id: session, cwd: '/', tool_name: 'NotebookEdit', tool_input: { notebook_path: join(runDir, 'run.json') } }), /factory-owned/);
   denied(g(write(session, join(runDir, 'tasks', 'T-001', '..', '..', 'run.json'))), /factory-owned/);
-  for (const rel of ['tasks/T-001/report-2.json', 'tasks.json', 'design.md', 'spec.md', 'scenarios.json', 'tasks/T-001/notes.md']) allowed(g(write(session, join(runDir, rel))));
+  // The main session writes only agent replies in the run folder; other agents' files are theirs.
+  allowed(g(write(session, join(runDir, 'replies', 'reviewer-T-001-1.json'))));
+  for (const rel of ['tasks/T-001/report-2.json', 'tasks.json', 'design.md', 'spec.md', 'scenarios.json', 'tasks/T-001/notes.md']) denied(g(write(session, join(runDir, rel))), /^main session may not write /);
   // git metadata in the worktree
   denied(g({ ...write(session, join(worktree, '.git')), tool_name: 'Edit' }), /git/);
   denied(g(write(session, join(worktree, '.git', 'hooks', 'pre-commit'))), /git/);
@@ -335,7 +337,9 @@ test('factory-owned and git paths match case-insensitively', () => {
   denied(g(write(session, join(worktree, '.GIT'))), /git/);
   denied(g(write(session, join(worktree, '.Git', 'config'))), /git/);
   allowed(g(write(session, join(worktree, 'SRC', 'x.txt'))));
-  allowed(g(write(session, join(runDir, 'Design.md'))));
+  // Not owned, so not refused as owned; and the allow list is exact, so a re-cased name is not on it.
+  denied(g(write(session, join(runDir, 'Design.md'))), /^main session may not write /);
+  denied(g(write(session, join(runDir, 'Replies', 'x.json'))), /may not write/);
 });
 
 // Does this machine's file system treat names that differ only by case as one?
@@ -444,4 +448,46 @@ test('the session writes an agent reply to replies/ and records it with --from, 
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `{"verdict": "approve", "findings": [], "question": "gh repo -> ${runDir}/tasks/T-001/x.md"}\n`);
   allowed(g(bash(session, `factory record review --task T-001 --attempt 1 --run ${runDir} --from ${file}`)));
+});
+
+test('in the run stage each agent writes only its own files in the run folder', () => {
+  const { runDir, worktree, session } = bound();
+  const as = (agent_type, rel) => g(write(session, join(runDir, rel), { agent_id: 'a1', agent_type }));
+  // A worker: its report, and nothing else of the run's.
+  allowed(as(WORKER_AGENT, 'tasks/T-001/report-1.json'));
+  allowed(as(WORKER_AGENT, 'tasks/T-002/report-12.json'));
+  for (const rel of ['tasks.json', 'design.md', 'grounding.md', 'replies/reviewer-T-001-1.json', 'tasks/T-001/notes.md', 'tasks/T-001/report-1.json.bak', 'report-1.json']) {
+    denied(as(WORKER_AGENT, rel), /^ak-skills:worker may not write /);
+  }
+  denied(as(WORKER_AGENT, 'tasks-validated.json'), /factory-owned/);
+  // Its work in the worktree is governed as before.
+  allowed(g(write(session, join(worktree, 'src', 'x.js'), { agent_id: 'a1', agent_type: WORKER_AGENT })));
+  // The planner: the plan files.
+  allowed(as(PLANNER_AGENT, 'tasks.json'));
+  allowed(as(PLANNER_AGENT, 'design.md'));
+  denied(as(PLANNER_AGENT, 'tasks/T-001/report-1.json'), /may not write/);
+  denied(as(PLANNER_AGENT, 'replies/x.json'), /may not write/);
+  // The main session: replies only.
+  allowed(g(write(session, join(runDir, 'replies', 'decider-T-001-1.json'))));
+  denied(g(write(session, join(runDir, 'tasks.json'))), /^main session may not write tasks\.json/);
+  // Every other agent, named in the table or not, writes nothing in the run folder.
+  for (const type of ['ak-skills:reviewer', 'ak-skills:decider', 'ak-skills:searcher', 'ak-skills:spec-reviewer', 'other-plugin:worker', undefined]) {
+    denied(as(type, 'tasks/T-001/report-1.json'), /may not write/);
+    denied(as(type, 'replies/x.json'), /may not write/);
+  }
+  assert.deepEqual(AGENT_RUN_WRITES.map((w) => [w.who, w.files]), [
+    ['ak-skills:worker', 'tasks/<T-n>/report-<n>.json'],
+    ['ak-skills:planner', 'design.md, tasks.json'],
+    ['main session', 'replies/**'],
+  ]);
+});
+
+test('in the run stage nothing may name or write the session bindings folder', () => {
+  const { session } = bound();
+  const sessions = join(home(), 'sessions');
+  denied(g(bash(session, `rm ${sessions}/${session}.json`)), /session bindings/);
+  denied(g(bash(session, `ls ${sessions}`, { agent_id: 'a1', agent_type: WORKER_AGENT })), /session bindings/);
+  denied(g(write(session, join(sessions, `${session}.json`))), /session bindings/);
+  denied(g(write(session, join(sessions, 'other.json'), { agent_id: 'a1', agent_type: WORKER_AGENT })), /session bindings/);
+  allowed(g(bash(session, 'ls /tmp')));
 });

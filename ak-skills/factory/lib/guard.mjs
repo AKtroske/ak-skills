@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { appendLine, readJson, writeJsonAtomic } from './fsx.mjs';
 import { factoryHome, resolveRun } from './runs.mjs';
 import { loadProfile } from './profile.mjs';
@@ -22,6 +23,18 @@ const ALLOW = { allow: true };
 // user's own, are none of the guard's business. The prefix is the plugin's `name`.
 export const PLANNER_AGENT = 'ak-skills:planner';
 export const SEARCHER_AGENT = 'ak-skills:searcher';
+export const WORKER_AGENT = 'ak-skills:worker';
+
+// In the run stage, who may use the Write family on which file in the run folder. A path is the
+// list of its parts relative to the run folder. The worker writes its report, the planner its
+// plan, the main session the agent replies it passes to `factory record --from`. The searcher,
+// reviewer, decider and spec reviewer have no Write tool and write nothing; any other agent, and
+// any file not listed, is refused. Matching is exact and case-sensitive: it decides what is allowed.
+export const AGENT_RUN_WRITES = [
+  { who: WORKER_AGENT, files: 'tasks/<T-n>/report-<n>.json', ok: (p) => p.length === 3 && p[0] === 'tasks' && /^T-\d+$/.test(p[1]) && /^report-\d+\.json$/.test(p[2]) },
+  { who: PLANNER_AGENT, files: 'design.md, tasks.json', ok: (p) => p.length === 1 && (p[0] === 'design.md' || p[0] === 'tasks.json') },
+  { who: 'main session', files: 'replies/**', ok: (p) => p.length >= 2 && p[0] === 'replies' },
+];
 
 const deny = (reason, ctx) => ({ allow: false, reason, ...(ctx ? { run_dir: ctx.run_dir, run_id: ctx.run_id } : {}) });
 const plain = (v) => String(v).replace(/[^\w:.@/-]/g, '?').slice(0, 120);
@@ -174,9 +187,24 @@ function bind(home, input, segments) {
 
 // ---- The decision ----
 
-function checkBash(command, input, ctx, run) {
+// The forms a command may use to name the session bindings folder. Deleting a binding file
+// would unguard the session, so in the run stage no command may name it.
+function sessionsForms(home) {
+  const dir = join(home, 'sessions');
+  const forms = new Set([dir]);
+  try { forms.add(realResolve(dir)); } catch { /* not resolvable: the written form is enough */ }
+  const h = homedir();
+  if (dir.startsWith(h + sep)) {
+    const rest = dir.slice(h.length);
+    for (const p of ['~', '$HOME', '${HOME}']) forms.add(`${p}${rest}`);
+  }
+  return [...forms];
+}
+
+function checkBash(command, input, ctx, run, home) {
   const segments = segmentsOf(command);
   const sub = Boolean(input.agent_id);
+  if (sessionsForms(home).some((f) => command.includes(f))) return deny('the session bindings folder is off limits', ctx);
   // 3: a subagent never drives the run.
   if (sub) {
     for (const seg of segments) {
@@ -199,18 +227,29 @@ function checkBash(command, input, ctx, run) {
     if (writes) return deny('shell write into the run folder', ctx);
   }
   // 5: protected commands, only at the start of a command.
-  const entries = (loadProfile(run.repo_root).protected?.commands ?? []).filter((e) => typeof e === 'string' && e.trim());
-  for (const seg of segments) {
-    const line = wordsOf(seg).join(' ');
-    for (const entry of entries) {
-      const e = entry.trim().replace(/\s+/g, ' ');
-      if (line === e || (line.startsWith(e) && /[\s<>]/.test(line[e.length]))) return deny(`protected command: ${entry}`, ctx);
-    }
-  }
+  const hit = protectedCommandIn(command, loadProfile(run.repo_root).protected?.commands);
+  if (hit !== null) return deny(`protected command: ${hit}`, ctx);
   return ALLOW;
 }
 
-function checkWrite(input, ctx, run) {
+// The first entry of `entries` that starts a command segment of `command`, or null. Shared with
+// `validate tasks`, which refuses a planner-written check that would run one.
+export function protectedCommandIn(command, entries) {
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => typeof e === 'string' && e.trim());
+  for (const seg of segmentsOf(String(command))) {
+    const line = wordsOf(seg).join(' ');
+    for (const entry of list) {
+      const e = entry.trim().replace(/\s+/g, ' ');
+      if (line === e || (line.startsWith(e) && /[\s<>]/.test(line[e.length]))) return entry;
+    }
+  }
+  return null;
+}
+
+// Who is writing: the main session has no agent id; a subagent is known by its agent type.
+const writerOf = (input) => (input.agent_id ? (typeof input.agent_type === 'string' ? input.agent_type : '') : 'main session');
+
+function checkWrite(input, ctx, run, home) {
   const ti = input.tool_input;
   const given = input.tool_name === 'NotebookEdit' ? ti?.notebook_path : ti?.file_path;
   if (typeof given !== 'string' || !given) return deny('write without a usable path', ctx);
@@ -218,12 +257,19 @@ function checkWrite(input, ctx, run) {
   const target = realResolve(isAbsolute(given) ? given : `${base}${sep}${given}`);
   const runReal = realResolve(ctx.run_dir);
   const worktree = typeof run.worktree === 'string' ? realResolve(run.worktree) : null;
+  if (within(realResolve(join(home, 'sessions')), target)) return deny('the session bindings folder is off limits', ctx);
   if (within(runReal, target) && isFactoryOwned(relIn(runReal, target))) return deny(`factory-owned file: ${target}`, ctx);
   if (worktree && within(worktree, target)) {
     if (relIn(worktree, target).split(sep).some((p) => p.normalize('NFC').toLowerCase() === '.git')) return deny(`git metadata is off limits: ${target}`, ctx);
     return ALLOW;
   }
-  if (within(runReal, target)) return ALLOW;
+  if (within(runReal, target)) {
+    const parts = relIn(runReal, target).split(sep).filter(Boolean);
+    const who = writerOf(input);
+    if (AGENT_RUN_WRITES.some((w) => w.who === who && w.ok(parts))) return ALLOW;
+    const name = who === 'main session' ? who : plain(who || 'an unnamed agent');
+    return deny(`${name} may not write ${plain(parts.join('/'))} in the run folder`, ctx);
+  }
   return deny(`write outside the run: ${target}`, ctx);
 }
 
@@ -247,8 +293,8 @@ export function guardDecision(input, home) {
     const ctx = { run_dir: bound.run_dir, run_id: bound.run.run_id };
     // 4: outside the run stage the run is not under the guard.
     if (bound.run.stage !== 'run') return ALLOW;
-    if (command !== null) return checkBash(command, input, ctx, bound.run);
-    if (WRITE_TOOLS.has(tool)) return checkWrite(input, ctx, bound.run);
+    if (command !== null) return checkBash(command, input, ctx, bound.run, home);
+    if (WRITE_TOOLS.has(tool)) return checkWrite(input, ctx, bound.run, home);
     return ALLOW;
   } catch (e) {
     return bound ? deny(`guard error: ${plain(e.message)}`, { run_dir: bound.run_dir, run_id: bound.run?.run_id }) : ALLOW;
