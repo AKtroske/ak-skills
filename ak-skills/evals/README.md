@@ -43,6 +43,9 @@ claude plugin eval . --scaffold --no-publish --runs 1 --max-cost-usd 5
 - By default the runner adds a no-plugin baseline arm (`--ablation with-without`), which doubles the
   runs. Pass `--ablation none` to run only with the plugin.
 - One case: `--case reviewer-unwired`. Results are written to `evals/results/` (ignored by git).
+- `run-never-asks` starts a real run, whose worktree goes under your Factory home (`~/.factory`).
+  Set `FACTORY_HOME` to a scratch folder to keep it out of yours. Its scaffold writes the run's
+  profile snapshot (`run/profile.json`) as `factory lock` would.
 
 ### Grader notes
 

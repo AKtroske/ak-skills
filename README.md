@@ -74,6 +74,26 @@ commit; a ready pull request), **needs-human** (decisions made without you or wo
 outstanding; a draft pull request that lists them), or **blocked** (no pull request).
 `factory permissions` prints allow rules for an unattended run; you add them to your own
 settings. The run's guard is a seatbelt, not a sandbox: see [factory guard](#factory-guard).
+A run that ended blocked carries on, once its cause is fixed, with
+`factory next --run <run-id> --resume` (or ask `/factory-run` to resume it).
+
+### Limits
+
+- Only a **blocked** run can be resumed. **verified** and **needs-human** are final: a change
+  needs a new run.
+- A session stays bound to its run while the run is in its run stage. Start another run in a new
+  session.
+- The guard is a seatbelt, not a sandbox. A shell command run by the same OS user can write
+  anywhere.
+- No eval case has been run against a model yet, so which grader options work is unconfirmed.
+- Checks run in the worktree and see its git-ignored files.
+- An approval commits without running git hooks.
+- A checker must not write files git does not ignore: the audit counts them as changes.
+- The profile is frozen at `factory lock`; later edits to `.factory/profile.json` do not reach
+  the run.
+- Runs are filed under the repository's folder name, so two repositories with the same folder name
+  share `runs/<name>/`.
+- The `run-never-asks` eval case writes under your real Factory home unless `FACTORY_HOME` is set.
 The full design is in
 [docs/superpowers/specs/2026-12-05-factory-loop-design.html](docs/superpowers/specs/2026-12-05-factory-loop-design.html).
 
@@ -88,7 +108,10 @@ ak-skills/                       # marketplace (this repo)
     skills/factory-spec/SKILL.md
     skills/factory-run/SKILL.md
     agents/                      # Factory agents
-    factory/                     # the factory CLI, checklists and tests
+    bin/factory                  # the launcher the skills and hook call
+    hooks/hooks.json             # the guard hook
+    factory/                     # the factory CLI, checklists, tools and tests
+    evals/                       # eval cases for the Factory agents and skills
   .factory/profile.json          # this repository's Factory profile
 ```
 
@@ -102,8 +125,20 @@ The `factory` run loop ships a pre-tool-use hook (`ak-skills/hooks/hooks.json`) 
 `factory guard` before every Bash, Write, Edit, NotebookEdit and Agent call. A session is only
 guarded after it has run `factory next` or `factory start --run <run>`, and only while that run
 is in its `run` stage; every other session is allowed at once. In a guarded session it refuses
-the profile's protected commands, writes outside the run's worktree and run folder, writes to
-files the factory CLI owns, and `factory` verbs (other than `status`) from subagents.
+the profile's protected commands, writes outside the run's worktree and run folder, any command
+or write that names the session bindings folder, and `factory` verbs (other than `status`) from
+subagents. Inside the run folder each writer may write only its own files:
+
+| Writer | May write in the run folder |
+|---|---|
+| `ak-skills:worker` | `tasks/<T-n>/report-<n>.json` |
+| `ak-skills:planner` | `design.md`, `tasks.json` |
+| main session | `replies/**` |
+| any other agent | nothing |
+
+The plan a run enforces is `tasks-validated.json`, which `factory validate tasks` writes from the
+planner's `tasks.json` only under a planner dispatch; its entries never change, only new ones are
+added.
 
 It is a seatbelt, not a sandbox. It reads shell commands as text, so a redirect, a script or
 `sh -c` can still write anywhere. `factory permissions` prints allow rules for your own
