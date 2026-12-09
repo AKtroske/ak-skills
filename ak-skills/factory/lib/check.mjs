@@ -13,7 +13,12 @@ import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { verifyLock } from './lock.mjs';
 
 export const ENV_COMMAND_LIMIT_S = 120;
-const BLOCKED_EXIT = 75;
+export const DEFAULT_TIMEOUT_S = 600;
+export const BLOCKED_EXIT = 75;
+// The check ran and found nothing broken, but something only a person can rule on.
+export const QUESTION_EXIT = 76;
+// The most of a check's log a person is shown with a question: 20 lines, and no more than this.
+export const QUESTION_LOG_CHARS = 4000;
 
 // ---- Process handling ----
 
@@ -100,10 +105,11 @@ export function resolveCommand(profile, check, { worktree, artifactsDir }) {
   return expand(def.cmd, { id: check.id, ref: check.ref ?? '', artifacts: artifactsDir ?? '', worktree });
 }
 
-function classify(run) {
+export function classify(run) {
   if (run.timedOut) return { result: 'fail', reason: 'timeout' };
   if (run.exit === 0) return { result: 'pass', reason: null };
   if (run.exit === BLOCKED_EXIT) return { result: 'blocked', reason: null };
+  if (run.exit === QUESTION_EXIT) return { result: 'question', reason: null };
   return { result: 'fail', reason: null };
 }
 
@@ -121,7 +127,7 @@ export function runChecker(profile, check, ctx) {
   }
   if (artifactsDir) mkdirSync(artifactsDir, { recursive: true });
   const cmd = resolveCommand(profile, check, { worktree, artifactsDir });
-  const timeoutS = def.timeout_s ?? 600;
+  const timeoutS = def.timeout_s ?? DEFAULT_TIMEOUT_S;
   let ran = 0;
   const once = () => {
     const run = execShell(cmd, { cwd: worktree, logPath, append: ran++ > 0, timeoutS });
@@ -149,7 +155,9 @@ export function runChecker(profile, check, ctx) {
 
   let { result, reason } = cur;
   if (expect === 'fail') {
-    if (result === 'fail' && reason !== 'timeout') reason = 'red';
+    // A question is not a red test: the test did not fail, it asked for a ruling.
+    if (result === 'question') { result = 'fail'; reason = 'question-before-build'; }
+    else if (result === 'fail' && reason !== 'timeout') reason = 'red';
     else if (result === 'pass') reason = 'passes-before-build';
   }
   return { ...finish({ result, reason }, cur.run.exit, tailLines(logPath, 20)), ms, reran };
@@ -158,6 +166,17 @@ export function runChecker(profile, check, ctx) {
 // ---- Task and final passes ----
 
 const unwanted = (r) => (r.result === 'fail' && r.reason !== 'red') || r.result === 'blocked' || r.reason === 'passes-before-build';
+
+// The last lines of a check's log, cut to a size that fits a pull-request body.
+export function questionText(logPath) {
+  const text = logPath ? tailLines(logPath, 20) : '';
+  return text.length > QUESTION_LOG_CHARS ? text.slice(-QUESTION_LOG_CHARS) : text;
+}
+
+// The checks that asked for a person's ruling. They are not failures, so `summarize` leaves them out.
+function questionsOf(results) {
+  return results.filter((r) => r.result === 'question').map((r) => ({ id: r.id, output: questionText(r.log) }));
+}
 
 function verdictOf(results, audit) {
   if (results.some((r) => r.result === 'blocked')) return 'blocked';
@@ -215,6 +234,7 @@ export function taskCheckCommands(runDir, taskId, attempt) {
   return taskChecks(runDir, taskId).map(({ check }) => ({
     id: check.id,
     command: resolveCommand(profile, check, { worktree: run.worktree, artifactsDir: artifactsDirFor(runDir, logDir, check) }),
+    timeout_s: profile.checkers?.[check.checker]?.timeout_s ?? DEFAULT_TIMEOUT_S,
   }));
 }
 
@@ -279,7 +299,7 @@ export function checkTask(runDir, taskId, attempt) {
   const all = [...results, ...standing];
   const out = {
     task: taskId, attempt, approved_head: approvedHead(run), tree, commit: state.commit, dirty: state.dirty, results, standing, audit,
-    verdict: verdictOf(all, audit), fingerprint: fileFingerprint(all, audit),
+    questions: questionsOf(all), verdict: verdictOf(all, audit), fingerprint: fileFingerprint(all, audit),
   };
   writeJsonAtomic(join(runDir, 'tasks', taskId, `checks-${attempt}.json`), out);
   return out;
@@ -300,7 +320,7 @@ export function checkFinal(runDir, round) {
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
   const standingItems = (profile.standing ?? []).map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
   const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
-  const out = { round, commit: state.commit, results, standing, verdict: verdictOf([...results, ...standing], null) };
+  const out = { round, commit: state.commit, results, standing, questions: questionsOf([...results, ...standing]), verdict: verdictOf([...results, ...standing], null) };
   writeJsonAtomic(join(runDir, 'final', `round-${round}.json`), out);
   return out;
 }

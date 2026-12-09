@@ -20,12 +20,12 @@ The path of a planner packet. Its heading names the mode. It lists the files to 
 ### `design` mode
 
 1. Before you design anything, list your technical questions: where each behaviour lives today, which data it touches, what calls it, which tests cover it, and which repository rules apply to those paths.
-2. Start one `ak-skills:searcher` per question, several at once. Send more as their answers raise new questions.
-3. Open the files their pointers name and read them yourself. A design depends on signatures and existing patterns that a summary loses.
+2. Look yourself when a few lookups answer a question. Start `ak-skills:searcher` agents, several at once with one question each, when the answer is spread over areas you have not opened or would take many files to read: they return pointers and keep file contents out of your context. Send more as answers raise new questions.
+3. Open the files the pointers name and read them yourself. A design depends on signatures and existing patterns that a summary loses.
    The packet's Repository context section, when present, holds the repository documents that apply to the files found so far. When your searchers turn up files in another area, find the documents beside those files with Glob and read them.
 4. Write `design.md` in the format the packet gives: one `## A-n` section per change, each with its `Serves:` and `Files:` lines, ending with the `status: complete` line. Every scenario is served by at least one section.
 - A gap in the spec goes in `questions` as one question for the owner. Do not decide it in the design.
-- `needs` is only for a question a searcher should answer that you could not get answered with your own searchers. When an answer you cannot do without is missing, leave `design.md` unwritten and return `needs-input`, with each open question in `questions` and each unanswered search in `needs`. A non-empty `needs` always goes with `needs-input`.
+- `needs` is only for a question a searcher should answer that you could not answer yourself or with your own searchers. When an answer you cannot do without is missing, leave `design.md` unwritten and return `needs-input`, with each open question in `questions` and each unanswered search in `needs`. A non-empty `needs` always goes with `needs-input`.
 
 ### `tasks` and `repair` modes
 

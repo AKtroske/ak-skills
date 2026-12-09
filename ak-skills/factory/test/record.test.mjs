@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, rmSync, unl
 import { join, dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { tmpRepo, factory, startedRun, task, tasksFile } from './helpers.mjs';
+import { tmpRepo, factory, startedRun, task, tasksFile, BASE_PROFILE } from './helpers.mjs';
 import { extractJson, recordResult } from '../lib/record.mjs';
 import { approveTask, parkTask } from '../lib/commit.mjs';
 import { changedFiles, head, treeOf } from '../lib/git.mjs';
@@ -551,4 +551,55 @@ test('the review must be for the attempt of the latest checks file', () => {
   putJson(runDir, 'tasks/T-001/review-1.json', { verdict: 'approve', findings: [], question: null, tree: treeOf(loadRun(runDir)) });
   putJson(runDir, 'tasks/T-001/checks-2.json', { ...checksBody(runDir, 'T-001'), attempt: 2 });
   assert.throws(() => approveTask(runDir, 'T-001'), /review-2\.json/);
+});
+
+// ---- review.tasks: "final" ----
+
+const FINAL_PROFILE = { ...BASE_PROFILE, review: { perspectives: [], tasks: 'final' } };
+
+function finalSetup(profile = FINAL_PROFILE) {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
+  return startedRun(repo, { tasks: tasksFile([task('T-001', { touches: ['src/'] })]) });
+}
+
+test('final mode: approve needs passing checks of the same tree but no review file', () => {
+  const { runDir, worktree } = finalSetup();
+  put(worktree, 'src/a.js');
+  putJson(runDir, 'tasks/T-001/checks-1.json', { ...checksBody(runDir, 'T-001'), verdict: 'fail' });
+  assert.throws(() => approveTask(runDir, 'T-001'), /not "pass"/);
+  putJson(runDir, 'tasks/T-001/checks-1.json', { ...checksBody(runDir, 'T-001'), tree: 'f'.repeat(40) });
+  assert.throws(() => approveTask(runDir, 'T-001'), /different tree/);
+  putJson(runDir, 'tasks/T-001/checks-1.json', checksBody(runDir, 'T-001'));
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/review-1.json')), false);
+  assert.ok(approveTask(runDir, 'T-001').commit);
+});
+
+test('every mode, default or named, still refuses a task with no review file', () => {
+  for (const profile of [BASE_PROFILE, { ...BASE_PROFILE, review: { perspectives: [], tasks: 'every' } }]) {
+    const { runDir, worktree } = finalSetup(profile);
+    put(worktree, 'src/a.js');
+    putJson(runDir, 'tasks/T-001/checks-1.json', checksBody(runDir, 'T-001'));
+    assert.throws(() => approveTask(runDir, 'T-001'), /review-1\.json/);
+  }
+});
+
+test('record review --final writes final/review.json with the approved head, and validates the reply', () => {
+  const { runDir } = finalSetup();
+  const reply = { verdict: 'request-changes', findings: [{ cites: 'S-1', change: 'Call it from the route.', repeats: false }], question: null };
+  const r = factory(['record', 'review', '--final', '--run', runDir], { input: JSON.stringify(reply) });
+  assert.equal(r.code, 0, r.stderr);
+  const file = join(runDir, 'final', 'review.json');
+  assert.equal(r.json.file, file);
+  assert.deepEqual(readJ(file), { ...reply, commit: loadRun(runDir).base_commit });
+  const bad = factory(['record', 'review', '--final', '--run', runDir], { input: '{"verdict":"maybe","findings":[]}' });
+  assert.notEqual(bad.code, 0);
+  assert.equal(readJ(file).verdict, 'request-changes');
+});
+
+test('record review --final refuses --task, and writes nothing', () => {
+  const { runDir } = finalSetup();
+  const r = factory(['record', 'review', '--final', '--task', 'T-001', '--run', runDir], { input: '{"verdict":"approve","findings":[]}' });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /cannot go with --task/);
+  assert.equal(existsSync(join(runDir, 'final', 'review.json')), false);
 });

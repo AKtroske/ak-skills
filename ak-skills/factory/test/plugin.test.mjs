@@ -189,6 +189,19 @@ test('the reviewer reads earlier findings from its packet and has a rule for che
   assert.match(body, /`role` is `check`, a `red` result is the expected outcome/);
 });
 
+test('the reviewer has a section for the review of the whole change', () => {
+  const { body } = parseAgent('reviewer');
+  assert.match(body, /^## A review of the whole change$/m);
+  for (const what of ['Code that nothing calls', 'A test weakened so that it passes', 'Behaviour the spec states that no task built', 'Tasks that contradict each other']) assert.ok(body.includes(what), what);
+  assert.match(body, /Make each finding stand on its own/);
+});
+
+test('the planner and the spec skill let the agent look itself and start searchers when the answer is spread out', () => {
+  assert.match(parseAgent('planner').body, /Look yourself when a few lookups answer a question\. Start `ak-skills:searcher` agents/);
+  assert.match(parseAgent('planner').body, /could not answer yourself or with your own searchers/);
+  assert.match(readSkill('factory-spec').text, /Look yourself when a few lookups will answer it\. Start `ak-skills:searcher` agents/);
+});
+
 test('the planner no longer works around the context command, and ties needs to needs-input', () => {
   const { body } = parseAgent('planner');
   assert.ok(!/no shell/i.test(body));

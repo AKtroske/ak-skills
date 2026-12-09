@@ -207,7 +207,7 @@ test('an audit failure makes the task verdict fail even when every check passes'
   const file = readJson(join(runDir, 'tasks', 'T-001', 'checks-1.json'));
   assert.deepEqual(file.audit.outside, ['stray/file.txt']);
   assert.equal(file.results[0].result, 'pass');
-  assert.deepEqual(Object.keys(file).sort(), ['approved_head', 'attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'results', 'standing', 'task', 'tree', 'verdict']);
+  assert.deepEqual(Object.keys(file).sort(), ['approved_head', 'attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'questions', 'results', 'standing', 'task', 'tree', 'verdict']);
 });
 
 test('a task check summary carries the last 20 lines of a failing check', () => {
@@ -366,4 +366,39 @@ test('with no red-first test waiting on its build, every task runs the standing 
   const { runDir, worktree } = redFirstPair();
   put(worktree, 'lib/x.js');
   assert.deepEqual(checkTask(runDir, 'T-003', 1).standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
+});
+
+test('exit 76 is a question: not rerun, not recovered', () => {
+  const q = direct('echo "which wording is right?"; exit 76');
+  assert.equal(q.result, 'question');
+  assert.equal(q.exit, 76);
+  assert.equal(q.reran, false);
+  assert.equal(q.reason, null);
+});
+
+test('a question before the build is not a red test: it fails with question-before-build', () => {
+  const r = direct('exit 76', { expect: 'fail' });
+  assert.equal(r.result, 'fail');
+  assert.equal(r.reason, 'question-before-build');
+  const { runDir } = setup({ scenarios: [sc(S1, 'exit 76', { red_first: true })], t: { role: 'check' } });
+  const out = checkTask(runDir, 'T-001', 1);
+  assert.equal(out.verdict, 'fail');
+  assert.deepEqual(out.questions, []);
+});
+
+test('a task with one pass and one question still has verdict pass, and lists the question', () => {
+  const { runDir } = setup({ scenarios: [sc(S1, 'true'), sc(S2, 'echo need a ruling; exit 76')] });
+  const out = checkTask(runDir, 'T-001', 1);
+  assert.deepEqual(out.results.map((r) => r.result), ['pass', 'question']);
+  assert.equal(out.verdict, 'pass');
+  assert.equal(out.questions.length, 1);
+  assert.equal(out.questions[0].id, 'S-2');
+  assert.match(out.questions[0].output, /need a ruling/);
+});
+
+test('a final round with a question has verdict pass and writes evidence result question', () => {
+  const { runDir } = setup({ scenarios: [sc(S1, 'echo hmm; exit 76')] });
+  const out = checkFinal(runDir, 1);
+  assert.equal(out.verdict, 'pass');
+  assert.equal(readJson(join(runDir, 'evidence', 'S-1.json')).result, 'question');
 });

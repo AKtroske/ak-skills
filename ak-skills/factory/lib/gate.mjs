@@ -7,7 +7,7 @@ import { verifyLock } from './lock.mjs';
 import { loadTasks } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditCtx, onBranchAt } from './git.mjs';
-import { execShell } from './check.mjs';
+import { execShell, questionText } from './check.mjs';
 import { renderPage } from './render.mjs';
 
 const STOP_TIMEOUT_S = 120;
@@ -73,6 +73,27 @@ function lastRound(runDir) {
   return last ? readJson(join(runDir, 'final', last.f)) : null;
 }
 
+// The one review of the whole change that `review.tasks: "final"` asks for. It counts only for
+// the approved head it was made at: a later commit makes it stale.
+export const FINAL_REVIEW = 'review.json';
+
+export function finalReviewAt(runDir, head) {
+  const review = readJson(join(runDir, 'final', FINAL_REVIEW));
+  return review && review.commit === head ? review : null;
+}
+
+// What the whole-change review leaves outstanding, as `{id, text}` items. An approval leaves none.
+function finalReviewItems(runDir, head) {
+  const review = finalReviewAt(runDir, head);
+  if (review?.verdict === 'approve') return [];
+  if (review?.verdict === 'request-changes') {
+    const found = (Array.isArray(review.findings) ? review.findings : []).map((f) => ({ id: f?.cites ?? '', text: f?.change ?? '' }));
+    return found.length ? found : [{ id: 'review', text: 'the reviewer asked for changes and named none' }];
+  }
+  if (review?.verdict === 'open-question') return [{ id: 'review', text: review.question || 'the reviewer asked a question and gave none' }];
+  return [{ id: 'review', text: 'the whole-change review has not run at the head commit' }];
+}
+
 export function computeGate(runDir) {
   const run = loadRun(runDir);
   const lock = lockState(runDir);
@@ -112,7 +133,8 @@ export function computeGate(runDir) {
     const e = readJson(join(runDir, 'evidence', `${s.id}.json`));
     const reason = onBranch ? whyNot(e, headSha) : 'the branch moved';
     const counted = reason === null;
-    if (!counted) add('scenario', s.id, `${s.title ?? ''}: ${reason}`.replace(/^: /, ''));
+    if (e?.result === 'question') add('question', s.id, [s.title ?? '', questionText(e.log)].filter(Boolean).join('\n\n'));
+    else if (!counted) add('scenario', s.id, `${s.title ?? ''}: ${reason}`.replace(/^: /, ''));
     return { scenario: s.id, title: s.title ?? '', result: e?.result ?? 'missing', commit: e?.commit ?? null, counted };
   });
 
@@ -124,11 +146,17 @@ export function computeGate(runDir) {
   const flakyStanding = [];
   for (const r of standing) {
     if (r?.result === 'flaky') flakyStanding.push(r.id);
-    if (!COUNTED.has(r?.result)) add('standing', r?.id, `standing check ${r?.result} in the last round`);
+    if (r?.result === 'question') add('question', r.id, `standing check ${r.id}\n\n${questionText(r.log)}`.trim());
+    else if (!COUNTED.has(r?.result)) add('standing', r?.id, `standing check ${r?.result} in the last round`);
   }
   const triage = readJson(join(runDir, 'final', 'outstanding.json')) ?? [];
   if (!Array.isArray(triage)) add('triage', 'outstanding.json', 'final/outstanding.json is not a list');
   for (const item of Array.isArray(triage) ? triage : []) add('triage', item.scenario, [item.text, item.where?.length ? `Where: ${item.where.join(', ')}` : ''].filter(Boolean).join('\n'));
+
+  // Without a review of each task, the one review of the whole change stands in for them.
+  if (loadRunProfile(runDir, run).review.tasks === 'final') {
+    for (const item of finalReviewItems(runDir, headSha)) add('review', item.id, item.text);
+  }
 
   const decisions = decisionsOf(runDir);
   const corrections = tasks.flatMap((t) => correctionsOf(runDir, t.id));

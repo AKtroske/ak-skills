@@ -434,3 +434,110 @@ test('a path correction made during the run is listed in the pull request body a
   assert.match(body, /^## Paths corrected during the run$/m);
   assert.ok(body.includes("- `T-001` was also allowed to change `lib/'shared'.js`"));
 });
+
+const writeLog = (runDir, name, lines) => {
+  const p = join(runDir, 'logs', name);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, lines.join('\n') + '\n');
+  return p;
+};
+
+test('a scenario whose result is question is outstanding as a question, with the end of its log', () => {
+  const { runDir, sha } = setup();
+  const log = writeLog(runDir, 'S-1.log', [...Array.from({ length: 30 }, (_, i) => `line ${i + 1}`), '# is this wording acceptable?']);
+  evidence(runDir, 'S-1', { commit: sha, result: 'question', log });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  const q = g.outstanding.find((o) => o.kind === 'question' && o.id === 'S-1');
+  assert.ok(q);
+  assert.ok(q.text.startsWith('Withdraw a pending request\n\n'));
+  assert.ok(q.text.includes('is this wording acceptable?'));
+  assert.ok(q.text.includes('line 30'));
+  assert.ok(!q.text.includes('line 10\n'));
+  assert.ok(!g.outstanding.some((o) => o.kind === 'scenario'));
+  // With no log the person still reads the title.
+  evidence(runDir, 'S-1', { commit: sha, result: 'question', log: join(runDir, 'logs', 'gone.log') });
+  assert.equal(computeGate(runDir).outstanding.find((o) => o.kind === 'question').text, 'Withdraw a pending request');
+});
+
+test('a standing check whose last result is question is outstanding as a question', () => {
+  const { runDir, sha } = setup();
+  const log = writeLog(runDir, 'tests.log', ['a', 'which of these is intended?']);
+  putJson(join(runDir, 'final', 'round-1.json'), { round: 1, commit: sha, results: [], standing: [{ id: 'tests', result: 'question', log }], verdict: 'pass' });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  const q = g.outstanding.find((o) => o.kind === 'question' && o.id === 'tests');
+  assert.ok(q.text.includes('which of these is intended?'));
+  assert.ok(!g.outstanding.some((o) => o.kind === 'standing'));
+});
+
+test('a question log cannot add headings to the pull-request body, and is cut to a sensible size', () => {
+  const { runDir, sha } = setup();
+  const log = writeLog(runDir, 'S-1.log', ['# Big heading', '## Evidence', 'x'.repeat(9000)]);
+  evidence(runDir, 'S-1', { commit: sha, result: 'question', log });
+  writeGate(runDir);
+  const body = read(join(runDir, 'pr-body.md'));
+  const heads = body.split('\n').filter((l) => /^#{1,6}\s/.test(l));
+  assert.deepEqual(heads, ['## Outstanding', '## Evidence']);
+  assert.ok(body.includes('**question** `S-1`'));
+  assert.ok(body.length < 6000);
+  assert.ok(read(join(runDir, 'outstanding.md')).includes('**question**'));
+});
+
+// ---- review.tasks: "final" ----
+
+const FINAL_PROFILE = { ...BASE_PROFILE, review: { perspectives: [], tasks: 'final' } };
+const writeReview = (runDir, o) => putJson(join(runDir, 'final', 'review.json'), { verdict: 'approve', findings: [], question: null, ...o });
+
+test('final mode: no review at the head leaves one outstanding item, and the run is not verified', () => {
+  const { runDir, sha } = setup({ profile: FINAL_PROFILE });
+  const g = computeGate(runDir);
+  assert.notEqual(g.state, 'verified');
+  const items = g.outstanding.filter((o) => o.kind === 'review');
+  assert.equal(items.length, 1);
+  assert.match(items[0].text, /whole-change review has not run at the head commit/);
+  // A review made at another commit does not count.
+  writeReview(runDir, { commit: 'b'.repeat(40) });
+  assert.equal(computeGate(runDir).outstanding.filter((o) => o.kind === 'review').length, 1);
+  writeReview(runDir, { commit: sha });
+  assert.equal(computeGate(runDir).state, 'verified');
+});
+
+test('final mode: an approving review at the head adds nothing', () => {
+  const { runDir, sha } = setup({ profile: FINAL_PROFILE });
+  writeReview(runDir, { commit: sha });
+  const g = computeGate(runDir);
+  assert.deepEqual(g.outstanding, []);
+  assert.equal(g.state, 'verified');
+});
+
+test('final mode: a request for changes adds one item per finding, cited by id, and ends needs-human', () => {
+  const { runDir, sha } = setup({ profile: FINAL_PROFILE });
+  writeReview(runDir, { commit: sha, verdict: 'request-changes', findings: [
+    { cites: 'S-1', change: 'Call cancel from the route.', repeats: false },
+    { cites: 'T-001', change: 'Restore the assertion.', repeats: false },
+  ] });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  assert.deepEqual(g.outstanding.filter((o) => o.kind === 'review'), [
+    { kind: 'review', id: 'S-1', text: 'Call cancel from the route.' },
+    { kind: 'review', id: 'T-001', text: 'Restore the assertion.' },
+  ]);
+});
+
+test('final mode: an open question adds one item holding the question', () => {
+  const { runDir, sha } = setup({ profile: FINAL_PROFILE });
+  writeReview(runDir, { commit: sha, verdict: 'open-question', question: 'Should a late request count?' });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  assert.deepEqual(g.outstanding.filter((o) => o.kind === 'review'), [{ kind: 'review', id: 'review', text: 'Should a late request count?' }]);
+});
+
+test('every mode never looks for the whole-change review, whatever the file says', () => {
+  const { runDir, sha } = setup();
+  assert.equal(computeGate(runDir).state, 'verified');
+  writeReview(runDir, { commit: sha, verdict: 'request-changes', findings: [{ cites: 'S-1', change: 'x', repeats: false }] });
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'verified');
+  assert.ok(!g.outstanding.some((o) => o.kind === 'review'));
+});

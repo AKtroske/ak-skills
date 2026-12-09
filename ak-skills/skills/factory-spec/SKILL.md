@@ -13,8 +13,8 @@ You and the owner turn one request into a locked spec. A Factory run later build
 
 1. In the repository, run `factory init --request '<the request>'`, with each `'` in the request written as `'\''`. From the JSON on its last line keep `run_id`, `run_dir` and `checklists`. If it refuses because the repository has no profile, show the owner its message and stop.
 2. Read `.factory/profile.json` in the repository for `checkers`, `plan` and `review`.
-3. Start two to five `ak-skills:searcher` agents at once, each with one question about where the request's behaviour lives today: the code, its data, its callers, its tests.
-4. Write their hits to `<run_dir>/grounding.md`, one line per hit: the code span `` `path:lines` `` followed by the searcher's one-line reason. Paths are read from this file later, so keep each pointer in that form.
+3. Find where the request's behaviour lives today: the code, its data, its callers, its tests. Look yourself when a few lookups will answer it. Start `ak-skills:searcher` agents, several at once with one question each, when the answer is spread over areas you have not opened or would take many files to read: they return pointers and keep file contents out of this conversation.
+4. Write the hits, yours and the searchers', to `<run_dir>/grounding.md`, one line per hit: the code span `` `path:lines` `` followed by a one-line reason. Paths are read from this file later, so keep each pointer in that form.
 
 ### Write the spec with the owner
 
@@ -37,7 +37,7 @@ You and the owner turn one request into a locked spec. A Factory run later build
 15. Run `factory packet --planner design --run <run_id>`. Start `ak-skills:planner` with the prompt `Your packet is <packet>. Read it and do exactly what it says.`, where `<packet>` is the `packet` field it printed.
 16. Write the planner's reply, unchanged, to `<run_dir>/replies/planner-design.json`, and run `factory record planner --mode design --run <run_id> --from <that file>`. If it exits non-zero, handle it as in step 11.
 17. Put each of the planner's `questions` to the owner and change the spec with the answers.
-18. When its `status` is `needs-input` or its `needs` is not empty, start one `ak-skills:searcher` per need, append their pointers to `grounding.md` as in step 4, and repeat steps 15 to 17. After two such loops, put what is still unknown to the owner instead.
+18. When its `status` is `needs-input` or its `needs` is not empty, answer each need the same way (look yourself, or start `ak-skills:searcher` agents), append the pointers to `grounding.md` as in step 4, and repeat steps 15 to 17. After two such loops, put what is still unknown to the owner instead.
 
 ### Gap review, second pass
 

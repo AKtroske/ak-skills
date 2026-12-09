@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
+import { loadRunProfile } from './profile.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
 import { auditCtx, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree } from './git.mjs';
 import { auditTask } from './audit.mjs';
@@ -70,6 +71,8 @@ function requirePassingChecks(runDir, run, taskId) {
   if (checks.tree !== tree || checks.approved_head !== approvedHead(run)) {
     throw new Error(`${latest.f} checked a different tree than the one to commit (checked ${checks.tree}, now ${tree}); run \`factory check\` again. Nothing was committed`);
   }
+  // With `review.tasks` set to `final` no task is reviewed one by one; the whole change is.
+  if (loadRunProfile(runDir, run).review.tasks === 'final') return tree;
   // The reviewer approved this attempt, and saw exactly this tree.
   const reviewName = `review-${latest.n}.json`;
   const review = readJson(join(dir, reviewName));

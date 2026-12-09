@@ -4,10 +4,10 @@ import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdi
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { tmpRepo, factory, BASE_PROFILE } from './helpers.mjs';
+import { tmpRepo, factory, BASE_PROFILE, seedRun, LOCKED } from './helpers.mjs';
 import { readJson, writeJsonAtomic, proseComplete } from '../lib/fsx.mjs';
 import { git, head } from '../lib/git.mjs';
-import { loadProfile, ProfileError, profilePath } from '../lib/profile.mjs';
+import { loadProfile, loadRunProfile, ProfileError, profilePath } from '../lib/profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, factoryHome } from '../lib/runs.mjs';
 import { parseArgs } from '../cli.mjs';
 
@@ -181,4 +181,19 @@ test('lock snapshots the profile into the run; after lock the repository profile
   const missing = factory(['next', '--run', runDir]);
   assert.notEqual(missing.code, 0);
   assert.match(missing.stderr, /profile\.json/);
+});
+
+test('review.tasks defaults to "every", accepts "final", and refuses any other value', () => {
+  assert.equal(loadProfile(tmpRepo({}, BASE_PROFILE)).review.tasks, 'every');
+  assert.equal(loadProfile(tmpRepo({}, { ...BASE_PROFILE, review: { perspectives: [] } })).review.tasks, 'every');
+  assert.equal(loadProfile(tmpRepo({}, { ...BASE_PROFILE, review: { tasks: 'final' } })).review.tasks, 'final');
+  for (const bad of ['sometimes', 'Final', null, 1]) {
+    assert.throws(() => loadProfile(tmpRepo({}, { ...BASE_PROFILE, review: { tasks: bad } })), (e) => e instanceof ProfileError && /review\.tasks must be "every" or "final"/.test(e.message));
+  }
+});
+
+test('the profile a run reads after the lock carries the review.tasks default too', () => {
+  const repo = tmpRepo({}, { ...BASE_PROFILE, review: { perspectives: [] } });
+  const runDir = seedRun(repo, LOCKED);
+  assert.equal(loadRunProfile(runDir, loadRun(runDir)).review.tasks, 'every');
 });
