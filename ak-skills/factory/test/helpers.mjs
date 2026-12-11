@@ -67,7 +67,18 @@ export function factory(args, { cwd, input, env } = {}) {
 
 export const SPEC = `# Spec
 
+## Summary
+
 Buyers can withdraw requests and see an empty list.
+
+## Problem
+
+Buyers cannot take back a request they no longer want.
+
+## Scope
+
+- In: withdrawing a pending request.
+- Out: editing a request.
 
 \`\`\`flow
 Buyer -> Request list: withdraws a request

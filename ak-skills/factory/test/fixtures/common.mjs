@@ -15,7 +15,18 @@ export const profile = (over = {}) => ({
 
 export const SPEC = `# Spec
 
+## Summary
+
 The build writes a greeting file and a marker file.
+
+## Problem
+
+Nothing writes the greeting file or the marker file today.
+
+## Scope
+
+- In: the two files.
+- Out: anything else.
 
 \`\`\`flow
 Build -> out.txt

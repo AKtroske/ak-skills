@@ -78,6 +78,11 @@ export const DIAGRAM_FENCES = ['flow', 'sequence'];
 // A paragraph inside a requirement may not be longer than this many words.
 export const MAX_PARAGRAPH_WORDS = 60;
 
+// The spec opens with a short summary, then the problem. Words shared by the checks, the page and the tests.
+export const MAX_SUMMARY_WORDS = 100;
+export const SUMMARY_HEADING = 'Summary';
+export const PROBLEM_HEADING = 'Problem';
+
 export const CRITERIA_HEADING = 'Acceptance criteria';
 
 const ABBREVIATIONS = /\b(e\.g|i\.e|etc|vs|cf|approx|viz)\./gi;
@@ -160,6 +165,29 @@ function overviewOf(markdown) {
   return markdown;
 }
 
+// The level-2 headings of the overview (outside code fences), in order, each with the prose lines
+// (outside fences) that sit under it up to the next heading of any level.
+export function overviewSections(markdown) {
+  const lines = overviewOf(markdown).split('\n');
+  const sections = [];
+  let fenced = false;
+  let cur = null;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const m = /^(#{1,6})\s+(.*?)\s*$/.exec(line);
+    if (m) {
+      cur = m[1].length === 2 ? { heading: m[2], lines: [] } : null;
+      if (cur) sections.push(cur);
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  return sections.map((s) => ({ heading: s.heading, text: s.lines.join('\n').trim() }));
+}
+
+const sameWord = (a, b) => a.trim().toLowerCase() === b.toLowerCase();
+
 export function hasDiagram(markdown) {
   let fenced = false;
   for (const line of markdown.split('\n')) {
@@ -181,6 +209,21 @@ function specFindings(runDir, scenarios) {
   }
   if (!hasDiagram(overviewOf(markdown))) {
     findings.push({ code: 'overview-no-diagram', id: null, message: `spec.md has no diagram before its first requirement; add a fenced block named ${DIAGRAM_FENCES.join(' or ')}` });
+  }
+  const top = overviewSections(markdown);
+  const summaryAt = top.findIndex((s) => sameWord(s.heading, SUMMARY_HEADING));
+  if (top.length === 0 || summaryAt !== 0 || top[0].text === '') {
+    findings.push({ code: 'overview-no-summary', id: null, message: `spec.md must open with a "## ${SUMMARY_HEADING}" section (the first level-2 heading) holding two to four sentences: what is being built, for whom, and what changes for them` });
+  }
+  if (summaryAt >= 0 && top[summaryAt].text !== '') {
+    const words = top[summaryAt].text.split(/\s+/).filter(Boolean).length;
+    if (words > MAX_SUMMARY_WORDS) {
+      findings.push({ code: 'summary-too-long', id: null, message: `The ${SUMMARY_HEADING} section has ${words} words (limit ${MAX_SUMMARY_WORDS}); cut it to two to four sentences` });
+    }
+  }
+  const problemAt = top.findIndex((s, i) => i > summaryAt && sameWord(s.heading, PROBLEM_HEADING));
+  if (problemAt < 0 || top[problemAt].text === '') {
+    findings.push({ code: 'overview-no-problem', id: null, message: `spec.md needs a "## ${PROBLEM_HEADING}" section after the summary and before the first requirement: what is wrong or missing today, who has it, and why it matters now` });
   }
   for (const r of reqs.values()) {
     const parts = requirementParts(r.text);

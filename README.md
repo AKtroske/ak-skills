@@ -116,8 +116,10 @@ A run records `spec_format` in its `run.json`. New runs are format 2; a run with
 format 1 and is validated, locked and run as before. `factory validate spec` applies these rules
 to format 2 only.
 
-- `spec.md` opens with an overview before the first requirement: a short summary, the scope, and
-  at least one diagram (a fenced block named `flow` or `sequence`).
+- `spec.md` opens with an overview before the first requirement: `## Summary` (an executive
+  summary of at most 100 words), then `## Problem` (what is wrong or missing today), then the
+  scope and at least one diagram (a fenced block named `flow` or `sequence`). The findings are
+  `overview-no-summary`, `summary-too-long`, `overview-no-problem` and `overview-no-diagram`.
 - Each requirement is `## R-n <title>`, then one sentence in italics, then `#### Acceptance
   criteria` with one sentence per bullet. Further groups are level 4 headings (`Failure handling`,
   `Exact wording`, `Definitions`, `Data`). No paragraph is longer than 60 words, and no level 2 or

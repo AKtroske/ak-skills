@@ -246,3 +246,59 @@ test('headings inside a requirement card get no id; the card keeps its own', () 
   assert.doesNotMatch(block(html, 'R-1'), /<h4 id=/);
   assert.match(block(html, 'R-1'), /<h4>R-1 inner<\/h4>/);
 });
+
+const OPENING = `# T
+
+## Summary
+
+Buyers can withdraw a request.
+
+## Problem
+
+Buyers cannot take back a request.
+
+## Scope
+
+- In: withdrawing.
+
+${SPEC.split('\n').slice(4).join('\n')}`;
+
+test('the page opens with the summary, then the problem, then the rest of the overview', () => {
+  const html = page(writeRun({ spec: OPENING }));
+  const at = ['<h1>', 'id="summary"', 'id="problem"', 'id="overview"'].map((o) => html.indexOf(o));
+  assert.ok(at.every((n) => n > 0), JSON.stringify(at));
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+  assert.ok(html.indexOf('id="summary"') < html.indexOf('<nav>'));
+  assert.match(block(html, 'summary'), /Buyers can withdraw a request\./);
+  assert.match(block(html, 'problem'), /<h2>The problem<\/h2>/);
+  assert.match(block(html, 'problem'), /Buyers cannot take back a request\./);
+  assert.match(block(html, 'overview'), /In: withdrawing/);
+  assert.match(html, /<nav><a href="#summary">Summary<\/a> <a href="#problem">Problem<\/a>|<nav><a href="#summary">Summary<\/a><a href="#problem">Problem<\/a>/);
+  // Nothing is shown twice.
+  assert.equal(count(html, /Buyers can withdraw a request\./g), 1);
+  assert.equal(count(html, /Buyers cannot take back a request\./g), 1);
+  assert.doesNotMatch(block(html, 'overview'), /Summary|Problem/);
+  assert.equal(count(html, /id="summary"/g), 1);
+  assert.equal(count(html, /id="problem"/g), 1);
+});
+
+test('summary and problem nav entries appear only when the section is there', () => {
+  const onlySummary = page(writeRun({ spec: OPENING.replace(/## Problem\n\n[^\n]*\n\n/, '') }));
+  assert.match(onlySummary, /href="#summary"/);
+  assert.doesNotMatch(onlySummary, /href="#problem"|id="problem"/);
+  const none = page(writeRun({ spec: SPEC }));
+  assert.doesNotMatch(none, /href="#summary"|href="#problem"|id="summary"|id="problem"/);
+  assert.match(block(none, 'overview'), /Overview line\./);
+  // A heading with no text under it adds nothing.
+  const empty = page(writeRun({ spec: OPENING.replace(/(## Problem\n\n)[^\n]*\n/, '$1') }));
+  assert.doesNotMatch(empty, /id="problem"|href="#problem"/);
+});
+
+test('an unusual summary or problem is escaped and a fenced "## Summary" is left alone', () => {
+  const spec = OPENING.replace('Buyers can withdraw a request.', '<script>alert(1)</script>')
+    .replace('- In: withdrawing.', '```text\n## Problem\nfenced\n```');
+  const html = page(writeRun({ spec }));
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(block(html, 'overview'), /fenced/);
+  assert.equal(count(html, /id="problem"/g), 1);
+});

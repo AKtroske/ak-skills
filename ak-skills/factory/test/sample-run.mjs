@@ -49,8 +49,18 @@ export function sampleRun(n = 6) {
   scenarios.push({ id: 'S-99', title: 'Spare', kind: 'edge', given: 'nothing', when: 'anything', then: ['fine'], check: { checker: 'cmd', ref: 'true' } });
   const spec = `# Sample feature
 
-- Buyers can manage items.
-- Nothing is charged here.
+## Summary
+
+Buyers can manage items. Nothing is charged here.
+
+## Problem
+
+Buyers have no page to see and manage their items.
+
+## Scope
+
+- In: managing items.
+- Out: charging.
 
 \`\`\`flow
 Buyer -> Page: opens

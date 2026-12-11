@@ -4,6 +4,7 @@ import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
+import { SUMMARY_HEADING, PROBLEM_HEADING } from './spec.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
 // text: markdown goes through mdToHtml, other text through esc. The page has no script and
@@ -25,6 +26,7 @@ h3{font-size:16px;font-weight:600;margin:26px 0 6px}
 h4{font-size:14px;font-weight:600;margin:18px 0 4px}
 p{margin:8px 0}
 .lead{font-size:17px;margin:2px 0 10px}
+.summary p{font-size:17px;margin:2px 0 10px}
 .lead em{font-style:normal;font-weight:500}
 nav{font-size:14px;color:var(--muted);margin:16px 0 0;display:flex;flex-wrap:wrap;gap:4px 12px}
 nav a{color:inherit;white-space:nowrap}
@@ -124,6 +126,32 @@ function parseSpec(text) {
     return { id: m[1], title: m[2], body: body.join('\n'), summary: sm ? sm[1].trim() : '' };
   });
   return { title, overview: pre.join('\n'), reqs };
+}
+
+// Takes the Summary and Problem sections out of the overview (level-2 headings outside fences).
+// Returns their text and what is left, so the page can open with them and not repeat them.
+function splitOpening(overview) {
+  const lines = overview.split('\n');
+  const rest = [];
+  const found = {};
+  let fence = null;
+  let into = null;
+  for (const l of lines) {
+    const f = /^(`{3,})([^`]*)$/.exec(l);
+    if (fence) { if (/^`+\s*$/.test(l) && l.trim().length >= fence) fence = null; } else if (f) fence = f[1].length;
+    if (!fence && !f) {
+      const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
+      if (h) {
+        const word = h[1].length === 2 ? h[2].trim().toLowerCase() : null;
+        const key = word === SUMMARY_HEADING.toLowerCase() ? 'summary' : word === PROBLEM_HEADING.toLowerCase() ? 'problem' : null;
+        into = key && !(key in found) ? key : null;
+        if (into) { found[into] = []; continue; }
+      }
+    }
+    (into ? found[into] : rest).push(l);
+  }
+  const text = (k) => (found[k] ?? []).join('\n');
+  return { summary: text('summary').trim() ? text('summary') : '', problem: text('problem').trim() ? text('problem') : '', rest: rest.join('\n') };
 }
 
 // ---- scenarios ----
@@ -279,11 +307,19 @@ export function renderPage(runDir) {
   const request = (readText(join(runDir, 'request.md')) ?? '').split('\n').find((l) => l.trim()) ?? 'Run';
   let title = request.trim();
   let overview = '';
+  let opening = '';
+  let hasSummary = false;
+  let hasProblem = false;
   let reqs = [];
   if (spec !== null) {
     const p = parseSpec(spec);
     if (p.title) title = p.title;
-    overview = mdToHtml(p.overview, counter);
+    const o = splitOpening(p.overview);
+    opening = (o.summary ? `<section id="summary" class="summary"><h2>${esc(SUMMARY_HEADING)}</h2>${mdToHtml(o.summary, counter)}</section>` : '')
+      + (o.problem ? `<section id="problem"><h2>The problem</h2>${mdToHtml(o.problem, counter)}</section>` : '');
+    hasSummary = Boolean(o.summary);
+    hasProblem = Boolean(o.problem);
+    overview = mdToHtml(o.rest, counter);
     reqs = p.reqs;
   }
   const reqIds = new Set(reqs.map((r) => r.id));
@@ -353,6 +389,7 @@ export function renderPage(runDir) {
   ].filter(Boolean);
 
   const navItems = [
+    ['summary', 'Summary', hasSummary], ['problem', 'Problem', hasProblem],
     ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['requirements', 'Requirements', reqs.length > 0],
     ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['assumptions', 'Assumptions', Boolean(assumptions)],
     ['gaps', 'Other gaps', Boolean(gapsOther)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
@@ -366,6 +403,7 @@ export function renderPage(runDir) {
 <style>${CSS}</style></head>
 <body><main>
 <h1>${esc(title)}</h1>
+${opening}
 <nav>${nav}</nav>
 <section id="overview">${overview}</section>
 ${parts.join('\n')}

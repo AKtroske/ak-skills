@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpRepo, factory, seedRun, SPEC, S1, S2, DESIGN, LOCKED, BASE_PROFILE } from './helpers.mjs';
-import { parseSections, designServes, designFiles, validateSpec, loadGaps, addGaps, closeGap, openBlocking, openGaps, countSentences, hasDiagram, DIAGRAM_FENCES, MAX_PARAGRAPH_WORDS } from '../lib/spec.mjs';
+import { parseSections, designServes, designFiles, validateSpec, loadGaps, addGaps, closeGap, openBlocking, openGaps, countSentences, hasDiagram, DIAGRAM_FENCES, MAX_PARAGRAPH_WORDS, MAX_SUMMARY_WORDS, SUMMARY_HEADING, PROBLEM_HEADING, overviewSections } from '../lib/spec.mjs';
 import { lockRun, verifyLock, LockRefused } from '../lib/lock.mjs';
 import { loadRun, specFormat, createRun } from '../lib/runs.mjs';
 import { readJson } from '../lib/fsx.mjs';
@@ -278,4 +278,49 @@ test('diagram findings: the overview and the design each need one; the fence nam
 test('an old design without a "#### Detail" heading is accepted', () => {
   assert.ok(!DESIGN.includes('#### Detail'));
   assert.deepEqual(codes(good()), []);
+});
+
+test('summary and problem findings: the spec opens with a short summary, then the problem', () => {
+  assert.equal(SUMMARY_HEADING, 'Summary');
+  assert.equal(PROBLEM_HEADING, 'Problem');
+  assert.equal(MAX_SUMMARY_WORDS, 100);
+  const noSummary = SPEC.replace(/## Summary\n\n[^\n]*\n\n/, '');
+  assert.deepEqual(codes(good({ spec: noSummary })), [['overview-no-summary', null]]);
+  // Summary exists but another level 2 heading comes first.
+  const notFirst = SPEC.replace('## Summary', '## Scope\n\n- In: all.\n\n## Summary');
+  assert.deepEqual(codes(good({ spec: notFirst })), [['overview-no-summary', null]]);
+  // A heading with empty text under it.
+  const empty = SPEC.replace(/(## Summary\n\n)[^\n]*\n/, '$1');
+  assert.deepEqual(codes(good({ spec: empty })), [['overview-no-summary', null]]);
+  const long = SPEC.replace(/(## Summary\n\n)[^\n]*/, `$1${'word '.repeat(101).trim()}`);
+  assert.deepEqual(codes(good({ spec: long })), [['summary-too-long', null]]);
+  const exact = SPEC.replace(/(## Summary\n\n)[^\n]*/, `$1${'word '.repeat(100).trim()}`);
+  assert.deepEqual(codes(good({ spec: exact })), []);
+  const noProblem = SPEC.replace(/## Problem\n\n[^\n]*\n\n/, '');
+  assert.deepEqual(codes(good({ spec: noProblem })), [['overview-no-problem', null]]);
+  const emptyProblem = SPEC.replace(/(## Problem\n\n)[^\n]*\n/, '$1');
+  assert.deepEqual(codes(good({ spec: emptyProblem })), [['overview-no-problem', null]]);
+  // A Problem heading after the first requirement does not count.
+  const late = noProblem.replace('#### Acceptance criteria\n\n- The empty list', '#### Acceptance criteria\n\n- The empty list').replace(/\n$/, '\n\n## Problem\n\nToo late.\n');
+  assert.deepEqual(codes(good({ spec: late })), [['overview-no-problem', null]]);
+  // Case does not matter.
+  assert.deepEqual(codes(good({ spec: SPEC.replace('## Summary', '## summary').replace('## Problem', '## PROBLEM') })), []);
+});
+
+test('the new overview headings are not requirements, and no requirement swallows them', () => {
+  const sections = parseSections(SPEC, 'R');
+  assert.deepEqual([...sections.keys()], ['R-1', 'R-2']);
+  for (const r of sections.values()) {
+    assert.ok(!/## (Summary|Problem|Scope)/.test(r.text), r.id);
+    assert.ok(!r.text.includes('Buyers cannot take back'), r.id);
+  }
+  assert.ok(overviewSections(SPEC).map((s) => s.heading).join() === 'Summary,Problem,Scope');
+  assert.ok(!overviewSections(SPEC).some((s) => /R-1/.test(s.text)));
+});
+
+test('a format 1 run needs no summary or problem', () => {
+  const old = '# Spec\n\n## R-1 Thing\nA buyer can do the thing.\n\n## R-2 Other\nA buyer can do the other.\n';
+  const run = seedRun(repo, { spec: old, scenarios: [S1, S2], design: DESIGN, format1: true });
+  assert.equal(specFormat(loadRun(run)), 1);
+  assert.deepEqual(codes(run), []);
 });

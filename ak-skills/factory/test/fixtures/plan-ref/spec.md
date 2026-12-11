@@ -1,6 +1,17 @@
 # Spec
 
+## Summary
+
 People can archive notes and see the archived ones.
+
+## Problem
+
+Notes pile up and people cannot put old ones away.
+
+## Scope
+
+- In: archiving and listing archived notes.
+- Out: deleting notes.
 
 ```flow
 Person -> Notes: archives a note
