@@ -67,26 +67,48 @@ export function factory(args, { cwd, input, env } = {}) {
 
 export const SPEC = `# Spec
 
+Buyers can withdraw requests and see an empty list.
+
+\`\`\`flow
+Buyer -> Request list: withdraws a request
+Request list -> Buyer: shows the list
+\`\`\`
+
 ## R-1 Withdraw a request
-A buyer can withdraw a pending request.
+
+*A buyer can withdraw a pending request.*
+
+#### Acceptance criteria
+
+- A pending request has a Withdraw action.
+- A withdrawn request leaves the list.
 
 ## R-2 Empty state
-With no requests the list says "No requests".
+
+*With no requests the list says so.*
+
+#### Acceptance criteria
+
+- The empty list says "No requests".
 `;
 
 export const S1 = {
-  id: 'S-1', title: 'Withdraw a pending request', kind: 'happy',
+  id: 'S-1', title: 'Withdraw a pending request', kind: 'happy', covers: ['R-1', 'R-2'],
   given: 'a pending request', when: 'the buyer withdraws it', then: ['the request is gone'],
   check: { checker: 'cmd', ref: 'true' }, red_first: false, artifact: 'evidence/S-1.json',
 };
 
 export const S2 = {
-  id: 'S-2', title: 'Empty list', kind: 'edge',
+  id: 'S-2', title: 'Empty list', kind: 'edge', covers: ['R-2'],
   given: 'no requests', when: 'the list opens', then: ['it says "No requests"'],
   check: { checker: 'cmd', ref: 'true' }, red_first: false, artifact: 'evidence/S-2.json',
 };
 
 export const DESIGN = `# Design
+
+\`\`\`flow
+Request list -> Store
+\`\`\`
 
 ## A-1 Request list
 Serves: S-1, S-2
@@ -112,8 +134,14 @@ export function openPlannerDispatch(runDir, mode = 'tasks', round = null) {
 }
 
 // Creates a run in `repo`, writes the given files, adds gaps, optionally locks it.
-export function seedRun(repo, { spec, scenarios, design, gaps, lock, tasks, validated = true } = {}) {
+// `format1` seeds a run as one started before spec_format existed, for specs in the old shape.
+export function seedRun(repo, { spec, scenarios, design, gaps, lock, tasks, validated = true, format1 = false } = {}) {
   const { runDir } = createRun({ cwd: repo, request: 'seeded run' });
+  if (format1) {
+    const run = JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8'));
+    delete run.spec_format;
+    writeFileSync(join(runDir, 'run.json'), JSON.stringify(run, null, 2) + '\n');
+  }
   if (spec !== undefined) writeFileSync(join(runDir, 'spec.md'), spec);
   if (scenarios !== undefined) writeFileSync(join(runDir, 'scenarios.json'), JSON.stringify(scenarios, null, 2) + '\n');
   if (design !== undefined) writeFileSync(join(runDir, 'design.md'), design);

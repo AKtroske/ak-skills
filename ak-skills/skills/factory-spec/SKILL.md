@@ -11,7 +11,7 @@ You and the owner turn one request into a locked spec. A Factory run later build
 
 ### Start and ground
 
-1. In the repository, run `factory init --request '<the request>'`, with each `'` in the request written as `'\''`. From the JSON on its last line keep `run_id`, `run_dir` and `checklists`. If it refuses because the repository has no profile, show the owner its message and stop.
+1. In the repository, run `factory init --request '<the request>'`, with each `'` in the request written as `'\''`. From the JSON on its last line keep `run_id`, `run_dir` and `checklists`. If it refuses because the repository has no profile, show the owner its message, point them at the "Writing a profile" part of the Factory README for a profile to copy, and stop.
 2. Read `.factory/profile.json` in the repository for `checkers`, `plan` and `review`.
 3. Find where the request's behaviour lives today: the code, its data, its callers, its tests. Look yourself when a few lookups will answer it. Start `ak-skills:searcher` agents, several at once with one question each, when the answer is spread over areas you have not opened or would take many files to read: they return pointers and keep file contents out of this conversation.
 4. Write the hits, yours and the searchers', to `<run_dir>/grounding.md`, one line per hit: the code span `` `path:lines` `` followed by a one-line reason. Paths are read from this file later, so keep each pointer in that form.
@@ -19,8 +19,10 @@ You and the owner turn one request into a locked spec. A Factory run later build
 ### Write the spec with the owner
 
 5. Ask the owner questions until you can state the behaviour. Do not guess what only the owner can decide.
-6. Write `<run_dir>/spec.md`: one `## R-n <title>` section per behaviour, numbered from R-1. Say what a person can do and see. Name no files; the design names them.
-7. Write `<run_dir>/scenarios.json`: a JSON array of `{"id", "title", "kind", "given", "when", "then", "check": {"checker", "ref"}, "red_first", "artifact"}`. `id` is `S-n`; `kind` is `happy`, `sad`, `edge` or `state`; `then` is a list of strings; `check.checker` is a key of the profile's `checkers`; `red_first` is false only for behaviour that already works; `artifact` is `evidence/S-n.json`.
+6. Write `<run_dir>/spec.md`. The owner approves a rendered page of it and can only approve what they can read, so write for that reader: lead with the point, one idea per sentence, everyday words, and say only what the request, the code or the owner supports. Name no files; the design names them.
+   - Open with an overview before the first requirement: at most three short bullets that say what is being built and for whom, a scope list (in and out), and diagrams. Add a `flow` diagram of who does what, a `flow` diagram of how data moves when data moves, and a `sequence` diagram when the behaviour has several steps between parties.
+   - Then one requirement per behaviour, numbered from R-1: a `## R-n <title>` heading, then one sentence in italics that says what a person can do and why it matters, then a `#### Acceptance criteria` heading with one sentence per bullet. Add groups as level 4 headings when needed, such as `Failure handling`, `Exact wording`, `Definitions` or `Data`; tables are allowed in a group. Use no level 2 or 3 heading inside a requirement. Exact messages a user sees go in an `Exact wording` group, not in prose.
+7. Write `<run_dir>/scenarios.json`: a JSON array of `{"id", "title", "kind", "covers", "given", "when", "then", "check": {"checker", "ref"}, "red_first", "artifact"}`. `id` is `S-n`; `kind` is `happy`, `sad`, `edge` or `state`; `covers` is a non-empty list of the requirement ids the scenario proves, such as `["R-3"]`, and each requirement needs at least one scenario; `then` is a list of strings; `check.checker` is a key of the profile's `checkers`; `red_first` is false only for behaviour that already works; `artifact` is `evidence/S-n.json`.
 
 ### Gap review, first pass
 
@@ -28,15 +30,15 @@ You and the owner turn one request into a locked spec. A Factory run later build
 9. Write each reviewer's reply, unchanged, to `<run_dir>/replies/gaps-<perspective>.json` with the Write tool.
 10. Run `factory record gaps --perspective <perspective> --run <run_id> --from <that file>`. Its `ids` name the new gaps. Ignore its `next` field: the run is not locked yet.
 11. If it exits non-zero, send its error once to that reviewer with SendMessage, write the new reply to the same file and record it again. If it fails again, show the owner the error and ask how to go on.
-12. Read `<run_dir>/gaps.json`. Put each open gap with `blocks: true` to the owner, change `spec.md` or `scenarios.json` with the answer, and run `factory gap close <G-n> --by spec-changed --reason "<what changed>" --run <run_id>`.
-13. Show the owner the defaults of the open non-blocking gaps together. Write each default the owner accepts into the spec text and close it `--by default`; settle the others as in step 12, or close them `--by out-of-scope` when the owner drops them.
+12. Read `<run_dir>/gaps.json`. Put each open gap with `blocks: true` to the owner, change `spec.md` or `scenarios.json` with the answer, and run `factory gap close <G-n> --by spec-changed --reason "<what changed>" --run <run_id>`. Put an accepted answer in as a new acceptance bullet, a bullet in a named group, or a scenario. Never add a sentence to an existing paragraph.
+13. Non-blocking gaps are open too, and `factory lock` refuses while any gap is open. Show the owner the defaults of the open non-blocking gaps together. Close each default the owner accepts with `--by default`, and write it into the spec as in step 12. Close a default the owner changes with `--by spec-changed`, after changing the spec, and one the owner drops with `--by out-of-scope`.
 
 ### Design
 
 14. Skip to step 19 when the profile's `plan.design` is false.
 15. Run `factory packet --planner design --run <run_id>`. Start `ak-skills:planner` with the prompt `Your packet is <packet>. Read it and do exactly what it says.`, where `<packet>` is the `packet` field it printed.
 16. Write the planner's reply, unchanged, to `<run_dir>/replies/planner-design.json`, and run `factory record planner --mode design --run <run_id> --from <that file>`. If it exits non-zero, handle it as in step 11.
-17. Put each of the planner's `questions` to the owner and change the spec with the answers.
+17. Settle a planner question yourself when the spec already decides it (arithmetic, consistency, a point the owner has answered). Put to the owner only a question whose answer changes behaviour, and change the spec with the answers.
 18. When its `status` is `needs-input` or its `needs` is not empty, answer each need the same way (look yourself, or start `ak-skills:searcher` agents), append the pointers to `grounding.md` as in step 4, and repeat steps 15 to 17. After two such loops, put what is still unknown to the owner instead.
 
 ### Gap review, second pass

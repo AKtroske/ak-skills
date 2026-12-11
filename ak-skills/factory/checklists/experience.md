@@ -10,6 +10,8 @@
 - Is all user-visible text stated?
 - Are small screens and keyboard use covered?
 
+- When you propose a default, does it end with one line saying where it belongs: an acceptance bullet, a named group, or a scenario?
+
 ## Return shape
 
 ```json

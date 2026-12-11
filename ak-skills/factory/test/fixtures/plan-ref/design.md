@@ -1,5 +1,9 @@
 # Design
 
+```flow
+Routes -> Store
+```
+
 ## A-1 Archived state in the store
 Serves: S-1, S-2, S-3
 Files: src/notes/store.js

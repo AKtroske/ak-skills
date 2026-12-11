@@ -62,13 +62,20 @@ function list(lines) {
 
 const FENCE = /^(`{3,})([^`]*)$/;
 
+// A paragraph that is one italic sentence, `*like this*`.
+const LEAD = /^\*(?!\*)[^*].*\*$/;
+
 // `counter` numbers the diagrams so that arrow markers get ids unique across one page.
-export function mdToHtml(markdown, counter = { n: 0 }) {
+// `opts.lead`: when the first block is a paragraph that is one italic sentence, it gets
+// class="lead" (a fixed class, nothing taken from the input). `opts.ids: false` gives
+// headings no id.
+export function mdToHtml(markdown, counter = { n: 0 }, opts = {}) {
   const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
+    const first = out.length === 0;
     const fence = FENCE.exec(line);
     if (fence) {
       const body = [];
@@ -86,7 +93,7 @@ export function mdToHtml(markdown, counter = { n: 0 }) {
     if (!line.trim()) { i++; continue; }
     const h = /^(#{1,4})\s+(.*?)\s*#*\s*$/.exec(line);
     if (h) {
-      const id = /^((?:R|A)-\d+)\b/.exec(h[2]);
+      const id = opts.ids === false ? null : /^((?:R|A)-\d+)\b/.exec(h[2]);
       out.push(`<h${h[1].length}${id ? ` id="${id[1]}"` : ''}>${inline(h[2])}</h${h[1].length}>`);
       i++;
       continue;
@@ -110,7 +117,8 @@ export function mdToHtml(markdown, counter = { n: 0 }) {
     // The first line is always taken, so every pass of the block loop consumes at least one line.
     para.push(lines[i++].trim());
     while (i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !/^#{1,4}\s/.test(lines[i]) && !LIST.test(lines[i])) para.push(lines[i++].trim());
-    out.push(`<p>${inline(para.join(' '))}</p>`);
+    const text = para.join(' ');
+    out.push(`<p${opts.lead && first && LEAD.test(text) ? ' class="lead"' : ''}>${inline(text)}</p>`);
   }
   return out.join('\n');
 }

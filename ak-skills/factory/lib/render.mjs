@@ -6,8 +6,8 @@ import { esc, graphSvg } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
-// text: markdown goes through mdToHtml, other text through esc, and the one data block is
-// written so that its content cannot close the script element.
+// text: markdown goes through mdToHtml, other text through esc. The page has no script and
+// loads nothing; its Content-Security-Policy says so.
 
 const CSS = `
 :root{--bg:#fbfaf7;--fg:#1f1e1b;--muted:#6b6962;--line:#dcd9d0;--card:#fff;--code:#f1efe8;
@@ -24,14 +24,16 @@ h2{font-size:20px;font-weight:600;margin:48px 0 10px;padding-top:14px;border-top
 h3{font-size:16px;font-weight:600;margin:26px 0 6px}
 h4{font-size:14px;font-weight:600;margin:18px 0 4px}
 p{margin:8px 0}
-.lede{color:var(--muted);margin-bottom:20px}
-nav{font-size:14px;color:var(--muted);margin:16px 0 0}
-nav a{color:inherit;margin-right:12px;white-space:nowrap}
+.lead{font-size:17px;margin:2px 0 10px}
+.lead em{font-style:normal;font-weight:500}
+nav{font-size:14px;color:var(--muted);margin:16px 0 0;display:flex;flex-wrap:wrap;gap:4px 12px}
+nav a{color:inherit;white-space:nowrap}
+td a,td.k{white-space:nowrap}
 a{color:var(--mod-s)}
 code,pre{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);border-radius:4px}
-code{padding:1px 5px}
-pre{padding:12px 14px;overflow-x:auto}
-pre code{padding:0;background:none}
+code{padding:1px 5px;overflow-wrap:anywhere}
+pre{padding:12px 14px;overflow-x:auto;max-width:100%}
+pre code{padding:0;background:none;overflow-wrap:normal;white-space:pre}
 .tw{overflow-x:auto;margin:12px 0}
 table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
@@ -51,32 +53,27 @@ svg .hd{font-weight:600}
 .tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .blocks{color:var(--bad);border-color:var(--bad)}
 .note{color:var(--muted);font-style:italic}
-.k{white-space:nowrap}`;
+.k{white-space:nowrap}
+.el{font-size:12px;stroke:var(--card);stroke-width:4px;paint-order:stroke}
+.req{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:4px 18px 14px;margin:18px 0}
+.req>h3{margin:12px 0 4px;font-size:18px}
+.need{margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:6px;background:var(--card)}
+.need.blocking{border-left-color:var(--bad)}
+.need .d{color:var(--muted);margin-top:4px}
+.counts{color:var(--muted);font-size:14px}
+details{margin:12px 0}
+details>summary{cursor:pointer;font-weight:600;padding:4px 0}
+.sc{margin:12px 0;padding:8px 12px;border-left:3px solid var(--line);font-size:14px}
+.sc .sh{font-weight:600;margin-bottom:4px}
+.sc .gl{margin:1px 0 1px 16px}
+.kw{color:var(--mod-s);font-weight:600}
+.sc .chk{margin:6px 0 0 16px;color:var(--muted)}
+.fl{margin:0;padding-left:18px;font-size:13px}
+details.mini{margin:0}
+details.mini>summary{font-weight:400;font-size:13px}
+details:target::details-content{content-visibility:visible}
+@media print{details>summary~*{display:block!important}details:not([open])::details-content{content-visibility:visible}nav{display:none}}`;
 
-const SCRIPT = `
-const data = JSON.parse(document.getElementById('scenario-data').textContent);
-const body = document.getElementById('scenario-body');
-const cell = (tr, value) => {
-  const td = document.createElement('td');
-  if (Array.isArray(value)) {
-    const ul = document.createElement('ul');
-    for (const v of value) { const li = document.createElement('li'); li.textContent = String(v); ul.appendChild(li); }
-    td.appendChild(ul);
-  } else td.textContent = value == null ? '' : String(value);
-  tr.appendChild(td);
-};
-for (const s of data) {
-  const tr = document.createElement('tr');
-  const check = s.check && typeof s.check === 'object' ? [s.check.checker, s.check.ref].filter(Boolean).join(': ') : '';
-  for (const v of [s.id, s.kind, s.title, s.given, s.when, s.then, check]) cell(tr, v);
-  body.appendChild(tr);
-}`;
-
-// JSON for a script element: no character that could end the element or start a comment.
-export function jsonForScript(value) {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-}
 
 function readText(path) { return existsSync(path) ? readFileSync(path, 'utf8') : null; }
 
@@ -92,96 +89,287 @@ const table = (head, rows) => `<div class="tw"><table><thead><tr>${head.map((h) 
 const td = (v) => `<td>${esc(v ?? '')}</td>`;
 const list = (v) => (Array.isArray(v) ? v.join(', ') : v);
 const section = (id, title, html) => `<section id="${id}"><h2>${esc(title)}</h2>${html}</section>`;
+// A folded block. `id` is a fixed word from this file, never from input.
+const fold = (id, summary, html) => `<details id="${id}"><summary>${esc(summary)}</summary>${html}</details>`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+// Ids taken from input are used as an anchor only when they are plain words.
+const SAFE_ID = /^[A-Za-z0-9][\w.-]*$/;
+const NL = (text) => String(text).replace(/\r\n?/g, '\n');
+const str = (v) => (v == null ? '' : String(v));
 
-function gapsHtml(runDir) {
-  const d = readData(runDir, 'gaps.json');
-  if (!d) return { assumptions: '', gaps: '' };
-  if (d.broken) return { assumptions: '', gaps: section('gaps', 'Gaps and assumptions', brokenLine(d.broken)) };
-  const all = Array.isArray(d.value) ? d.value.filter((g) => g && typeof g === 'object') : [];
-  const assumed = all.filter((g) => g.state === 'closed' && g.closed_by === 'default');
-  const rest = all.filter((g) => !assumed.includes(g));
-  const what = (g) => [g.about, g.missing].filter(Boolean).join(': ');
-  const assumptions = section('assumptions', 'Assumptions', assumed.length
-    ? table(['Id', 'What was missing', 'Default used'], assumed.map((g) => [td(g.id), td(what(g)), td(g.default)]))
-    : '<p class="note">None.</p>');
-  const status = (g) => (g.state === 'open' ? (g.blocks ? '<td><span class="tag blocks">open: blocks approval</span></td>' : '<td>open</td>')
-    : td(`closed by ${g.closed_by ?? 'unknown'}${g.reason ? `: ${g.reason}` : ''}`));
-  const gaps = section('gaps', 'Gaps', rest.length
-    ? table(['Id', 'What is missing', 'Status'], rest.map((g) => [td(g.id), td(what(g)), status(g)]))
-    : '<p class="note">None.</p>');
-  return { assumptions, gaps };
+// ---- spec ----
+
+const REQ_HEAD = /^#{2,3}\s+(R-\d+)\b[:.\s—–-]*(.*?)\s*#*\s*$/;
+
+function parseSpec(text) {
+  const lines = NL(text).split('\n');
+  // Fenced code can hold a line that looks like a heading, so walk the fences.
+  const heads = [];
+  let fence = null;
+  lines.forEach((l, i) => {
+    const f = /^(`{3,})([^`]*)$/.exec(l);
+    if (fence) { if (/^`+\s*$/.test(l) && l.trim().length >= fence) fence = null; return; }
+    if (f) { fence = f[1].length; return; }
+    if (REQ_HEAD.test(l)) heads.push(i);
+  });
+  const pre = lines.slice(0, heads.length ? heads[0] : lines.length);
+  let title = null;
+  const h1 = pre.findIndex((l) => /^#\s+\S/.test(l));
+  if (h1 >= 0) { title = pre[h1].replace(/^#\s+/, '').trim(); pre.splice(h1, 1); }
+  const reqs = heads.map((at, k) => {
+    const m = REQ_HEAD.exec(lines[at]);
+    const body = lines.slice(at + 1, k + 1 < heads.length ? heads[k + 1] : lines.length);
+    const firstLine = body.find((l) => l.trim());
+    const sm = firstLine && /^\s*\*(?!\*)([^*].*)\*\s*$/.exec(firstLine);
+    return { id: m[1], title: m[2], body: body.join('\n'), summary: sm ? sm[1].trim() : '' };
+  });
+  return { title, overview: pre.join('\n'), reqs };
 }
+
+// ---- scenarios ----
+
+const arr = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map(str).filter((x) => x.trim());
+
+function gherkin(sc, anchor) {
+  const idText = str(sc.id);
+  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))}${sc.kind ? ` <span class="tag">${esc(sc.kind)}</span>` : ''}</div>`;
+  const step = (word, items) => items.map((t, i) => `<div class="gl"><span class="kw">${i === 0 ? word : 'And'}</span> ${esc(t)}</div>`).join('');
+  const c = sc.check && typeof sc.check === 'object' ? [sc.check.checker, sc.check.ref].filter(Boolean).map(str).join(': ') : '';
+  const chk = c ? `<div class="chk"><span class="kw">Check:</span> <code>${esc(c)}</code></div>` : '';
+  return `<div class="sc"${anchor ? ` id="${anchor}"` : ''}>${head}${step('Given', arr(sc.given))}${step('When', arr(sc.when))}${step('Then', arr(sc.then))}${chk}</div>`;
+}
+
+// ---- gaps ----
+
+function gapsData(runDir) {
+  const d = readData(runDir, 'gaps.json');
+  if (!d) return { broken: null, open: [], assumed: [], other: [], present: false };
+  if (d.broken) return { broken: d.broken, open: [], assumed: [], other: [], present: true };
+  const all = Array.isArray(d.value) ? d.value.filter((g) => g && typeof g === 'object') : [];
+  const open = all.filter((g) => g.state === 'open');
+  const assumed = all.filter((g) => g.state === 'closed' && g.closed_by === 'default');
+  const other = all.filter((g) => !open.includes(g) && !assumed.includes(g));
+  open.sort((a, b) => Number(Boolean(b.blocks)) - Number(Boolean(a.blocks)));
+  return { broken: null, open, assumed, other, present: true };
+}
+
+const what = (g) => [g.about, g.missing].filter(Boolean).map(str).join(': ');
+
+function needsHtml(gaps, counts) {
+  let body;
+  if (gaps.broken) body = `<p class="note">${esc(gaps.broken)} could not be read, so open questions may be missing here.</p>`;
+  else if (!gaps.open.length) body = '<p>Nothing is waiting on you.</p>';
+  else {
+    body = gaps.open.map((g) => `<div class="need${g.blocks ? ' blocking' : ''}"><div>${g.blocks ? '<span class="tag blocks">blocks approval</span> ' : '<span class="tag">open</span> '}<strong>${esc(g.id ?? '')}</strong> ${esc(what(g))}</div>${
+      g.default ? `<div class="d">Proposed default: ${esc(g.default)}</div>` : ''}</div>`).join('');
+  }
+  const link = (id, text, show) => (show ? `<a href="#${id}">${esc(text)}</a>` : esc(text));
+  const line = [
+    link('requirements', plural(counts.reqs, 'requirement'), counts.reqs > 0),
+    link('glance', plural(counts.scenarios, 'scenario'), counts.reqs > 0),
+    link('assumptions', plural(counts.assumed, 'settled assumption'), counts.assumed > 0),
+  ].join(' · ');
+  return section('needs-you', 'Decisions for you', `${body}<p class="counts">${line}</p>`);
+}
+
+function assumptionsHtml(gaps) {
+  if (!gaps.assumed.length) return '';
+  return fold('assumptions', `Settled assumptions (${gaps.assumed.length})`,
+    table(['Id', 'What was missing', 'Default used'], gaps.assumed.map((g) => [td(g.id), td(what(g)), td(g.default)])));
+}
+
+function otherGapsHtml(gaps) {
+  if (gaps.broken) return fold('gaps', 'Gaps', brokenLine(gaps.broken));
+  if (!gaps.other.length) return '';
+  const how = (g) => td(`closed by ${g.closed_by ?? 'unknown'}${g.reason ? `: ${g.reason}` : ''}`);
+  return fold('gaps', `Other gaps (${gaps.other.length})`, table(['Id', 'What is missing', 'How it closed'], gaps.other.map((g) => [td(g.id), td(what(g)), how(g)])));
+}
+
+// ---- tasks ----
 
 function tasksHtml(runDir, counter) {
   const d = readData(runDir, VALIDATED_TASKS);
   if (!d) return '';
-  if (d.broken) return section('tasks', 'Tasks', brokenLine(d.broken));
+  if (d.broken) return fold('tasks', 'Tasks', brokenLine(d.broken));
   const raw = d.value && typeof d.value === 'object' ? d.value : {};
   const tasks = (Array.isArray(raw.tasks) ? raw.tasks : []).filter((t) => t && typeof t.id === 'string');
   const nodes = tasks.map((t) => ({ id: t.id, label: `${t.id} ${t.title ?? ''}`.trim(), cls: t.role === 'check' ? 'you' : 'mod' }));
   const edges = tasks.flatMap((t) => (Array.isArray(t.after) ? t.after : []).map((a) => [a, t.id]));
   const rows = tasks.map((t) => [td(t.id), td(t.title), td(list(t.cites)), td(list(t.touches)), td(list(t.checks)), td(list(t.after)), td(t.role)]);
-  return section('tasks', 'Tasks', `<figure>${graphSvg(nodes, edges, counter.n++)}</figure>${table(['Id', 'Title', 'Cites', 'Touches', 'Checks', 'After', 'Role'], rows)}`);
+  return fold('tasks', `Tasks (${tasks.length})`, `<figure>${graphSvg(nodes, edges, counter.n++)}</figure>${table(['Id', 'Title', 'Cites', 'Touches', 'Checks', 'After', 'Role'], rows)}`);
 }
+
+// ---- design ----
+
+const DESIGN_HEAD = /^#{2,3}\s+(A-\d+)\b[:.\s—–-]*(.*?)\s*#*\s*$/;
+
+// Diagram fences in `lines`, as markdown text.
+function diagramFences(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const f = /^(`{3,})([^`]*)$/.exec(lines[i]);
+    if (!f) { i++; continue; }
+    const tag = f[2].trim().split(/\s+/)[0];
+    const start = i++;
+    while (i < lines.length && !(/^`+\s*$/.test(lines[i]) && lines[i].trim().length >= f[1].length)) i++;
+    if (tag === 'flow' || tag === 'sequence') out.push(lines.slice(start, Math.min(i + 1, lines.length)).join('\n'));
+    i++;
+  }
+  return out;
+}
+
+function parseDesign(text) {
+  const lines = NL(text).split('\n');
+  const heads = [];
+  let fence = null;
+  lines.forEach((l, i) => {
+    const f = /^(`{3,})([^`]*)$/.exec(l);
+    if (fence) { if (/^`+\s*$/.test(l) && l.trim().length >= fence) fence = null; return; }
+    if (f) { fence = f[1].length; return; }
+    if (DESIGN_HEAD.test(l)) heads.push(i);
+  });
+  const pre = lines.slice(0, heads.length ? heads[0] : lines.length);
+  const secs = heads.map((at, k) => {
+    const m = DESIGN_HEAD.exec(lines[at]);
+    const body = lines.slice(at + 1, k + 1 < heads.length ? heads[k + 1] : lines.length);
+    const marker = body.findIndex((l) => /^#{4}\s+Detail\s*$/i.test(l));
+    const serves = body.findIndex((l) => /^\s*(?:[-*]\s+)?\**Serves:/i.test(l));
+    const cutoff = marker >= 0 ? marker : serves;
+    // Files: the rest of the line, plus the list items that follow it.
+    const files = [];
+    const skip = new Set();
+    body.forEach((l, i) => {
+      if (/^\s*(?:[-*]\s+)?\**Serves:/i.test(l)) skip.add(i);
+      const fm = /^\s*(?:[-*]\s+)?\**Files:\**\s*(.*)$/i.exec(l);
+      if (!fm) return;
+      skip.add(i);
+      const take = (t) => { for (const f of t.split(',')) { const v = f.trim().replace(/^`+|`+$/g, '').trim(); if (v) files.push(v); } };
+      take(fm[1]);
+      for (let j = i + 1; j < body.length && /^\s*[-*]\s+\S/.test(body[j]); j++) { skip.add(j); take(body[j].replace(/^\s*[-*]\s+/, '')); }
+    });
+    const summary = cutoff < 0 ? '' : body.slice(0, cutoff).filter((_, i) => !skip.has(i)).join('\n').trim();
+    return { id: m[1], title: m[2], summary, files };
+  });
+  return { diagrams: diagramFences(pre), secs };
+}
+
+function designHtml(text, counter) {
+  const body = NL(text).replace(/\n\s*status:[^\n]*\s*$/, '\n');
+  const { diagrams, secs } = parseDesign(body);
+  const figs = diagrams.length ? mdToHtml(diagrams.join('\n\n'), counter) : '';
+  const anySummary = secs.some((x) => x.summary);
+  const filesCell = (files) => {
+    if (!files.length) return '<td></td>';
+    const items = `<ul class="fl">${files.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul>`;
+    return `<td>${files.length <= 2 ? items : `<details class="mini"><summary>${files.length} files</summary>${items}</details>`}</td>`;
+  };
+  const rows = secs.length ? table(anySummary ? ['Part', 'Title', 'What it does', 'Files'] : ['Part', 'Title', 'Files'], secs.map((x) => [
+    `<td class="k">${esc(x.id)}</td>`, td(x.title), ...(anySummary ? [`<td>${x.summary ? mdToHtml(x.summary, counter) : ''}</td>`] : []),
+    filesCell(x.files)])) : '';
+  const label = secs.length ? `Full technical design (${plural(secs.length, 'section')})` : 'Full technical design';
+  return `<section id="design"><h2>Technical design</h2>${figs}${rows}${fold('design-full', label, mdToHtml(body, counter))}</section>`;
+}
+
+// ---- page ----
 
 export function renderPage(runDir) {
   const counter = { n: 0 };
   const spec = readText(join(runDir, 'spec.md'));
   const request = (readText(join(runDir, 'request.md')) ?? '').split('\n').find((l) => l.trim()) ?? 'Run';
   let title = request.trim();
-  let summary = '';
-  let behaviour = '';
+  let overview = '';
+  let reqs = [];
   if (spec !== null) {
-    const lines = spec.replace(/\r\n?/g, '\n').split('\n');
-    let firstR = lines.findIndex((l) => /^#{2,3}\s+R-\d+\b/.test(l));
-    if (firstR < 0) firstR = lines.length;
-    const pre = lines.slice(0, firstR);
-    const h1 = pre.findIndex((l) => /^#\s+\S/.test(l));
-    if (h1 >= 0) { title = pre[h1].replace(/^#\s+/, '').trim(); pre.splice(h1, 1); }
-    summary = mdToHtml(pre.join('\n'), counter);
-    behaviour = mdToHtml(lines.slice(firstR).join('\n'), counter);
+    const p = parseSpec(spec);
+    if (p.title) title = p.title;
+    overview = mdToHtml(p.overview, counter);
+    reqs = p.reqs;
   }
+  const reqIds = new Set(reqs.map((r) => r.id));
 
+  // Scenarios, grouped under the requirements they cover.
   const scen = readData(runDir, 'scenarios.json');
-  let scenarios = '';
-  if (scen?.broken) scenarios = section('scenarios', 'Scenarios', brokenLine(scen.broken));
-  else if (scen && Array.isArray(scen.value)) {
-    scenarios = section('scenarios', 'Scenarios', `<div class="tw"><table><thead><tr>${
-      ['Id', 'Kind', 'Title', 'Given', 'When', 'Then', 'Check'].map((h) => `<th>${h}</th>`).join('')
-    }</tr></thead><tbody id="scenario-body"></tbody></table></div>
-<noscript><p class="note">The scenario table needs scripts. The same data is in scenarios.json.</p></noscript>
-<script type="application/json" id="scenario-data">${jsonForScript(scen.value)}</script>`);
+  const scenarios = scen && Array.isArray(scen.value) ? scen.value.filter((s) => s && typeof s === 'object') : [];
+  const under = new Map(reqs.map((r) => [r.id, []]));
+  const loose = [];
+  for (const sc of scenarios) {
+    const covers = [...new Set((Array.isArray(sc.covers) ? sc.covers : []).map(str))].filter((c) => reqIds.has(c));
+    if (!covers.length) loose.push(sc);
+    for (const c of covers) under.get(c).push(sc);
+  }
+  const usedIds = new Set();
+  const anchorFor = (sc, reqId) => {
+    const id = str(sc.id);
+    if (!SAFE_ID.test(id)) return null;
+    const plain = id;
+    const a = usedIds.has(plain) ? `${reqId}-${id}` : plain;
+    if (usedIds.has(a)) return null;
+    usedIds.add(a);
+    return a;
+  };
+
+  const cards = [];
+  const glance = [];
+  const cardIds = new Set();
+  for (const r of reqs) {
+    const mine = under.get(r.id);
+    const rendered = mine.map((sc) => { const a = anchorFor(sc, r.id); return { sc, a, html: gherkin(sc, a) }; });
+    const own = !cardIds.has(r.id) && SAFE_ID.test(r.id);
+    if (own) cardIds.add(r.id);
+    const scBlock = rendered.length
+      ? `<details class="scn"><summary>Scenarios (${rendered.length})</summary>${rendered.map((x) => x.html).join('')}</details>`
+      : '<p class="note">No scenario covers this requirement.</p>';
+    cards.push(`<article class="req"${own ? ` id="${r.id}"` : ''}><h3>${esc(`${r.id} ${r.title}`.trim())}</h3>${mdToHtml(r.body, counter, { lead: true, ids: false })}${scBlock}</article>`);
+    const links = rendered.map((x) => (x.a ? `<a href="#${x.a}">${esc(str(x.sc.id))}</a>` : esc(str(x.sc.id)))).join(', ');
+    glance.push([`<td class="k">${own ? `<a href="#${r.id}">${esc(r.id)}</a>` : esc(r.id)}</td>`, td(r.title), td(r.summary), `<td>${links}</td>`]);
   }
 
-  const { assumptions, gaps } = gapsHtml(runDir);
+  let otherScen = '';
+  if (scen?.broken) otherScen = fold('other-scenarios', 'Scenarios', brokenLine(scen.broken));
+  else if (loose.length) {
+    const t = loose.length === scenarios.length ? 'Scenarios' : 'Other scenarios';
+    otherScen = fold('other-scenarios', `${t} (${loose.length})`, loose.map((sc) => gherkin(sc, anchorFor(sc, 'other'))).join(''));
+  }
+
+  const gaps = gapsData(runDir);
   const design = readText(join(runDir, 'design.md'));
   const decisions = readText(join(runDir, 'decisions.md'));
-  const designBody = design === null ? null : design.replace(/\n\s*status:[^\n]*\s*$/, '\n');
+  const decCount = decisions === null ? 0 : (NL(decisions).match(/^#{2,3}\s+D-\d+\b/gm) ?? []).length;
+
+  const tasks = tasksHtml(runDir, counter);
+  const assumptions = assumptionsHtml(gaps);
+  const gapsOther = otherGapsHtml(gaps);
+  const designPart = design === null ? '' : designHtml(design, counter);
+  const decisionsPart = decisions === null ? '' : fold('decisions', decCount ? `Decisions (${decCount})` : 'Decisions', mdToHtml(decisions, counter));
+  const reference = [designPart, assumptions, gapsOther, tasks, decisionsPart].filter(Boolean).join('\n');
 
   const parts = [
-    spec === null ? '' : section('behaviour', 'Behaviour', behaviour),
-    scenarios,
-    gaps ? assumptions + gaps : '',
-    designBody === null ? '' : section('design', 'Technical design', mdToHtml(designBody, counter)),
-    tasksHtml(runDir, counter),
-    decisions === null ? '' : section('decisions', 'Decisions', mdToHtml(decisions, counter)),
+    needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, assumed: gaps.assumed.length }),
+    reqs.length ? section('glance', 'Requirements at a glance', table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
+    reqs.length ? section('requirements', 'Requirements', cards.join('\n')) : '',
+    otherScen ? `<section id="scenarios">${otherScen}</section>` : '',
+    reference ? `<section id="reference"><h2>Reference</h2>${reference}</section>` : '',
   ].filter(Boolean);
-  const present = [['behaviour', 'Behaviour'], ['scenarios', 'Scenarios'], ['assumptions', 'Assumptions'], ['gaps', 'Gaps'], ['design', 'Design'], ['tasks', 'Tasks'], ['decisions', 'Decisions']]
-    .filter(([id]) => parts.some((p) => p.includes(`<section id="${id}">`)));
-  const nav = present.map(([id, name]) => `<a href="#${id}">${name}</a>`).join('');
 
-  const hasScript = scenarios.includes('scenario-data') && !scen?.broken;
+  const navItems = [
+    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['requirements', 'Requirements', reqs.length > 0],
+    ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['assumptions', 'Assumptions', Boolean(assumptions)],
+    ['gaps', 'Other gaps', Boolean(gapsOther)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
+  ];
+  const nav = navItems.filter(([, , on]) => on).map(([id, name]) => `<a href="#${id}">${name}</a>`).join('');
+
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>${esc(title)}</title>
 <style>${CSS}</style></head>
 <body><main>
 <h1>${esc(title)}</h1>
-<div class="lede">${summary}</div>
 <nav>${nav}</nav>
+<section id="overview">${overview}</section>
 ${parts.join('\n')}
 </main>
-${hasScript ? `<script>${SCRIPT}</script>` : ''}
 </body></html>
 `;
   const path = join(runDir, 'spec.html');

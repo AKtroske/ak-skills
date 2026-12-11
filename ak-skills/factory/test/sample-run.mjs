@@ -1,0 +1,103 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Writes the files of a run folder (only those given) into a fresh temporary directory.
+export function writeRun(files = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-render-'));
+  const put = (name, v) => { if (v !== undefined) writeFileSync(join(dir, name), typeof v === 'string' ? v : `${JSON.stringify(v, null, 2)}\n`); };
+  put('request.md', files.request ?? 'Sample request\n');
+  put('spec.md', files.spec);
+  put('scenarios.json', files.scenarios);
+  put('design.md', files.design);
+  put('gaps.json', files.gaps);
+  put('tasks-validated.json', files.tasks);
+  put('decisions.md', files.decisions);
+  return dir;
+}
+
+// A realistic run in the new format: n requirements, about two scenarios each, a design
+// with a Detail marker and two diagrams, and a mix of gaps.
+export function sampleRun(n = 6) {
+  const reqs = [];
+  const scenarios = [];
+  for (let i = 1; i <= n; i++) {
+    reqs.push(`## R-${i} Feature number ${i}
+
+*A buyer can do thing ${i} and sees the result at once.*
+
+#### Acceptance criteria
+
+- The buyer opens the page and sees item ${i}.
+- Nothing changes until the buyer confirms.
+
+#### Failure handling
+
+- If the service is down, the page says "Try again later".
+`);
+    scenarios.push({
+      id: `S-${2 * i - 1}`, title: `Happy path ${i}`, kind: 'happy', covers: [`R-${i}`],
+      given: ['a signed-in buyer', `item ${i} exists`], when: `the buyer opens item ${i}`, then: ['the item shows', 'a confirm button is enabled'],
+      check: { checker: 'cmd', ref: `npm test -- item${i}` }, red_first: true, artifact: `evidence/S-${2 * i - 1}.json`,
+    });
+    scenarios.push({
+      id: `S-${2 * i}`, title: `Service down ${i}`, kind: 'failure', covers: i === 2 ? ['R-2', 'R-3'] : [`R-${i}`],
+      given: 'the service is down', when: ['the buyer opens the page'], then: ['"Try again later" shows'],
+      check: { checker: 'cmd', ref: 'true' }, red_first: false, artifact: `evidence/S-${2 * i}.json`,
+    });
+  }
+  scenarios.push({ id: 'S-99', title: 'Spare', kind: 'edge', given: 'nothing', when: 'anything', then: ['fine'], check: { checker: 'cmd', ref: 'true' } });
+  const spec = `# Sample feature
+
+- Buyers can manage items.
+- Nothing is charged here.
+
+\`\`\`flow
+Buyer -> Page: opens
+Page -> Service: asks for the item and everything that belongs to it
+Service -> Page
+\`\`\`
+
+${reqs.join('\n')}`;
+  const design = `# Design
+
+\`\`\`sequence
+Buyer -> Page: open
+Page -> Service: fetch the item together with its related records
+Service --> Page: item
+\`\`\`
+
+## A-1 Item page
+Serves: R-1, R-2
+Files: src/item/page.ts, src/item/page.test.ts
+
+The page asks the service for the item. It shows it with a confirm button.
+
+#### Detail
+
+Full worker-level text for the item page. It lists every field.
+
+## A-2 Service
+Serves: R-3
+Files:
+- src/service/item.ts
+
+The service reads items from the store.
+
+#### Detail
+
+More detail.
+
+status: locked
+`;
+  const gaps = [
+    { id: 'G-1', perspective: 'experience', about: 'R-1', missing: 'what an empty list says', default: 'show "No items"', blocks: true, state: 'open', closed_by: null, reason: '' },
+    { id: 'G-2', perspective: 'data', about: 'R-2', missing: 'sort order', default: 'newest first', blocks: false, state: 'open', closed_by: null, reason: '' },
+    { id: 'G-3', perspective: 'data', about: 'R-3', missing: 'page size', default: '20', blocks: false, state: 'closed', closed_by: 'default', reason: '' },
+    { id: 'G-4', perspective: 'data', about: 'R-4', missing: 'export format', default: 'csv', blocks: false, state: 'closed', closed_by: 'out-of-scope', reason: 'later' },
+    { id: 'G-5', perspective: 'data', about: 'R-5', missing: 'locale', default: 'en', blocks: false, state: 'closed', closed_by: 'spec-changed', reason: 'R-5 now says' },
+  ];
+  const task = (id, after = []) => ({ id, title: `Task ${id}`, cites: ['R-1'], touches: [`src/${id}/`], checks: ['S-1'], after, start: 1, role: 'build', repairs: null, round: null });
+  const tasks = { checks: [], tasks: [task('T-001'), task('T-002', ['T-001']), task('T-003', ['T-001'])], not_built: [] };
+  return writeRun({ spec, scenarios, design, gaps, tasks, decisions: '## D-1 Use a list\nbecause it is simple\n' });
+}

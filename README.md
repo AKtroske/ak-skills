@@ -92,6 +92,45 @@ confirms it (`replan`), and the planner corrects that one task: only its `touche
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
 
+### Writing a profile
+
+`factory init` needs `.factory/profile.json` in the repository and refuses without it. This is a
+minimal one with every required section; copy it and change the commands to your own:
+
+```json
+{
+  "branch": { "pattern": "factory/{run}", "never_commit": ["main"] },
+  "ladder": ["haiku", "sonnet", "opus"],
+  "limits": {},
+  "checkers": { "cmd": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false } },
+  "standing": [{ "id": "tests", "checker": "cmd", "ref": "npm test", "paths": ["src/"] }],
+  "environments": {},
+  "protected": { "paths": [".github/"], "commands": ["git push", "gh pr merge"] },
+  "pull_request": "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}"
+}
+```
+
+### The spec format
+
+A run records `spec_format` in its `run.json`. New runs are format 2; a run without the field is
+format 1 and is validated, locked and run as before. `factory validate spec` applies these rules
+to format 2 only.
+
+- `spec.md` opens with an overview before the first requirement: a short summary, the scope, and
+  at least one diagram (a fenced block named `flow` or `sequence`).
+- Each requirement is `## R-n <title>`, then one sentence in italics, then `#### Acceptance
+  criteria` with one sentence per bullet. Further groups are level 4 headings (`Failure handling`,
+  `Exact wording`, `Definitions`, `Data`). No paragraph is longer than 60 words, and no level 2 or
+  3 heading appears inside a requirement.
+- Each scenario in `scenarios.json` has `covers`, a non-empty array of the requirement ids it
+  proves, and every requirement is covered by at least one scenario.
+- `design.md` holds a diagram. Each `## A-n` section opens with one to three plain sentences, then
+  its `Serves:` and `Files:` lines, then a `#### Detail` heading for the exact formats; the
+  approval page folds what is under `#### Detail`.
+- Every gap a reviewer reports starts open, including one with a proposed default. `factory gap
+  close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
+  while any gap is open.
+
 ### A judge for a check
 
 A repository can name an agent of its own that answers a check's questions. A checker in the

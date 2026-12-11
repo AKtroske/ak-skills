@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
+import { specFormat } from './runs.mjs';
 
 // ---- Markdown sections ----
 
@@ -69,12 +70,170 @@ function missingFields(s) {
   return missing;
 }
 
+// ---- Format 2: the shape of a requirement ----
+
+// The fence names the page turns into diagrams. One list: the checks and the page read it.
+export const DIAGRAM_FENCES = ['flow', 'sequence'];
+
+// A paragraph inside a requirement may not be longer than this many words.
+export const MAX_PARAGRAPH_WORDS = 60;
+
+export const CRITERIA_HEADING = 'Acceptance criteria';
+
+const ABBREVIATIONS = /\b(e\.g|i\.e|etc|vs|cf|approx|viz)\./gi;
+
+// Counts the sentences in a run of prose. Code spans and parenthesised text are ignored, and so
+// are abbreviations (e.g., i.e., etc.), decimals and file extensions: a full stop ends a
+// sentence only when whitespace follows it and the next word starts with a capital letter, a
+// digit, a quote or an opening bracket.
+export function countSentences(text) {
+  let t = String(text);
+  t = t.replace(/`[^`]*`/g, 'Code');
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  for (let prev = null; prev !== t;) { prev = t; t = t.replace(/\([^()]*\)/g, ''); }
+  t = t.replace(ABBREVIATIONS, (m) => m.replaceAll('.', '\u0000'));
+  t = t.replace(/[*_]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!/[A-Za-z0-9]/.test(t)) return 0;
+  const ends = t.match(/[.!?]+["'”’)\]]*\s+(?=["'“‘(\[]?[A-Z0-9])/g) ?? [];
+  return ends.length + 1;
+}
+
+function bodyLines(sectionText) {
+  return sectionText.split('\n').slice(1);
+}
+
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+// Walks a requirement's lines outside fenced blocks and returns what the rules look at.
+function requirementParts(sectionText) {
+  const lines = bodyLines(sectionText);
+  let fenced = false;
+  const outside = [];
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; outside.push(null); continue; }
+    outside.push(fenced ? null : line);
+  }
+  const firstIdx = outside.findIndex((l) => l !== null && l.trim() !== '');
+  const summary = firstIdx >= 0 ? outside[firstIdx].trim() : null;
+  let criteriaAt = -1;
+  outside.forEach((l, i) => {
+    if (criteriaAt < 0 && l !== null && new RegExp(`^####\\s+${CRITERIA_HEADING}\\s*$`, 'i').test(l.trim())) criteriaAt = i;
+  });
+  const bullets = [];
+  if (criteriaAt >= 0) {
+    for (let i = criteriaAt + 1; i < outside.length; i++) {
+      const l = outside[i];
+      if (l === null) { if (bullets.length) bullets[bullets.length - 1] += ' '; continue; }
+      if (/^#{1,6}\s/.test(l)) break;
+      if (LIST_ITEM.test(l)) bullets.push(l.replace(LIST_ITEM, ''));
+      else if (l.trim() && bullets.length && /^\s/.test(l)) bullets[bullets.length - 1] += ` ${l.trim()}`;
+    }
+  }
+  const paragraphs = [];
+  let cur = [];
+  let inList = false;
+  const flush = () => { if (cur.length) paragraphs.push(cur.join(' ')); cur = []; };
+  for (const l of outside) {
+    if (l === null || l.trim() === '') { flush(); inList = false; continue; }
+    if (/^#{1,6}\s/.test(l) || /^\s*\|/.test(l)) { flush(); inList = false; continue; }
+    if (LIST_ITEM.test(l)) { flush(); inList = true; continue; }
+    if (inList) continue;
+    cur.push(l.trim());
+  }
+  flush();
+  return { summary, bullets: bullets.map((b) => b.trim()).filter(Boolean), hasCriteriaHeading: criteriaAt >= 0, paragraphs };
+}
+
+function summarySentence(line) {
+  const m = /^\*(?!\*)(.+?)\*$/.exec(line) ?? /^_(?!_)(.+?)_$/.exec(line);
+  return m ? m[1] : null;
+}
+
+// The spec text above the first requirement heading.
+function overviewOf(markdown) {
+  const lines = markdown.split('\n');
+  let fenced = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*```/.test(lines[i])) { fenced = !fenced; continue; }
+    if (!fenced && /^#{2,3}\s+R-\d+\b/.test(lines[i])) return lines.slice(0, i).join('\n');
+  }
+  return markdown;
+}
+
+export function hasDiagram(markdown) {
+  let fenced = false;
+  for (const line of markdown.split('\n')) {
+    const m = /^\s*```\s*([A-Za-z0-9_-]*)/.exec(line);
+    if (!m) continue;
+    if (!fenced && DIAGRAM_FENCES.includes(m[1].toLowerCase())) return true;
+    fenced = !fenced;
+  }
+  return false;
+}
+
+function specFindings(runDir, scenarios) {
+  const findings = [];
+  const specPath = join(runDir, 'spec.md');
+  const markdown = existsSync(specPath) ? readFileSync(specPath, 'utf8') : '';
+  const reqs = parseSections(markdown, 'R');
+  if (reqs.size === 0) {
+    findings.push({ code: 'spec-no-requirements', id: null, message: 'spec.md has no "## R-n" requirement section' });
+  }
+  if (!hasDiagram(overviewOf(markdown))) {
+    findings.push({ code: 'overview-no-diagram', id: null, message: `spec.md has no diagram before its first requirement; add a fenced block named ${DIAGRAM_FENCES.join(' or ')}` });
+  }
+  for (const r of reqs.values()) {
+    const parts = requirementParts(r.text);
+    const sentence = parts.summary === null ? null : summarySentence(parts.summary);
+    if (sentence === null || countSentences(sentence) !== 1) {
+      findings.push({ code: 'requirement-no-summary', id: r.id, message: `${r.id} must open with one sentence in italics (*like this.*) right after its heading` });
+    }
+    if (!parts.hasCriteriaHeading || parts.bullets.length === 0) {
+      findings.push({ code: 'requirement-no-criteria', id: r.id, message: `${r.id} needs a "#### ${CRITERIA_HEADING}" heading followed by at least one bullet` });
+    }
+    parts.bullets.forEach((b, i) => {
+      if (countSentences(b) > 1) {
+        findings.push({ code: 'criterion-not-one-sentence', id: r.id, message: `${r.id} acceptance criterion ${i + 1} holds more than one sentence: ${b.length > 70 ? `${b.slice(0, 67)}...` : b}` });
+      }
+    });
+    for (const p of parts.paragraphs) {
+      const words = p.split(/\s+/).filter(Boolean).length;
+      if (words > MAX_PARAGRAPH_WORDS) {
+        findings.push({ code: 'requirement-long-paragraph', id: r.id, message: `${r.id} has a paragraph of ${words} words (limit ${MAX_PARAGRAPH_WORDS}): ${p.slice(0, 50)}...` });
+      }
+    }
+  }
+  const covered = new Set();
+  for (const s of scenarios) {
+    if (!s || typeof s !== 'object') continue;
+    const id = typeof s.id === 'string' && s.id ? s.id : null;
+    if (!Array.isArray(s.covers) || s.covers.length === 0) {
+      findings.push({ code: 'scenario-covers-missing', id, message: `${id ?? '(no id)'} needs "covers": a non-empty array of the requirement ids it proves` });
+      continue;
+    }
+    for (const c of s.covers) {
+      if (typeof c === 'string' && reqs.has(c)) covered.add(c);
+      else findings.push({ code: 'scenario-covers-unknown', id, message: `${id ?? '(no id)'} covers ${JSON.stringify(c)}, which is not a requirement in spec.md` });
+    }
+  }
+  for (const r of reqs.values()) {
+    if (!covered.has(r.id)) findings.push({ code: 'requirement-no-scenario', id: r.id, message: `no scenario covers ${r.id}` });
+  }
+  return findings;
+}
+
+function runFormat(runDir) {
+  const run = readJson(join(runDir, 'run.json'));
+  return run ? specFormat(run) : 1;
+}
+
 export function validateSpec(runDir, profile) {
   const findings = [];
   const scenarios = loadScenarios(runDir);
   if (!Array.isArray(scenarios)) {
     return [{ code: 'scenario-missing-field', id: 'scenarios.json', message: 'scenarios.json must contain a JSON array of scenarios' }];
   }
+  const format = runFormat(runDir);
   const seen = new Map();
   for (const s of scenarios) {
     const id = s?.id ?? null;
@@ -89,8 +248,12 @@ export function validateSpec(runDir, profile) {
   for (const [id, n] of seen) {
     if (n > 1) findings.push({ code: 'duplicate-id', id, message: `${id} appears ${n} times` });
   }
+  if (format >= 2) findings.push(...specFindings(runDir, scenarios));
   const designPath = join(runDir, 'design.md');
   if (existsSync(designPath)) {
+    if (format >= 2 && !hasDiagram(readFileSync(designPath, 'utf8'))) {
+      findings.push({ code: 'design-no-diagram', id: null, message: `design.md has no diagram; add a fenced block named ${DIAGRAM_FENCES.join(' or ')}` });
+    }
     if (!proseComplete(designPath)) {
       findings.push({ code: 'design-unfinished', id: null, message: 'design.md has no final "status:" line' });
     }
@@ -127,8 +290,8 @@ export function addGaps(runDir, perspective, gaps) {
     const id = `G-${++n}`;
     all.push({
       id, perspective, about: g.about ?? null, missing: g.missing ?? '', default: g.default ?? '', blocks,
-      state: blocks ? 'open' : 'closed',
-      closed_by: blocks ? null : 'default',
+      state: 'open',
+      closed_by: null,
       reason: null,
     });
     ids.push(id);
@@ -151,5 +314,10 @@ export function closeGap(runDir, id, by, reason) {
 }
 
 export function openBlocking(runDir) {
-  return loadGaps(runDir).filter((g) => g.state === 'open' && g.blocks);
+  return openGaps(runDir).filter((g) => g.blocks);
+}
+
+// Every open gap, blocking or not: a default nobody has answered is still open.
+export function openGaps(runDir) {
+  return loadGaps(runDir).filter((g) => g.state === 'open');
 }
