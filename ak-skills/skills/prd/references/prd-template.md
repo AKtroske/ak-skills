@@ -2,7 +2,7 @@
 
 Keep the heading names and their order, so a reader, or a tool that reads the PRD later, finds things by name every time.
 
-Six sections are always present: **Summary**, **Problem**, **Use cases**, **Behaviours**, **How we will know it worked**, and **Context gathered** (which may be one "Not checked" line). **Out of scope** and **Open questions** are present whenever there is anything to put in them. Leave out every other section that has nothing to say; do not write a heading with "None" under it. A small change is usually the always-present sections and nothing else.
+Seven sections are always present: **Summary**, **Problem**, **Use cases**, **Evaluation**, **Behaviours**, **How we will know it worked**, and **Context gathered** (which may be one "Not checked" line). **Out of scope** and **Open questions** are present whenever there is anything to put in them. Leave out every other section that has nothing to say; do not write a heading with "None" under it. A small change is usually the always-present sections and nothing else.
 
 ```markdown
 # <Name of the idea>
@@ -39,6 +39,19 @@ Tell what happens and leave the rules to the behaviours.>
 **Based on:** <the source, or the owner's own account, that this comes from. Or
 "Illustration" when it was made up to show the idea.>
 **Uses:** <R-1, R-3: the behaviours this story passes through.>
+
+## Evaluation
+
+- **Value: <High | Medium | Low>.** <What the business gets and of which kind: fixes something
+  broken, adds something asked for, brings in customers, keeps them, saves time or money,
+  lowers a risk. What that rests on: a source, or judgment. "Unproven" when nothing supports it.>
+- **Complexity: <Low | Medium | High>.** <What makes it easy or hard to build well: how much it
+  touches, what it could break, outside services, stored data, how hard it is to test. Say
+  when the code was not read.>
+- **Validation:** <The cheapest way to learn the value is real, before building it all or just
+  after. How success is measured later is in "How we will know it worked"; do not repeat it.>
+- **Priority: <High | Medium | Low>, <now | next | later>.** <How the three above add up. Any
+  ranking or date the owner gave, marked as theirs.>
 
 ## Goals
 

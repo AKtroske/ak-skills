@@ -36,8 +36,12 @@ li{margin:4px 0}
 .state.draft{color:var(--bad);background:var(--bad-bg)}
 .state.review{color:var(--warn);background:var(--warn-bg)}
 .state.ready{color:var(--ok);background:var(--ok-bg)}
-nav{font-size:14px;margin:22px 0 0;color:var(--muted)}
-nav a{color:inherit;margin-right:14px;white-space:nowrap}
+.state.pri{color:var(--accent);background:var(--soft);text-decoration:none}
+.eval{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.eval .card{margin:0}
+.rating{font-size:13px;font-weight:600;color:var(--accent);margin-left:8px}
+nav{font-size:14px;margin:22px 0 0;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px}
+nav a{color:inherit;white-space:nowrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
 .id{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);margin-right:8px}
 .states{font-size:14px;color:var(--muted);margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
@@ -64,9 +68,11 @@ code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--
   <h1>{{Name of the idea}}</h1>
   <!-- One of: class="state draft" Draft | class="state review" Needs review | class="state ready" Ready to build -->
   <p><span class="state draft">{{State}}</span><span class="meta">{{The reason, in one sentence}}</span></p>
+  <!-- The priority from the Evaluation section, without its reason. -->
+  <p><a href="#evaluation" class="state pri">Priority: {{High | Medium | Low}}, {{now | next | later}}</a></p>
   <p class="lede">{{Summary: what changes, for whom, and why now.}}</p>
   <nav>
-    <a href="#problem">Problem</a><a href="#use-cases">Use cases</a><a href="#behaviours">Behaviours</a><a href="#design">Design</a>
+    <a href="#problem">Problem</a><a href="#use-cases">Use cases</a><a href="#evaluation">Evaluation</a><a href="#behaviours">Behaviours</a><a href="#design">Design</a>
     <a href="#measure">Measure</a><a href="#risks">Risks</a><a href="#questions">Open questions</a><a href="#context">Context</a>
   </nav>
 </header>
@@ -81,6 +87,14 @@ code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--
   <h3><span class="id">U-1</span>{{Short title}}</h3>
   <p>{{The story: who the person is, the moment, what they do today, and what they do once this exists.}}</p>
   <p class="states"><strong>Based on.</strong> {{The source or account it comes from, or: Illustration.}} <strong>Uses.</strong> {{R-1, R-3}}</p>
+</div>
+
+<h2 id="evaluation">Evaluation</h2>
+<div class="eval">
+  <div class="card"><h3>Value<span class="rating">{{High | Medium | Low}}</span></h3><p>{{What the business gets, of which kind, and what that rests on.}}</p></div>
+  <div class="card"><h3>Complexity<span class="rating">{{Low | Medium | High}}</span></h3><p>{{What makes it easy or hard to build well. Say when the code was not read.}}</p></div>
+  <div class="card"><h3>Validation</h3><p>{{The cheapest way to learn the value is real.}}</p></div>
+  <div class="card"><h3>Priority<span class="rating">{{High | Medium | Low}}, {{now | next | later}}</span></h3><p>{{How the three add up, and anything the owner set.}}</p></div>
 </div>
 
 <h2 id="scope">Goals and limits</h2>

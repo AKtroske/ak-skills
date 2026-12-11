@@ -1,6 +1,6 @@
 ---
 name: prd
-description: "Turns a product idea into a full PRD. It gathers context from whatever is connected (Notion, the code, tickets, the web), talks the idea through, then writes the PRD as a document and as an HTML page with a mock of any screen, and says whether it is ready to build. Use this whenever someone shares an idea for a feature or product and wants it written up or thought through, says PRD, product spec, product brief, requirements, 'write this up', 'spec this out' or 'I have an idea for', or talks an idea through by voice and wants something they can hand to whoever builds it, even when they never say PRD. Not for writing code, and not for documenting code that already exists."
+description: "Turns a product idea into a full PRD. It gathers context from whatever is connected (Notion, the code, tickets, the web), talks the idea through, weighs its value, complexity and priority, then writes the PRD as a document and as an HTML page with a mock of any screen, and says whether it is ready to build. Use this whenever someone shares an idea for a feature or product and wants it written up or thought through, says PRD, product spec, product brief, requirements, 'write this up', 'spec this out' or 'I have an idea for', or talks an idea through by voice and wants something they can hand to whoever builds it, even when they never say PRD. Not for writing code, and not for documenting code that already exists."
 ---
 
 # PRD
@@ -65,6 +65,7 @@ Ground to cover. This is territory, not a list to read out:
 - what is out of scope, and what would make this a failure even if it works as written
 - the states of each screen or flow: first use, empty, loading, error, no permission, a very large amount of data
 - how anyone will know it worked
+- how much it matters next to the other work, and any date it is needed by
 - anything that touches money, signing in, personal data, changes to stored data, or legal promises
 
 Stop asking when you could write every behaviour without guessing. If the person says "just draft it", draft it, and list each thing you assumed.
@@ -73,7 +74,24 @@ Stop asking when you could write every behaviour without guessing. If the person
 
 **When asked to work on it and report back:** do step 2 in full, write the draft with your assumptions, then send it with no more than three questions, the ones whose answers would change the most.
 
-### 4. Write the PRD
+### 4. Weigh the idea
+
+The person will use the PRD to decide whether to build this, and when. So before you write, judge the idea on three things and derive a fourth.
+
+| | What to judge | Rating |
+|---|---|---|
+| **Value** | What the business gets. Name the kind: fixes something broken, adds something people asked for, brings in new customers, keeps existing ones, saves time or money, lowers a risk. Then how much, and what that rests on. | High, Medium or Low |
+| **Complexity** | How hard it is to build well: how much of the product it touches, what working things it could break, outside services it depends on, stored data it changes, and how hard it is to test. | Low, Medium or High |
+| **Validation** | The cheapest way to learn the value is real, before building it all or just after: ask five customers, ship a smaller first version, try it with a few accounts. | None |
+| **Priority** | How important it is to do, and when: now, next or later. | High, Medium or Low, and when |
+
+- A rating is a judgment. Give its reason in one sentence and say what it rests on. Value with nothing behind it is unproven: say so, and the validation is then the first thing to do.
+- Complexity is an estimate until someone reads the code. If you could not read it, say so. The builder will check it.
+- Priority follows from the other three. High value and low complexity is "now". High value and high complexity is usually "next": after the validation, or as a smaller first version. Low value and high complexity is "later", and say so plainly when the idea is not worth building as described.
+- The person's own priority or deadline wins. Use it and mark it as theirs. If your reading differs, say so in one line. Give a date only when they gave one.
+- If the weighing changes the idea, for example a smaller first version would get most of the value, tell the person before you write.
+
+### 5. Write the PRD
 
 Use `references/prd-template.md`. What matters most in it:
 
@@ -81,6 +99,7 @@ Use `references/prd-template.md`. What matters most in it:
 - **Use cases tell it as a story.** Each is a few sentences about one kind of person at one moment: what they do today, and what they do once this exists. They show why each behaviour is there, and they become the builder's first tests. Each names the behaviours it passes through, by id. Base a use case on something that happened when the person or a source gives you one, and say which. When you made it up to show the idea, label it an illustration and put no invented name, number or quote in it.
 - **Behaviours are numbered R-1, R-2 and so on.** Each says what a person can do and see, in plain words, and names no file, table or function. The builder decides how; the PRD fixes what. The numbers let tests and reviews point at one behaviour.
 - **Each behaviour lists its states**, because the states nobody wrote down are the ones that get built wrong.
+- **The evaluation is short.** Four lines from step 4, each a rating and one sentence of reason. It is about whether to build this; how success is measured afterwards stays in its own section.
 - **Out of scope is written down.** A builder with nobody to ask will otherwise build the obvious next thing too.
 - **One success measure, and the events to record.** A screen that people are meant to act on ships with the events that show whether they did.
 - **Every assumption you made is marked as yours.** A default the person never saw is one they could not reject.
@@ -91,7 +110,7 @@ Use `references/prd-template.md`. What matters most in it:
 
 | The idea | The PRD |
 |---|---|
-| A small change: one screen or control, no money, sign-in, personal data or stored data involved | About half a page, 500 words at most. Only the sections the template marks as always present: the problem in two sentences, one use case in two or three. |
+| A small change: one screen or control, no money, sign-in, personal data or stored data involved | About half a page, 550 words at most. Only the sections the template marks as always present: the problem in two sentences, one use case in two or three, the evaluation in four short lines. |
 | A feature | What a person reads in ten minutes: about 1,500 words, rarely more than 2,000. |
 | More than that | Probably two ideas. Say so, write the first, and name the second in Out of scope. |
 
@@ -104,7 +123,7 @@ How to stay inside that:
 - The exact words on a screen live in the mock. Quote them in a behaviour only when the words themselves are the requirement.
 - Context gathered holds the findings that changed the PRD, usually three to seven. What you looked up and did not use is left out.
 
-### 5. Make the page
+### 6. Make the page
 
 Write one HTML file from `assets/prd.html`: all styles inside the file, no outside requests, so it opens anywhere and can be forwarded. It carries the same content as the document, laid out for reading.
 
@@ -112,9 +131,9 @@ The page is made from text you gathered, some of it from web pages and notes tha
 
 When the idea has a screen, mock each screen as its own small HTML file as well, and link the mocks from the page. Use real words, not filler text, and show each state that matters. A mock is the fastest thing for a person to react to, and later it is what the built screen is compared against. It shows layout, order, states, which controls exist, and the words. Its fonts and colours are placeholders for the product's own, and the mock should say so in a line at the top. A mock is plain HTML and CSS: it needs no script to show a state, so give each state its own section or file.
 
-### 6. Say how ready it is
+### 7. Say how ready it is
 
-Give it one of three states, with the reason in one sentence:
+The state says whether this can be built now. It is separate from the priority, which says whether and when it should be. Give it one of three states, with the reason in one sentence:
 
 | State | When |
 |---|---|
@@ -122,14 +141,14 @@ Give it one of three states, with the reason in one sentence:
 | **Needs review** | Nothing blocks, but a person should read it before anything is built: it touches money, signing in, personal data, stored data or a legal promise; it contradicts an earlier decision; it is large; or it rests on an assumption that would be costly if wrong. Say what the reviewer should look at. |
 | **Ready to build** | A builder could start now and would not need to ask anything. |
 
-Be strict. A PRD marked ready that is not ready costs a whole build.
+Be strict. A PRD marked ready that is not ready costs a whole build. But a source you could not reach is not by itself a reason for review: list it under Not checked. The builder reads the code before building.
 
-### 7. Save it and hand it off
+### 8. Save it and hand it off
 
 - **When a notes tool is connected:** save the PRD as a page where the person keeps specs. Look for that place first; if there is none, ask once and remember the answer. Put the state at the top, then the full PRD, then each mock's HTML source in a code block under a "Design reference" heading, so whoever builds it can recover the files. When the PRD changes, update the same page. A second page for the same idea splits the truth in two.
 - **When nothing is connected:** give the document and the HTML files in the conversation.
 
-Then give the person four things: the page, the link, the state with its reason, and the line to hand to the builder. Keep this message short, about 150 words: the state, the two or three things they most need to know, and no more than three questions. The PRD holds the rest.
+Then give the person five things: the page, the link, the state with its reason, the priority with its reason, and the line to hand to the builder. Keep this message short, about 150 words: the state, the priority, the two or three things they most need to know, and no more than three questions. The PRD holds the rest.
 
 ```
 Build from this PRD: <link or file>
@@ -145,6 +164,7 @@ Read the PRD once as the builder who has only this page:
 
 - Does the problem statement stand on its own, with no solution in it?
 - Does each use case point at its behaviours? Is there a behaviour no use case reaches? Then a use case is missing, or the behaviour is not needed.
+- Does each rating in the evaluation say what it rests on? Does the priority follow from the other three, or is it marked as the person's?
 - Could you build every behaviour without asking a question?
 - Does each behaviour say what happens when things go wrong?
 - Is anything in it a guess that is not marked as one?
