@@ -82,15 +82,66 @@ means it ran, found nothing it can call broken, and found something only a perso
 question), and anything else fails. A question is not run again and does not fail its task: the
 task is still approved and its work kept. But the scenario or standing check is not counted, so the run
 ends **needs-human**, and the pull request body shows the question with the last lines of the
-check's log. Nothing in Factory answers the question or resumes the run afterwards: a person
-rules, and re-runs the check or starts a new run. A red-first test that exits 76 before its build
-exists fails the task, because a question is not a red test.
+check's log. Unless the checker has a judge (see below), nothing in Factory answers the question or
+resumes the run afterwards: a person rules, and re-runs the check or starts a new run. A red-first
+test that exits 76 before its build exists fails the task, because a question is not a red test.
 
 Each task lists the paths it may change (`touches`), and a change outside them fails the attempt.
 When the plan gave a task the wrong paths, the worker says which ones it needs, the decider
 confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
+
+### A judge for a check
+
+A repository can name an agent of its own that answers a check's questions. A checker in the
+profile may carry a `judge`:
+
+```json
+"screens": {
+  "cmd": "tools/check-screens {ref} --out {artifacts}",
+  "judge": {
+    "agent": "screen-judge",
+    "cmd": "tools/check-screens {ref} --out {artifacts} --answers {answers}",
+    "brief": "Read {artifacts}/questions.json and answer every entry. Return {\"answers\": [...]}.",
+    "model": "opus"
+  }
+}
+```
+
+- `agent` (required) is the full subagent type of the repository's agent.
+- `cmd` (required) is the command that runs the check again with the answers. It must contain
+  `{answers}`, the path of the file that holds the judge's reply, and may use the same
+  placeholders as the checker's `cmd`.
+- `brief` (optional) is text for the judge's packet. It may use `{id}`, `{ref}`, `{artifacts}` and
+  `{worktree}`.
+- `model` (optional) defaults to `models.strong`.
+
+The order of events: the check exits 76 and its task's checks pass. Before any review or commit,
+Factory dispatches the judge with a packet that holds the check, the end of its log and where to
+look. The judge returns one JSON object. Factory stores it as it is and runs `judge.cmd` once, in
+the worktree, with the checker's time limit. The exit code of that run is the check's new result,
+and its log is the check's log from then on. Factory does not look inside the answer; only the
+command reads it. A task whose checks fail or are blocked is not judged: it is retried or halted
+as usual, and the check runs again later. In the final round the judge is asked before triage.
+
+What a judged result leads to:
+
+- **pass**: the task goes on to review or commit, and in the final round the scenario counts.
+- **fail**: the attempt has failed. The next attempt is on a higher rung as for any failed check,
+  and its packet shows the end of the judged log. In the final round the scenario fails and goes
+  to triage and repair like any other.
+- **76 again**: the check stays a question and is not judged a second time. The task is approved,
+  and the run ends needs-human with the question and the end of the judged log in the pull
+  request body.
+- **75**: blocked, like any blocked result.
+
+The judge only reads. During a run the guard refuses a judge every Write, Edit and Bash call.
+
+Two cautions for the author of a profile. Protect the files the judge reads as its reference (list
+them under `protected.paths`): a worker could otherwise edit what it is judged against. And make
+the judge command exit 76 when it cannot use the answers, so that an unusable answer goes to a
+person and is not counted against the worker.
 
 ### When tasks are reviewed
 
@@ -167,6 +218,9 @@ subagents. Inside the run folder each writer may write only its own files:
 | `ak-skills:planner` | `design.md`, `tasks.json` |
 | main session | `replies/**` |
 | any other agent | nothing |
+
+A judge (the agent a checker's `judge` names) only reads: the guard refuses its Write, Edit,
+NotebookEdit and Bash calls.
 
 The plan a run enforces is `tasks-validated.json`, which `factory validate tasks` writes from the
 planner's `tasks.json` only under a planner dispatch. Its entries never change and only new ones

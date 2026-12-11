@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { devNull } from 'node:os';
@@ -95,7 +95,7 @@ function environmentHealthy(profile, name, ctx) {
 // ---- One checker ----
 
 function expand(template, vars) {
-  return template.replace(/\{(id|ref|artifacts|worktree)\}/g, (_, k) => vars[k]);
+  return template.replace(new RegExp(`\\{(${Object.keys(vars).join('|')})\\}`, 'g'), (_, k) => vars[k]);
 }
 
 // The command a check runs, with its template variables filled in; null for an unknown checker.
@@ -235,11 +235,144 @@ export function taskCheckCommands(runDir, taskId, attempt) {
     id: check.id,
     command: resolveCommand(profile, check, { worktree: run.worktree, artifactsDir: artifactsDirFor(runDir, logDir, check) }),
     timeout_s: profile.checkers?.[check.checker]?.timeout_s ?? DEFAULT_TIMEOUT_S,
+    has_judge: Boolean(profile.checkers?.[check.checker]?.judge),
   }));
+}
+
+// ---- Judges ----
+
+export const CHECK_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+function checkIdOf(id) {
+  if (typeof id !== 'string' || !CHECK_ID_RE.test(id)) throw new Error(`check id must match ${CHECK_ID_RE}; got ${JSON.stringify(id)}`);
+  return id;
+}
+
+// The folder of a task attempt's check logs, or of a final round's.
+export function logDirOf(runDir, { taskId, attempt, round }) {
+  return taskId ? join(runDir, 'tasks', taskId, `checks-${attempt}`) : join(runDir, 'final', `round-${round}`);
+}
+
+// The result file that goes with `logDirOf`.
+export function checksFileOf(runDir, { taskId, attempt, round }) {
+  return taskId ? join(runDir, 'tasks', taskId, `checks-${attempt}.json`) : join(runDir, 'final', `round-${round}.json`);
+}
+
+// Where the judge's reply for one check is kept: beside that check's log.
+export function answersPathOf(runDir, where, id) {
+  return join(logDirOf(runDir, where), `${checkIdOf(id)}.answers.json`);
+}
+
+// Answers never outlive the run of the check they were given for.
+function forgetAnswers(logDir, id) {
+  if (CHECK_ID_RE.test(String(id))) rmSync(join(logDir, `${id}.answers.json`), { force: true });
+}
+
+// What the result entries of a file stand for: the check each was made from, by id.
+function definitions(runDir, profile, taskId) {
+  const out = { results: new Map(), standing: new Map() };
+  if (taskId) for (const { check } of taskChecks(runDir, taskId)) out.results.set(check.id, check);
+  else {
+    const scenarios = loadScenarios(runDir);
+    for (const s of Array.isArray(scenarios) ? scenarios : []) if (s?.id) out.results.set(s.id, { ...scenarioCheck(s), scenario: true });
+  }
+  for (const s of profile.standing ?? []) out.standing.set(s.id, { id: s.id, checker: s.checker, ref: s.ref });
+  return out;
+}
+
+// The questions in a checks file or round file that a judge can still answer: a question that has
+// not been judged, from a checker that has a judge. In file order, results first.
+export function openJudgments(runDir, profile, file, taskId = null) {
+  const open = [];
+  let defs = null;
+  for (const list of ['results', 'standing']) {
+    for (const entry of file?.[list] ?? []) {
+      if (entry?.result !== 'question' || entry.judged === true) continue;
+      defs ??= definitions(runDir, profile, taskId);
+      const check = defs[list].get(entry.id);
+      const judge = profile.checkers?.[check?.checker]?.judge;
+      if (judge) open.push({ id: entry.id, list, check, judge, entry });
+    }
+  }
+  return open;
+}
+
+// One check of a checks file or round file that has a judge, with what is needed to judge it.
+function judged(runDir, profile, where, checkId, { open }) {
+  checkIdOf(checkId);
+  const path = checksFileOf(runDir, where);
+  const file = readJson(path);
+  if (!file) throw new Error(`no result file at ${path}`);
+  const taskId = where.taskId ?? null;
+  const list = open ? openJudgments(runDir, profile, file, taskId) : null;
+  let found = list?.find((o) => o.id === checkId);
+  if (!open) {
+    const defs = definitions(runDir, profile, taskId);
+    for (const l of ['results', 'standing']) {
+      const entry = (file[l] ?? []).find((r) => r?.id === checkId);
+      const check = defs[l].get(checkId);
+      if (entry && profile.checkers?.[check?.checker]?.judge) { found = { id: checkId, list: l, check, judge: profile.checkers[check.checker].judge, entry }; break; }
+    }
+  }
+  if (!found) throw new Error(`${checkId} has ${open ? 'no open judgment' : 'no checker with a judge'} in ${path}`);
+  return { ...found, file, path };
+}
+
+// The same, for a check whose judgment is open. Used where a reply is recorded.
+export function openJudgment(runDir, profile, where, checkId) {
+  return judged(runDir, profile, where, checkId, { open: true });
+}
+
+// The check, its judge and its result entry, as a judge's packet shows them.
+export function judgedCheck(runDir, profile, where, checkId) {
+  return judged(runDir, profile, where, checkId, { open: false });
+}
+
+export function artifactsDirOf(runDir, where, check) {
+  return artifactsDirFor(runDir, logDirOf(runDir, where), check);
+}
+
+// Runs the judge command of one check whose question has an answer, once, and makes its result
+// the check's result. The first run's log stays; the judged run has its own. Nothing is run
+// again on a failure and no environment is recovered: the check has already had its chance.
+export function judgeCheck(runDir, where, checkId) {
+  requireLock(runDir);
+  const run = loadRun(runDir);
+  const profile = loadRunProfile(runDir, run);
+  const worktree = run.worktree;
+  if (!worktree) throw new Error('run has no worktree; run `factory start` first');
+  const found = openJudgment(runDir, profile, where, checkId);
+  const { file, path, check, judge, list, entry } = found;
+  const answers = answersPathOf(runDir, where, checkId);
+  if (!existsSync(answers)) throw new Error(`there is no answer for ${checkId} at ${answers}; nothing was run`);
+  if (where.taskId && (file.tree !== treeOf(run) || file.approved_head !== approvedHead(run))) {
+    throw new Error(`${path} checked a different tree than the one in the worktree; recheck first. Nothing was run`);
+  }
+  const logDir = logDirOf(runDir, where);
+  const artifactsDir = artifactsDirFor(runDir, logDir, check);
+  mkdirSync(artifactsDir, { recursive: true });
+  const cmd = expand(judge.cmd, { id: check.id, ref: check.ref ?? '', artifacts: artifactsDir, worktree, answers });
+  const logPath = join(logDir, `${checkId}.judged.log`);
+  const ran = execShell(cmd, { cwd: worktree, logPath, timeoutS: profile.checkers[check.checker].timeout_s ?? DEFAULT_TIMEOUT_S });
+  const now = { ...entry, ...classify(ran), exit: ran.exit, log: logPath, fingerprint: fingerprint(checkId, ran.exit, tailLines(logPath, 20), worktree), ms: (entry.ms ?? 0) + ran.ms, judged: true };
+  const out = { ...file, [list]: file[list].map((r) => (r?.id === checkId ? now : r)) };
+  const all = [...out.results, ...out.standing];
+  out.questions = questionsOf(all);
+  if (where.taskId) {
+    out.verdict = verdictOf(all, out.audit);
+    out.fingerprint = fileFingerprint(all, out.audit);
+  } else out.verdict = verdictOf(all, null);
+  writeJsonAtomic(path, out);
+  if (check.scenario) {
+    const state = where.taskId ? { commit: file.commit, dirty: file.dirty, final: false } : { commit: head(worktree), dirty: changedFiles(auditCtx(run)).length > 0, final: true };
+    writeEvidence(runDir, check.id, now, state);
+  }
+  return out;
 }
 
 function runList(runDir, profile, worktree, items, logDir, envs, state) {
   return items.map(({ check, expect }) => {
+    forgetAnswers(logDir, check.id);
     const r = runChecker(profile, check, {
       worktree, envs, expect,
       artifactsDir: artifactsDirFor(runDir, logDir, check),
@@ -293,7 +426,7 @@ export function checkTask(runDir, taskId, attempt) {
   const relevant = (profile.standing ?? []).filter((s) => changed.some((f) => underPaths(f, s.paths ?? [])));
   const skip = standingSkipReason(runDir, taskId);
   const standing = skip
-    ? relevant.map((s) => ({ id: s.id, result: 'skipped', reason: skip }))
+    ? relevant.map((s) => { forgetAnswers(logDir, s.id); return { id: s.id, result: 'skipped', reason: skip }; })
     : runList(runDir, profile, worktree, relevant.map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' })), logDir, envs, state);
 
   const all = [...results, ...standing];

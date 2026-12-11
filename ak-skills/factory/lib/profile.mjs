@@ -19,6 +19,26 @@ export class ProfileError extends Error {
   }
 }
 
+// A checker's judge: an agent of the repository that answers the questions the check leaves.
+export const JUDGE_AGENT_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
+
+function judgeOf(name, judge) {
+  const bad = (what) => { throw new ProfileError(`profile checker ${JSON.stringify(name)} judge ${what}`, []); };
+  if (judge === null || typeof judge !== 'object' || Array.isArray(judge)) bad('must be an object with agent and cmd');
+  if (typeof judge.agent !== 'string' || !JUDGE_AGENT_RE.test(judge.agent)) bad('agent must be a subagent type of 1 to 100 letters, digits, and _ . : -');
+  if (typeof judge.cmd !== 'string' || !judge.cmd.trim()) bad('cmd must be a non-empty string');
+  if (!judge.cmd.includes('{answers}')) bad('cmd must contain {answers}, the path of the file that holds the judge\'s reply');
+  if (judge.brief !== undefined && typeof judge.brief !== 'string') bad('brief must be a string');
+  if (judge.model !== undefined && (typeof judge.model !== 'string' || !judge.model.trim())) bad('model must be a non-empty string');
+}
+
+// The subagent types the profile's checkers name as judges.
+export function judgeAgents(profile) {
+  const out = new Set();
+  for (const def of Object.values(profile?.checkers ?? {})) if (typeof def?.judge?.agent === 'string') out.add(def.judge.agent);
+  return out;
+}
+
 export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
 
 // `pull_request` is the command, or `{ command, base }` where `base` names the branch the pull
@@ -80,6 +100,11 @@ function readProfileFile(path) {
     const s = typeof entry === 'string' ? entry.replaceAll('\\', '/') : '';
     if (!s || s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.split('/').includes('..')) {
       throw new ProfileError(`profile protected.paths entry ${JSON.stringify(entry)} must be a relative path without ..`, []);
+    }
+  }
+  if (raw.checkers && typeof raw.checkers === 'object') {
+    for (const [name, def] of Object.entries(raw.checkers)) {
+      if (def && typeof def === 'object' && def.judge !== undefined) judgeOf(name, def.judge);
     }
   }
   const reviewTasks = raw.review?.tasks;

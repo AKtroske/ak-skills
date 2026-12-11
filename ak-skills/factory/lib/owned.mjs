@@ -22,7 +22,7 @@ export const OWNED_RUN_DIRS = ['final', 'evidence'];
 // `amend-<n>` records a correction of the task's paths, made for decision <n>.
 export const OWNED_TASK_FILES = [
   /^checks-\d+(\.json)?$/, /^review-\d+\.json$/, /^review-packet-\d+\.md$/, /^decision-\d+\.json$/,
-  /^done\.json$/, /^packet-\d+\.md$/, /^parked\.patch$/, /^amend-\d+\.json$/,
+  /^done\.json$/, /^packet-\d+\.md$/, /^judge-\d+-[\w.-]+\.md$/, /^parked\.patch$/, /^amend-\d+\.json$/,
 ];
 
 // `rel` is a path relative to the run folder, with `/` or the platform separator.
