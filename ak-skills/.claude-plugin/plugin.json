@@ -1,7 +1,7 @@
 {
   "name": "ak-skills",
   "description": "Personal Claude Code skills and agents. Ships mental-model: interactive teach-then-quiz code understanding using Leitner spaced repetition; and Factory, a spec-then-run loop that builds a locked spec into a pull request.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": {
     "name": "Akahi Troske"
   }

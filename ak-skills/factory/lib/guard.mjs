@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { appendLine, readJson, writeJsonAtomic } from './fsx.mjs';
 import { factoryHome, resolveRun } from './runs.mjs';
-import { loadRunProfile } from './profile.mjs';
+import { judgeAgents, loadRunProfile } from './profile.mjs';
 import { isFactoryOwned } from './owned.mjs';
 
 // The pre-tool-use guard is a SEATBELT, not a sandbox. It stops an agent that wanders (a push, a
@@ -247,6 +247,14 @@ export function protectedCommandIn(command, entries) {
   return null;
 }
 
+// A judge is a subagent whose type a checker of the run's profile names as its judge. It reads
+// and answers. The profile is read only for a subagent's call in the run stage, so a session that
+// is not bound to a run still reads nothing.
+function isJudge(input, run_dir, run) {
+  if (!input.agent_id || typeof input.agent_type !== 'string' || !input.agent_type) return false;
+  return judgeAgents(loadRunProfile(run_dir, run)).has(input.agent_type);
+}
+
 // Who is writing: the main session has no agent id; a subagent is known by its agent type.
 const writerOf = (input) => (input.agent_id ? (typeof input.agent_type === 'string' ? input.agent_type : '') : 'main session');
 
@@ -294,6 +302,9 @@ export function guardDecision(input, home) {
     const ctx = { run_dir: bound.run_dir, run_id: bound.run.run_id };
     // 4: outside the run stage the run is not under the guard.
     if (bound.run.stage !== 'run') return ALLOW;
+    if ((command !== null || WRITE_TOOLS.has(tool)) && isJudge(input, bound.run_dir, bound.run)) {
+      return deny(`a judge only reads: ${plain(tool)} is not allowed`, ctx);
+    }
     if (command !== null) return checkBash(command, input, ctx, bound.run, home);
     if (WRITE_TOOLS.has(tool)) return checkWrite(input, ctx, bound.run, home);
     return ALLOW;

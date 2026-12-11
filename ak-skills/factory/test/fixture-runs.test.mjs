@@ -23,6 +23,8 @@ import * as appendTask from './fixtures/append-task.mjs';
 import * as alreadyWorking from './fixtures/already-working.mjs';
 import * as standingSuite from './fixtures/standing-suite.mjs';
 import * as blockedThenFixed from './fixtures/blocked-then-fixed.mjs';
+import * as judgeLoop from './fixtures/judge-loop.mjs';
+import * as judgeOpen from './fixtures/judge-open.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -245,4 +247,47 @@ test('blocked-then-fixed: a blocked run, once its environment is fixed, resumes 
   assert.equal(again.code, 1);
   assert.equal(again.json.action, 'refuse');
   assert.match(again.json.reason, /finished.*new run/);
+});
+
+test('judge-loop: a judge says no, the worker tries again, the judge says yes, and the run verifies', () => {
+  const r = run(judgeLoop);
+  const judges = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'judge');
+  // Once for each attempt, and once in the final round.
+  assert.deepEqual(judges.map((a) => [a.task, a.attempt, a.agent_type]), [['T-001', 1, 'greeting-judge'], ['T-001', 2, 'greeting-judge'], [null, null, 'greeting-judge']]);
+  const first = json(taskFile(r, 'T-001', 'checks-1.json'));
+  assert.equal(first.verdict, 'fail');
+  assert.deepEqual([first.results[0].result, first.results[0].judged, first.results[0].exit], ['fail', true, 1]);
+  // The first run's log stays where it was, and the judged run has its own.
+  const logs = join(r.runDir, 'tasks', 'T-001', 'checks-1');
+  assert.match(readFileSync(join(logs, 'S-1.log'), 'utf8'), /needs a ruling/);
+  assert.equal(first.results[0].log, join(logs, 'S-1.judged.log'));
+  assert.match(readFileSync(join(logs, 'S-1.judged.log'), 'utf8'), /the judge said no/);
+  // The worker's next packet carries the end of the judged log.
+  assert.match(readFileSync(taskFile(r, 'T-001', 'packet-2.md'), 'utf8'), /the judge said no/);
+  assert.equal(rungOfPacket(r, 'T-001', 2), '2');
+  const second = json(taskFile(r, 'T-001', 'checks-2.json'));
+  assert.deepEqual([second.verdict, second.results[0].result, second.results[0].judged], ['pass', 'pass', true]);
+  assert.equal(json(taskFile(r, 'T-001', 'done.json')).state, 'approved');
+  assert.deepEqual(json(join(r.runDir, 'final', 'round-1.json')).results.map((x) => [x.result, x.judged]), [['pass', true]]);
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'verified');
+  assert.deepEqual(g.scenarios_counted, ['S-1']);
+  assert.equal(last(r).draft, false);
+});
+
+test('judge-open: an answer that leaves the question open is not judged again, and the run ends needs-human with the question listed', () => {
+  const r = run(judgeOpen);
+  const judges = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'judge');
+  assert.deepEqual(judges.map((a) => [a.task, a.attempt]), [['T-001', 1], [null, null]]);
+  const checks = json(taskFile(r, 'T-001', 'checks-1.json'));
+  assert.deepEqual([checks.verdict, checks.results[0].result, checks.results[0].judged], ['pass', 'question', true]);
+  assert.equal(json(taskFile(r, 'T-001', 'done.json')).state, 'approved');
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'needs-human');
+  assert.deepEqual(g.scenarios_counted, []);
+  assert.equal(last(r).draft, true);
+  const body = readFileSync(join(r.runDir, 'pr-body.md'), 'utf8');
+  assert.match(body, /\*\*question\*\* `S-1`/);
+  assert.match(body, /the answer does not say yes or no/);
+  assert.equal(json(join(r.runDir, 'evidence', 'S-1.json')).result, 'question');
 });

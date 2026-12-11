@@ -300,13 +300,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.2.0', () => {
+test('plugin.json and marketplace.json agree on version 1.3.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.2.0');
-  assert.equal(market.metadata.version, '1.2.0');
-  assert.equal(entry.version, '1.2.0');
+  assert.equal(plugin.version, '1.3.0');
+  assert.equal(market.metadata.version, '1.3.0');
+  assert.equal(entry.version, '1.3.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);
@@ -350,6 +350,12 @@ test('agent replies reach factory record through a file: no heredoc, no stdin, a
   assert.ok(spec.includes('replies/gaps-<perspective>.json') && spec.includes('replies/planner-design.json'));
   assert.match(spec, /record gaps [^\n]*--from/);
   assert.match(spec, /record planner [^\n]*--from/);
+});
+
+test('factory-run takes the subagent type from the action\'s agent_type when it has one', () => {
+  const run = readSkill('factory-run').body;
+  assert.ok(run.includes('3. `dispatch`: call the Agent tool with `subagent_type` set to `agent_type` when the action has one, otherwise `ak-skills:` followed by `agent`, `model` set to `model`'));
+  assert.ok(run.includes('`agent_type`'));
 });
 
 test('factory-run follows a failed command\'s next, resends a bad reply once, and stops when next itself fails', () => {

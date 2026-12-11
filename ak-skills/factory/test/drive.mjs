@@ -48,6 +48,7 @@ function describe(action, packet) {
     const rung = /^<!-- rung: (\d+) -->/.exec(readFileSync(packet, 'utf8'))?.[1];
     return { mode: 'work', round: null, rung: rung ? Number(rung) : null };
   }
+  if (action.agent === 'judge') return { mode: 'judge', round: null, rung: null };
   return { mode: 'review', round: null, rung: null };
 }
 

@@ -5,6 +5,8 @@ import { loadRun, approvedHead } from './runs.mjs';
 import { FINAL_REVIEW } from './gate.mjs';
 import { checkTaskId, loadTasks } from './tasks.mjs';
 import { addGaps } from './spec.mjs';
+import { answersPathOf, openJudgment } from './check.mjs';
+import { loadRunProfile } from './profile.mjs';
 
 // ---- Pulling JSON out of an agent's reply ----
 
@@ -185,5 +187,24 @@ export function recordResult(runDir, kind, opts, text) {
     writeJsonAtomic(file, result);
     return { file };
   }
-  throw new Error(`unknown record kind: ${kind}; known: review, decision, triage, gaps, planner`);
+  if (kind === 'judgment') {
+    needText('--check', opts.check);
+    let where;
+    if (opts.final) {
+      if (opts.task !== undefined) throw new Error('--final judges the final round; it cannot go with --task');
+      needPositive('--round', opts.round);
+      where = { round: opts.round };
+    } else {
+      requireTask(runDir, opts.task);
+      needPositive('--attempt', opts.attempt);
+      where = { taskId: opts.task, attempt: opts.attempt };
+    }
+    // Only a question that a judge can still answer takes an answer; nothing is written otherwise.
+    openJudgment(runDir, loadRunProfile(runDir, loadRun(runDir)), where, opts.check);
+    const file = answersPathOf(runDir, where, opts.check);
+    // The object is the judge's own and goes to the check unchanged.
+    writeJsonAtomic(file, result);
+    return { file };
+  }
+  throw new Error(`unknown record kind: ${kind}; known: review, decision, triage, gaps, planner, judgment`);
 }

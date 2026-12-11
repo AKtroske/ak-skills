@@ -10,7 +10,7 @@ import { lockRun, LockRefused } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
 import { approveTask, parkTask } from './commit.mjs';
-import { checkTask, checkFinal, nextFinalRound, summarize } from './check.mjs';
+import { checkTask, checkFinal, judgeCheck, nextFinalRound, summarize } from './check.mjs';
 import { nextAction, resumeRun } from './next.mjs';
 import { appendLine } from './fsx.mjs';
 import { writeGate } from './gate.mjs';
@@ -96,12 +96,20 @@ export const verbs = {
   },
   check({ flags, positionals }) {
     const runDir = resolveRun(flags.run);
+    const judge = flags.judge;
+    if (judge !== undefined && (typeof judge !== 'string' || !judge)) throw new Error('--judge needs a check id');
     let file;
-    if (flags.final === true) file = checkFinal(runDir, nextFinalRound(runDir));
-    else {
-      if (!positionals[0]) throw new Error('usage: check <T-id> --attempt <n> --run <run>, or check --final --run <run>');
+    if (flags.final === true) {
+      const round = nextFinalRound(runDir);
+      if (judge !== undefined) {
+        if (!existsSync(join(runDir, 'final', `round-${round}.json`))) throw new Error(`final round ${round} has no result file; run \`factory check --final\` first`);
+        file = judgeCheck(runDir, { round }, judge);
+      } else file = checkFinal(runDir, round);
+    } else {
+      if (!positionals[0]) throw new Error('usage: check <T-id> --attempt <n> [--judge <check-id>] --run <run>, or check --final [--judge <check-id>] --run <run>');
       const attempt = positive(flags, 'attempt', 1);
-      file = checkTask(runDir, checkTaskId(positionals[0]), attempt);
+      const taskId = checkTaskId(positionals[0]);
+      file = judge !== undefined ? judgeCheck(runDir, { taskId, attempt }, judge) : checkTask(runDir, taskId, attempt);
     }
     return withNext({ verdict: file.verdict, summary: summarize(file) }, runDir);
   },
@@ -121,11 +129,11 @@ export const verbs = {
   },
   record({ flags, positionals }) {
     const kind = positionals[0];
-    if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner> [--final] [flags] [--from <file>] --run <run>');
+    if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner|judgment> [--final] [flags] [--from <file>] --run <run>');
     const runDir = resolveRun(flags.run);
     const opts = {
       task: flags.task, attempt: positive(flags, 'attempt'), round: positive(flags, 'round'),
-      perspective: flags.perspective, mode: flags.mode, final: flags.final === true,
+      perspective: flags.perspective, mode: flags.mode, final: flags.final === true, check: flags.check,
     };
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
     const out = recordResult(runDir, kind, opts, text);

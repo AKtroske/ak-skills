@@ -5,7 +5,8 @@ import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
-import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
+import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, buildJudgePacket } from './packet.mjs';
+import { answersPathOf, openJudgments } from './check.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
 import { finishedAction, finalReviewAt } from './gate.mjs';
@@ -129,6 +130,26 @@ function decisionsUsed(runDir, tasks, exceptPath) {
   return onTasks + inTriage;
 }
 
+// ---- Judging a question ----
+
+// What to do about the first open judgment of a checks file or round file: a judge is asked for
+// answers when there are none, and once there are, the check is run again with them. `where` is
+// `{ taskId, attempt }` or `{ round }`.
+function judgeAction(runDir, c, where, open) {
+  const { taskId = null, attempt = null, round = null } = where;
+  // `answersPathOf` refuses a check id that cannot go into a file name.
+  const answers = answersPathOf(runDir, where, open.id);
+  if (existsSync(answers)) {
+    const words = taskId ? ['check', taskId, '--attempt', attempt] : ['check', '--final'];
+    return execAction(factoryCmd(runDir, ...words, '--judge', quote(open.id)), 'check');
+  }
+  const packet = buildJudgePacket(runDir, { taskId, attempt, round, checkId: open.id });
+  const name = taskId ? `judge-${taskId}-${attempt}-${open.id}.json` : `judge-final-${round}-${open.id}.json`;
+  const record = taskId ? ['record', 'judgment', '--task', taskId, '--attempt', attempt, '--check', open.id] : ['record', 'judgment', '--final', '--round', round, '--check', open.id];
+  const action = dispatchForReply(runDir, 'judge', open.judge.model ?? c.profile.models.strong, packet, taskId, attempt, name, record);
+  return { ...action, agent_type: open.judge.agent };
+}
+
 // ---- One task ----
 
 function workerAt(runDir, c, task, attempt, rung, note) {
@@ -204,6 +225,12 @@ function taskAction(runDir, c, task) {
   if (!checks) return recheck();
   const verdict = verdictOf(checks);
   if (verdict === 'blocked') return halt(runDir, 'blocked', task.id);
+  if (verdict === 'pass') {
+    // A question a judge can answer is answered before any review or commit. A failed or
+    // blocked attempt is not judged: it is retried or halted, and the check runs again later.
+    const open = openJudgments(runDir, c.profile, checks, task.id)[0];
+    if (open) return stale(loadRun(runDir), checks) ? recheck() : judgeAction(runDir, c, { taskId: task.id, attempt: k }, open);
+  }
   if (verdict === 'pass' && c.profile.review.tasks === 'final') {
     // No review of this task: the whole change is reviewed once, before the gate.
     return stale(loadRun(runDir), checks) ? recheck() : execAction(factoryCmd(runDir, 'commit', task.id));
@@ -314,8 +341,11 @@ function finalStep(runDir, c, t, parked) {
   }
   const round = readJson(roundFile);
   if (!round) return step(execAction(factoryCmd(runDir, 'check', '--final'), 'check'));
-  if (round.verdict === 'pass') return step(gate(runDir));
   if (round.verdict === 'blocked') return step(halt(runDir, 'blocked', `final round ${r}`));
+  // Judged before the verdict is acted on, so that triage sees every result.
+  const open = openJudgments(runDir, c.profile, round)[0];
+  if (open) return step(judgeAction(runDir, c, { round: r }, open));
+  if (round.verdict === 'pass') return step(gate(runDir));
   const failing = failingIds(round);
   if (failing.length && failing.every((id) => parked.some((p) => p.scenario === id))) return step(gate(runDir));
   if (t < c.profile.limits.repair_rounds) {

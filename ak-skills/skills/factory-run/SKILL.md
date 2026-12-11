@@ -11,7 +11,7 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 
 1. Run `factory next --run <run-id>`. This binds the session to the run. The JSON object on the last line of its output is the action.
 2. Do the action its `action` field names, as in steps 3 to 9. Every command an action gives you prints the action after it as the `next` field of the JSON object on its last line. Do that one next.
-3. `dispatch`: call the Agent tool with `subagent_type` set to `ak-skills:` followed by `agent`, `model` set to `model`, and the prompt `Your packet is <packet>. Read it and do exactly what it says.`, with `<packet>` replaced by the `packet` path.
+3. `dispatch`: call the Agent tool with `subagent_type` set to `agent_type` when the action has one, otherwise `ak-skills:` followed by `agent`, `model` set to `model`, and the prompt `Your packet is <packet>. Read it and do exactly what it says.`, with `<packet>` replaced by the `packet` path.
 4. When the agent returns and the action has a `reply_file`, write the agent's final message, unchanged, to `reply_file` with the Write tool.
 5. Run the `after` command.
 6. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
