@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt, fakeDecision, writePlan, openPlannerDispatch } from './helpers.mjs';
 import { nextAction, taskState, resumeRun } from '../lib/next.mjs';
 import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
@@ -14,8 +15,8 @@ const jsonl = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter
 const profileWith = (limits = {}, extra = {}) => ({ ...BASE_PROFILE, limits: { ...BASE_PROFILE.limits, ...limits }, ...extra });
 
 // A started run with the given tasks.
-function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder } = {}) {
-  const profile = profileWith(limits, ladder ? { ladder } : {});
+function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder, review } = {}) {
+  const profile = profileWith(limits, { ...(ladder ? { ladder } : {}), ...(review ? { review } : {}) });
   const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
   // The library start, not the verb: the verb would already have asked for the first action.
   const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile(tasks) });
@@ -901,4 +902,117 @@ test('recording a replan decision prints the planner amendment as the next actio
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.next.agent, 'planner');
   assert.match(r.json.next.packet, /planner-amend-T-001-1\.md$/);
+});
+
+// ---- review.tasks: "final" ----
+
+// The run approved something: the approved head is a commit after the base commit.
+function approveSomething(runDir, worktree) {
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'task'], { cwd: worktree });
+  saveRun(runDir, { ...loadRun(runDir), approved_head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim() });
+}
+
+const FINAL = { perspectives: [], tasks: 'final' };
+const PASSED_ROUND = { round: 1, verdict: 'pass', results: [], standing: [] };
+const finalDir = (runDir, name) => join(runDir, 'final', name);
+
+test('final mode: an attempt whose checks pass is committed with no reviewer', () => {
+  const { runDir } = setup(undefined, { review: FINAL });
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  const c = nextAction(runDir);
+  assert.equal(c.action, 'exec');
+  assert.match(c.command, /^factory commit T-001 --run /);
+});
+
+test('final mode: checks made on a tree that moved are made again, and a failed attempt climbs the ladder', () => {
+  const { runDir, worktree } = setup(undefined, { review: FINAL });
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+  writeFileSync(join(worktree, 'src', 'late.js'), 'late\n');
+  assert.match(nextAction(runDir).command, /^factory check T-001 --attempt 1 /);
+  const f = setup(undefined, { review: FINAL });
+  fakeAttempt(f.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  const w = nextAction(f.runDir);
+  assert.equal(w.agent, 'worker');
+  assert.equal(w.attempt, 2);
+});
+
+test('every mode, by default or by name, still sends a passing attempt to the reviewer', () => {
+  for (const review of [undefined, { perspectives: [], tasks: 'every' }]) {
+    const { runDir } = setup(undefined, { review });
+    fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
+    assert.equal(nextAction(runDir).agent, 'reviewer');
+  }
+});
+
+test('final mode: with every task done and the final round passed, the whole-change review comes before the gate', () => {
+  const { runDir, worktree } = setup(undefined, { review: FINAL });
+  done(runDir, 'T-001');
+  approveSomething(runDir, worktree);
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
+  const r = nextAction(runDir);
+  assert.equal(r.action, 'dispatch');
+  assert.equal(r.agent, 'reviewer');
+  assert.equal(r.model, 'opus');
+  assert.equal(r.task, null);
+  assert.equal(r.attempt, null);
+  assert.equal(r.reply_file, join(runDir, 'replies', 'reviewer-final.json'));
+  assert.match(r.after, /^factory record review --final --run .* --from /);
+  assert.equal(r.packet, finalDir(runDir, 'review-packet.md'));
+  assert.ok(existsSync(r.packet));
+});
+
+test('final mode: after the review is recorded the next action is the gate, whatever the verdict', () => {
+  for (const verdict of ['approve', 'request-changes', 'open-question']) {
+    const { runDir, worktree } = setup(undefined, { review: FINAL });
+    done(runDir, 'T-001');
+    approveSomething(runDir, worktree);
+    putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
+    assert.equal(nextAction(runDir).agent, 'reviewer');
+    const reply = { verdict, findings: verdict === 'request-changes' ? [{ cites: 'R-1', change: 'Wire it.', repeats: false }] : [], question: verdict === 'open-question' ? 'Which one?' : null };
+    const r = factory(['record', 'review', '--final', '--run', runDir], { input: JSON.stringify(reply) });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.json.next.command, /^factory gate /);
+    assert.match(nextAction(runDir).command, /^factory gate /);
+  }
+});
+
+test('final mode: a halted run goes to the gate with no review, whether it halted earlier or on the way', () => {
+  const a = setup(undefined, { review: FINAL });
+  done(a.runDir, 'T-001');
+  saveRun(a.runDir, { ...loadRun(a.runDir), halt: { reason: 'x', detail: null } });
+  assert.match(nextAction(a.runDir).command, /^factory gate /);
+  const b = setup(undefined, { review: FINAL });
+  done(b.runDir, 'T-001');
+  putJson(finalDir(b.runDir, 'round-1.json'), { round: 1, verdict: 'blocked', results: [], standing: [] });
+  assert.match(nextAction(b.runDir).command, /^factory gate /);
+  assert.equal(halt(b.runDir).reason, 'blocked');
+  assert.equal(existsSync(finalDir(b.runDir, 'review-packet.md')), false);
+});
+
+test('every mode: the gate follows the final round with no review dispatched', () => {
+  const { runDir } = setup();
+  done(runDir, 'T-001');
+  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('final mode: a review made at an older head does not count and is asked for again', () => {
+  const { runDir, worktree } = setup(undefined, { review: FINAL });
+  done(runDir, 'T-001');
+  approveSomething(runDir, worktree);
+  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
+  const head = loadRun(runDir).approved_head;
+  putJson(finalDir(runDir, 'review.json'), { verdict: 'approve', findings: [], question: null, commit: 'a'.repeat(40) });
+  assert.equal(nextAction(runDir).agent, 'reviewer');
+  putJson(finalDir(runDir, 'review.json'), { verdict: 'approve', findings: [], question: null, commit: head });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('final mode: a run that approved nothing goes to the gate with no review', () => {
+  const { runDir } = setup(undefined, { review: FINAL });
+  done(runDir, 'T-001', 'parked');
+  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
+  assert.equal(loadRun(runDir).approved_head ?? loadRun(runDir).base_commit, loadRun(runDir).base_commit);
+  assert.match(nextAction(runDir).command, /^factory gate /);
 });

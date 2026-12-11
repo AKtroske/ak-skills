@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { drive, cleanup } from './drive.mjs';
 import { factory } from './helpers.mjs';
 import * as happy from './fixtures/happy.mjs';
+import * as finalReview from './fixtures/final-review.mjs';
 import * as weakenTest from './fixtures/weaken-test.mjs';
 import * as weakenTestReverted from './fixtures/weaken-test-reverted.mjs';
 import * as exhaust from './fixtures/exhaust.mjs';
@@ -58,6 +59,22 @@ test('happy: verified, evidence counted at head, no decisions, nothing outstandi
   const ev = json(join(r.runDir, 'evidence', 'S-1.json'));
   assert.equal(ev.final, true);
   assert.equal(ev.commit, json(join(r.runDir, 'run.json')).approved_head);
+});
+
+test('final-review: tasks commit unreviewed, the reviewer reads the whole change once, and the run verifies', () => {
+  const r = run(finalReview);
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'verified');
+  assert.deepEqual(g.scenarios_counted, ['S-1']);
+  const reviews = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'reviewer');
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0].task, null);
+  assert.equal(readdirSync(join(r.runDir, 'tasks', 'T-002')).filter((f) => /^review-/.test(f)).length, 0);
+  const review = json(join(r.runDir, 'final', 'review.json'));
+  assert.equal(review.verdict, 'approve');
+  assert.equal(review.commit, json(join(r.runDir, 'run.json')).approved_head);
+  assert.match(readFileSync(join(r.runDir, 'final', 'review-packet.md'), 'utf8'), /out\.txt/);
+  assert.equal(last(r).draft, false);
 });
 
 test('weaken-test: a stray edit to the test fails every audit and the task is parked', () => {

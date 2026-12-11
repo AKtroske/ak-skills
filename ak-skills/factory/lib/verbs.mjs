@@ -121,11 +121,11 @@ export const verbs = {
   },
   record({ flags, positionals }) {
     const kind = positionals[0];
-    if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner> [flags] [--from <file>] --run <run>');
+    if (!kind) throw new Error('usage: record <review|decision|triage|gaps|planner> [--final] [flags] [--from <file>] --run <run>');
     const runDir = resolveRun(flags.run);
     const opts = {
       task: flags.task, attempt: positive(flags, 'attempt'), round: positive(flags, 'round'),
-      perspective: flags.perspective, mode: flags.mode,
+      perspective: flags.perspective, mode: flags.mode, final: flags.final === true,
     };
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
     const out = recordResult(runDir, kind, opts, text);

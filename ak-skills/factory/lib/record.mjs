@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.mjs';
+import { loadRun, approvedHead } from './runs.mjs';
+import { FINAL_REVIEW } from './gate.mjs';
 import { checkTaskId, loadTasks } from './tasks.mjs';
 import { addGaps } from './spec.mjs';
 
@@ -130,6 +132,14 @@ function requireTask(runDir, taskId) {
 // written when the result is refused.
 export function recordResult(runDir, kind, opts, text) {
   const result = extractJson(text);
+  if (kind === 'review' && opts.final) {
+    if (opts.task !== undefined) throw new Error('--final reviews the whole change; it cannot go with --task');
+    validateReview(result);
+    // The review names the commit it was made at; the gate counts it only for that head.
+    const file = join(runDir, 'final', FINAL_REVIEW);
+    writeJsonAtomic(file, { ...result, commit: approvedHead(loadRun(runDir)) });
+    return { file };
+  }
   if (kind === 'review') {
     requireTask(runDir, opts.task);
     needPositive('--attempt', opts.attempt);

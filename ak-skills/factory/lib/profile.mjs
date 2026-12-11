@@ -7,6 +7,10 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 // `replans` is how many times the planner may correct one task's paths during the run.
 const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2 };
 
+// When tasks are reviewed: `every` has the reviewer judge each attempt whose checks pass;
+// `final` commits such an attempt at once and has the reviewer judge the whole change once.
+export const REVIEW_TASKS = ['every', 'final'];
+
 export class ProfileError extends Error {
   constructor(message, missing) {
     super(message);
@@ -78,13 +82,17 @@ function readProfileFile(path) {
       throw new ProfileError(`profile protected.paths entry ${JSON.stringify(entry)} must be a relative path without ..`, []);
     }
   }
+  const reviewTasks = raw.review?.tasks;
+  if (reviewTasks !== undefined && !REVIEW_TASKS.includes(reviewTasks)) {
+    throw new ProfileError(`profile review.tasks must be ${REVIEW_TASKS.map((v) => JSON.stringify(v)).join(' or ')}; got ${JSON.stringify(reviewTasks)}`, []);
+  }
   const pullRequest = pullRequestOf(raw.pull_request);
   return {
     ...raw,
     limits: { ...DEFAULT_LIMITS, ...raw.limits },
     models: { strong: 'opus', small: 'haiku', ...(raw.models || {}) },
     plan: { design: true, ...(raw.plan || {}) },
-    review: { perspectives: [], ...(raw.review || {}) },
+    review: { perspectives: [], tasks: 'every', ...(raw.review || {}) },
     context: raw.context ?? null,
     pull_request: pullRequest,
   };

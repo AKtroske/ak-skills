@@ -5,10 +5,10 @@ import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
-import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
+import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket } from './packet.mjs';
 import { rungOf } from './commit.mjs';
 import { treeOf } from './git.mjs';
-import { finishedAction } from './gate.mjs';
+import { finishedAction, finalReviewAt } from './gate.mjs';
 
 // Seconds an `exec` action may take. A check can run many commands; the rest are short.
 const EXEC_TIMEOUT_S = { check: 3600, other: 120 };
@@ -204,6 +204,10 @@ function taskAction(runDir, c, task) {
   if (!checks) return recheck();
   const verdict = verdictOf(checks);
   if (verdict === 'blocked') return halt(runDir, 'blocked', task.id);
+  if (verdict === 'pass' && c.profile.review.tasks === 'final') {
+    // No review of this task: the whole change is reviewed once, before the gate.
+    return stale(loadRun(runDir), checks) ? recheck() : execAction(factoryCmd(runDir, 'commit', task.id));
+  }
   if (verdict === 'pass') {
     // A review counts only for the tree its checks ran on; after a recheck it is missing.
     const saw = readJson(join(dir, `review-${k}.json`));
@@ -275,7 +279,21 @@ function finalAction(runDir, c) {
   const all = failedRound ? [...listed, ...untriaged(runDir, failedRound, listed, t)] : listed;
   const path = join(runDir, 'final', 'outstanding.json');
   if ((t > 0 || all.length) && JSON.stringify(readJson(path)) !== JSON.stringify(all)) writeJsonAtomic(path, all);
-  return action;
+  return finalReviewAction(runDir, c, action);
+}
+
+// With `review.tasks` set to `final`, the run is reviewed once on its way to the gate. A halted
+// run goes to the gate without it, and so does a run that approved nothing: the gate ends it
+// blocked whatever a review says. A review made at an older head does not count; it is asked
+// for again. Nothing is sent back to a worker from it: its findings go to the gate and the
+// pull request.
+function finalReviewAction(runDir, c, action) {
+  if (c.profile.review.tasks !== 'final' || !isGate(action)) return action;
+  const run = loadRun(runDir);
+  const head = approvedHead(run);
+  if (run.halt || head === run.base_commit || finalReviewAt(runDir, head)) return action;
+  const packet = buildFinalReviewPacket(runDir);
+  return dispatchForReply(runDir, 'reviewer', c.profile.models.strong, packet, null, null, 'reviewer-final.json', ['record', 'review', '--final']);
 }
 
 function finalStep(runDir, c, t, parked) {

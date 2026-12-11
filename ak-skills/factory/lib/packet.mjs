@@ -68,8 +68,10 @@ function specSection(runDir, task) {
 }
 
 function checksSection(runDir, taskId, attempt) {
-  const lines = taskCheckCommands(runDir, taskId, attempt).map((c) => `- ${c.id}: ${c.command === null ? '(unknown checker)' : c.command}`);
-  return section('Checks', lines.length ? fence(lines.join('\n')) : 'None.');
+  const lines = taskCheckCommands(runDir, taskId, attempt).map((c) => `- ${c.id} (time limit ${c.timeout_s}s): ${c.command === null ? '(unknown checker)' : c.command}`);
+  if (!lines.length) return section('Checks', 'None.');
+  const note = 'The commands run after the report is written. Each is stopped at its time limit, and a check stopped that way counts as failed.';
+  return section('Checks', `${fence(lines.join('\n'))}\n\n${note}`);
 }
 
 function workingTree(run, extra) {
@@ -111,13 +113,24 @@ function factsFor(runDir, task) {
   return parts;
 }
 
+// What follows a failed attempt, as `taskAction` in next.mjs decides it.
+function afterFailure(n, top) {
+  if (n < top) return 'If this attempt fails, another attempt follows on a higher rung, the top rung at once if it fails the same way twice running.';
+  return 'This is the top rung. If this attempt fails, the task goes to a decider, who may give one more attempt, correct the plan, park the task, or halt the run.';
+}
+
 export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) {
   const { run, profile, task } = context(runDir, taskId);
   const n = rung ?? task.start ?? 1;
   const model = Number.isInteger(n) ? profile.ladder[n - 1] : undefined;
   if (!model) throw new Error(`rung ${n} is not on the ladder (${profile.ladder.join(', ')})`);
   const retry = attempt > 1;
-  const rungLines = [model];
+  const top = profile.ladder.length;
+  const rungLines = [
+    model, '',
+    `Attempt ${attempt}. Rung ${n} of ${top} on the ladder (${profile.ladder.join(', ')}).`,
+    afterFailure(n, top),
+  ];
   if (retry) rungLines.push('', 'Uncommitted work from the previous attempt is in the tree. Build on it.');
   if (note) rungLines.push('', note);
   const earlier = retry ? earlierAttempts(runDir, taskId, attempt) : null;
@@ -181,6 +194,82 @@ export function buildReviewPacket(runDir, taskId, attempt) {
     section('Return', `Return JSON in this shape:\n\n${fence(REVIEW)}`),
   ];
   const path = join(runDir, 'tasks', taskId, `review-packet-${attempt}.md`);
+  writeTextAtomic(path, assemble(parts));
+  return path;
+}
+
+// ---- Review of the whole change ----
+
+// The most of the run's diff the final review packet carries. Past it, whole files are left out
+// and listed, so the reviewer opens them in the worktree rather than reading half a file.
+export const FINAL_DIFF_LIMIT = 256 * 1024;
+
+// The diff of `files` against `since`, as many whole files as fit in `limit` bytes, in order.
+// A file that does not fit is left out and a later, smaller one may still go in.
+function cappedDiff(ctx, files, since, limit) {
+  const whole = diffOf(ctx, files, since);
+  if (Buffer.byteLength(whole) <= limit) return { diff: whole, left: [] };
+  let used = 0;
+  const kept = [];
+  const left = [];
+  for (const f of files) {
+    const d = diffOf(ctx, [f], since);
+    const size = Buffer.byteLength(d);
+    if (used + size <= limit) { kept.push(d); used += size; } else left.push(f);
+  }
+  return { diff: kept.join(''), left };
+}
+
+function lastFinalRound(runDir) {
+  const last = numbered(join(runDir, 'final'), /^round-(\d+)\.json$/).at(-1);
+  return last ? { n: last.n, round: readJson(join(runDir, 'final', last.f)) } : null;
+}
+
+// What a person or the reviewer needs of a final round: each check's id, result and reason, and
+// the questions checks left for a person.
+function roundSummary(n, round) {
+  const slim = (r) => ({ id: r?.id, result: r?.result, reason: r?.reason ?? null });
+  return json({
+    round: n, verdict: round.verdict,
+    results: (round.results ?? []).map(slim),
+    standing: (round.standing ?? []).map(slim),
+    questions: round.questions ?? [],
+  });
+}
+
+// The packet for the one review of everything the run changed, when tasks are not reviewed one
+// by one. Every task is finished and the worktree is clean, so the diff from the base commit to
+// the worktree is the run's whole change.
+export function buildFinalReviewPacket(runDir) {
+  const run = loadRun(runDir);
+  if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
+  const ctx = auditCtx(run);
+  const at = (f) => join(runDir, f);
+  const tasks = loadTasks(runDir).tasks.map((t) => ({
+    id: t.id, title: t.title, role: t.role ?? 'build', touches: t.touches ?? [], cites: t.cites ?? [],
+    state: readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state ?? 'pending',
+  }));
+  const files = changedFiles(ctx, run.base_commit);
+  const { diff, left } = cappedDiff(ctx, files, run.base_commit, FINAL_DIFF_LIMIT);
+  const round = lastFinalRound(runDir);
+  const outstandingPath = at('final/outstanding.json');
+  const outstanding = existsSync(outstandingPath) ? readFileSync(outstandingPath, 'utf8') : null;
+  const diffBody = [
+    diff.trim() ? fence(diff, 'diff') : 'No changes since the base commit.',
+    left.length ? `The diff is larger than ${FINAL_DIFF_LIMIT} bytes. These files are left out; open them in the worktree:\n\n${dataPaths(left)}` : '',
+  ].filter(Boolean).join('\n\n');
+  const parts = [
+    `${DATA_NOTE}\n`,
+    section('Review of the whole change', 'Every task of this run is finished. The tasks were not reviewed one by one. This is the one review of the whole change the run made, from the base commit to the approved head.'),
+    workingTree(run, [`- Approved head: ${approvedHead(run)}`]),
+    section('Read', bullets([at('spec.md'), at('scenarios.json'), ...(existsSync(at('design.md')) ? [at('design.md')] : [])])),
+    section('Tasks', json(tasks)),
+    section('Diff', diffBody),
+    section('Final round', round ? roundSummary(round.n, round.round ?? {}) : 'No final round has run.'),
+    section('Outstanding', outstanding === null ? 'None.' : fence(outstanding, 'json')),
+    section('Return', `Return JSON in this shape. A finding's \`cites\` is an R-, A- or S- id, or a task id.\n\n${fence(REVIEW)}`),
+  ];
+  const path = at('final/review-packet.md');
   writeTextAtomic(path, assemble(parts));
   return path;
 }

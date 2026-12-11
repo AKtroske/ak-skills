@@ -77,11 +77,37 @@ settings. The run's guard is a seatbelt, not a sandbox: see [factory guard](#fac
 A run that ended blocked carries on, once its cause is fixed, with
 `factory next --run <run-id> --resume` (or ask `/factory-run` to resume it).
 
+A checker's exit code is its result: 0 passes, 75 means the check could not run (blocked), 76
+means it ran, found nothing it can call broken, and found something only a person can rule on (a
+question), and anything else fails. A question is not run again and does not fail its task: the
+task is still approved and its work kept. But the scenario or standing check is not counted, so the run
+ends **needs-human**, and the pull request body shows the question with the last lines of the
+check's log. Nothing in Factory answers the question or resumes the run afterwards: a person
+rules, and re-runs the check or starts a new run. A red-first test that exits 76 before its build
+exists fails the task, because a question is not a red test.
+
 Each task lists the paths it may change (`touches`), and a change outside them fails the attempt.
 When the plan gave a task the wrong paths, the worker says which ones it needs, the decider
 confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
+
+### When tasks are reviewed
+
+`review.tasks` in the profile says when the reviewer (on the strong model) reads the code:
+
+- `"every"` (the default): each attempt whose checks pass is reviewed, and `factory commit`
+  refuses a task without an approving review of the checked tree. A review that asks for changes
+  sends the task back to a worker.
+- `"final"`: tasks are not reviewed one by one. An attempt whose checks pass is committed at
+  once. When every task is finished and the final pass is done, the reviewer reads the run's whole
+  change once, from the base commit to the head, before the gate.
+
+`"final"` makes one review in place of one per attempt, so it costs less. The cost is that a review
+finding is not sent back to a worker: a request for changes or a question ends the run
+**needs-human**, with the findings in the pull request body. A run is **verified** in this mode
+only with an approving review of the head commit. A run that stops at a halt goes to the gate
+without the review.
 
 ### Limits
 

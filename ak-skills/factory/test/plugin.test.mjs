@@ -189,6 +189,19 @@ test('the reviewer reads earlier findings from its packet and has a rule for che
   assert.match(body, /`role` is `check`, a `red` result is the expected outcome/);
 });
 
+test('the reviewer has a section for the review of the whole change', () => {
+  const { body } = parseAgent('reviewer');
+  assert.match(body, /^## A review of the whole change$/m);
+  for (const what of ['Code that nothing calls', 'A test weakened so that it passes', 'Behaviour the spec states that no task built', 'Tasks that contradict each other']) assert.ok(body.includes(what), what);
+  assert.match(body, /Make each finding stand on its own/);
+});
+
+test('the planner and the spec skill let the agent look itself and start searchers when the answer is spread out', () => {
+  assert.match(parseAgent('planner').body, /Look yourself when a few lookups answer a question\. Start `ak-skills:searcher` agents/);
+  assert.match(parseAgent('planner').body, /could not answer yourself or with your own searchers/);
+  assert.match(readSkill('factory-spec').text, /Look yourself when a few lookups will answer it\. Start `ak-skills:searcher` agents/);
+});
+
 test('the planner no longer works around the context command, and ties needs to needs-input', () => {
   const { body } = parseAgent('planner');
   assert.ok(!/no shell/i.test(body));
@@ -287,13 +300,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.1.0', () => {
+test('plugin.json and marketplace.json agree on version 1.2.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.1.0');
-  assert.equal(market.metadata.version, '1.1.0');
-  assert.equal(entry.version, '1.1.0');
+  assert.equal(plugin.version, '1.2.0');
+  assert.equal(market.metadata.version, '1.2.0');
+  assert.equal(entry.version, '1.2.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);

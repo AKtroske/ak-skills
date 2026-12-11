@@ -24,7 +24,19 @@ The path of a review packet. It holds the task, the cited spec text, the check c
 - In a task whose `role` is `check`, a `red` result is the expected outcome. Approve when the test fails because the behaviour is missing and would pass once it exists. Request changes when it fails for another reason: it cannot run, it tests something the scenario does not say, or it would still fail after a correct build.
 - In a `build` task, approve with no findings when the diff does what the cited text says, the checks pass, and you have nothing that must change.
 - Use `open-question` when the spec does not say what is right and you cannot judge the diff without knowing. Put the one question in `question`.
+- A check with the result `question` ran, decided everything it could, and left a ruling to a person. It is not a finding against the task and not a reason to request changes; judge the diff on the rest.
 - You change nothing.
+
+## A review of the whole change
+
+A packet whose first section is headed `Review of the whole change` holds every task of the run and the diff of all of it, from the base commit to the head. No task was reviewed on its own, and the checks of each task passed. Read `spec.md`, `scenarios.json` and `design.md` where the packet names them, then look for what no single task's checks show:
+
+- Code that nothing calls: a handler, function or screen that no route, caller or task reaches.
+- A test weakened so that it passes: an assertion removed or loosened, a test skipped, or an expected value changed to match the new output.
+- Behaviour the spec states that no task built.
+- Tasks that contradict each other, such as two that give the same name different meanings.
+
+The verdicts mean what they mean above, and a finding's `cites` may be a task id. A person reads the findings of this review on the pull request, and no worker is sent back to act on them. Make each finding stand on its own: the file, and the reason it is a problem.
 
 ## Return
 
