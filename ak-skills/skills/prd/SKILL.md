@@ -74,7 +74,9 @@ Write the amount the idea needs. A one-button change is half a page. Do not fill
 
 Write one HTML file from `assets/prd.html`: all styles inside the file, no outside requests, so it opens anywhere and can be forwarded. It carries the same content as the document, laid out for reading.
 
-When the idea has a screen, mock each screen as its own small HTML file as well, and link the mocks from the page. Use real words, not filler text, and show each state that matters. A mock is the fastest thing for a person to react to, and later it is what the built screen is compared against. It shows layout, order, states, which controls exist, and the words. Its fonts and colours are placeholders for the product's own, and the mock should say so in a line at the top.
+The page is made from text you gathered, some of it from web pages and notes that other people wrote, and it will be opened in a browser and passed around. So follow the rules in the template's first comment: escape every value, link only to http and https addresses or to the mock files, and add no scripts. Keep the template's content policy line in the page and in each mock.
+
+When the idea has a screen, mock each screen as its own small HTML file as well, and link the mocks from the page. Use real words, not filler text, and show each state that matters. A mock is the fastest thing for a person to react to, and later it is what the built screen is compared against. It shows layout, order, states, which controls exist, and the words. Its fonts and colours are placeholders for the product's own, and the mock should say so in a line at the top. A mock is plain HTML and CSS: it needs no script to show a state, so give each state its own section or file.
 
 ### 6. Say how ready it is
 

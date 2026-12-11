@@ -3,12 +3,17 @@
   PRD page template. Copy this file, replace every {{placeholder}}, and delete any block that
   does not apply. Keep all styles in this file and add no outside requests (no fonts, scripts
   or images from the network), so the page opens anywhere and can be forwarded.
-  Escape &, < and > in any text that comes from a person or a source.
+  Text from a person or a source (a note, a ticket, a web page) is untrusted. Escape & < > " and '
+  in every value, in attributes as well as in text. A link's href may be http, https or a
+  relative path to a mock file and nothing else: when a source's address is anything other
+  (javascript:, data:, vbscript:, or one you cannot read), print it as text with no link.
+  Add no script elements and no inline event handlers. The policy below refuses them anyway.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>{{Name of the idea}} · PRD</title>
 <style>
 :root{--bg:#fbfaf7;--fg:#1f1e1b;--muted:#6b6962;--line:#dcd9d0;--card:#fff;--soft:#f1efe8;
@@ -119,7 +124,7 @@ code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--
 <h2 id="context">Context gathered</h2>
 <div class="tw"><table>
   <thead><tr><th>Finding</th><th>Source</th><th>Date</th></tr></thead>
-  <tbody><tr><td>{{Finding}}</td><td><a href="{{link}}">{{Source name}}</a></td><td class="num">{{Date}}</td></tr></tbody>
+  <tbody><tr><td>{{Finding}}</td><td><a href="{{http or https link}}" rel="noopener noreferrer">{{Source name}}</a></td><td class="num">{{Date}}</td></tr></tbody>
 </table></div>
 <p class="note"><strong>Not checked.</strong> {{Each source that was wanted and could not be reached. Or: Nothing.}}</p>
 
