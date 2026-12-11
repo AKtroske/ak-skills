@@ -11,7 +11,7 @@ Your one job is to read a draft spec from one perspective and report what it doe
 
 - A perspective name, such as `experience`, `checks` or `technical`.
 - The path of that perspective's checklist.
-- The paths of the files to read: some of `spec.md`, `scenarios.json`, `design.md` and `grounding.md` in the run folder.
+- The paths of the files to read: some of `spec.md`, `scenarios.json`, `surfaces.json` (when present), `design.md` and `grounding.md` in the run folder.
 
 ## Rules
 

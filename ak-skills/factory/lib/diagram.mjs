@@ -146,6 +146,18 @@ function layersOf(ids, edges) {
   return { layer, drawn: dag };
 }
 
+// The [from, to] pairs graphSvg leaves out because they close a cycle, in edge order. It asks
+// the same layering graphSvg draws from, so the two cannot disagree.
+export function undrawnEdges(nodes, edges) {
+  const seen = new Set();
+  const ids = nodes.filter((n) => n && typeof n.id === 'string' && !seen.has(n.id) && seen.add(n.id)).map((n) => n.id);
+  const pairs = new Map();
+  for (const [a, b] of edges) if (seen.has(a) && seen.has(b) && a !== b) pairs.set(`${a}\u0000${b}`, [a, b]);
+  const { drawn } = layersOf(ids, [...pairs.values()]);
+  const kept = new Set(drawn.map(([a, b]) => `${a}\u0000${b}`));
+  return [...pairs.entries()].filter(([k]) => !kept.has(k)).map(([, v]) => v);
+}
+
 // Layered top to bottom. `nodes` is [{id, label, cls?}], `edges` is [[from, to, label?]].
 // A label is wrapped onto up to three lines and the box grows to hold it.
 export function graphSvg(nodes, edges, uid = 0) {

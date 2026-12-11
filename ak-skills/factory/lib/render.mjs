@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
-import { esc, graphSvg } from './diagram.mjs';
+import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
 import { SUMMARY_HEADING, PROBLEM_HEADING } from './spec.mjs';
 
@@ -70,6 +70,16 @@ details>summary{cursor:pointer;font-weight:600;padding:4px 0}
 .sc .gl{margin:1px 0 1px 16px}
 .kw{color:var(--mod-s);font-weight:600}
 .sc .chk{margin:6px 0 0 16px;color:var(--muted)}
+.mk{font-size:12px;white-space:nowrap}
+.mk.odd{font-style:italic}
+.gap{white-space:nowrap}
+.sf{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:4px 18px 14px;margin:18px 0}
+.sf>h3{margin:12px 0 4px;font-size:18px}
+.sf .reqs{font-size:14px;color:var(--muted)}
+.sf th[scope=row]{font-weight:600;color:var(--fg);font-size:14px;min-width:140px}
+.sf th[scope=row] .muted{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.muted{color:var(--muted)}
+.sf td .muted{display:block;font-size:13px}
 .fl{margin:0;padding-left:18px;font-size:13px}
 details.mini{margin:0}
 details.mini>summary{font-weight:400;font-size:13px}
@@ -163,8 +173,109 @@ function gherkin(sc, anchor) {
   const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))}${sc.kind ? ` <span class="tag">${esc(sc.kind)}</span>` : ''}</div>`;
   const step = (word, items) => items.map((t, i) => `<div class="gl"><span class="kw">${i === 0 ? word : 'And'}</span> ${esc(t)}</div>`).join('');
   const c = sc.check && typeof sc.check === 'object' ? [sc.check.checker, sc.check.ref].filter(Boolean).map(str).join(': ') : '';
-  const chk = c ? `<div class="chk"><span class="kw">Check:</span> <code>${esc(c)}</code></div>` : '';
+  const chk = c ? `<details class="mini chk"><summary>For the builder</summary><div><span class="kw">Check:</span> <code>${esc(c)}</code></div></details>` : '';
   return `<div class="sc"${anchor ? ` id="${anchor}"` : ''}>${head}${step('Given', arr(sc.given))}${step('When', arr(sc.when))}${step('Then', arr(sc.then))}${chk}</div>`;
+}
+
+// ---- surfaces ----
+
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const objs = (v) => (Array.isArray(v) ? v.filter(isObj) : []);
+
+// What the page reads from surfaces.json. Tolerant: the checks, not the page, refuse a bad file.
+function surfacesFrom(data) {
+  if (!data || data.broken || !Array.isArray(data.value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const sf of data.value.filter(isObj)) {
+    const name = str(sf.name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const states = objs(sf.states).filter((x) => str(x.name)).map((x) => ({ name: str(x.name), when: str(x.when), shows: str(x.shows) }));
+    const actions = (Array.isArray(sf.actions) ? sf.actions : []).map(str).filter(Boolean);
+    const notPossible = objs(sf.not_possible).map((x) => ({ state: str(x.state), action: str(x.action), why: str(x.why) }));
+    out.push({ name, kind: str(sf.kind), states, actions: [...new Set(actions)], notPossible });
+  }
+  return out;
+}
+
+const isHappy = (sc) => sc.kind === 'happy';
+const kindMark = (sc) => (isHappy(sc)
+  ? '<span class="mk" title="happy path">✔ happy</span>'
+  : `<span class="mk odd" title="not the happy path">▲ ${esc(str(sc.kind) || 'other')}</span>`);
+
+// One scenario inside a surface block: the state it starts in leads, builder data is left out.
+function surfaceGherkin(sc, anchor, sf) {
+  const idText = str(sc.id);
+  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))} ${kindMark(sc)}</div>`;
+  const line = (word, t) => `<div class="gl"><span class="kw">${word}</span> ${esc(t)}</div>`;
+  const steps = (word, items) => items.map((t, i) => line(i === 0 ? word : 'And', t)).join('');
+  const given = arr(sc.given);
+  const ui = sf.kind === 'ui';
+  const isNow = (v) => (ui ? `${sf.name} is now "${v}"` : `the state is now "${v}"`);
+  const lead = str(sc.state) ? [line('Given', ui ? `${sf.name} is "${str(sc.state)}"` : `the state is "${str(sc.state)}"`), ...given.map((t) => line('And', t))].join('') : steps('Given', given);
+  const next = str(sc.next) ? line('And', isNow(str(sc.next))) : '';
+  const then = arr(sc.then);
+  const end = then.length ? steps('Then', then) + next : (next ? line('Then', isNow(str(sc.next))) : '');
+  return `<div class="sc"${anchor ? ` id="${anchor}"` : ''}>${head}${lead}${steps('When', arr(sc.when))}${end}</div>`;
+}
+
+function surfaceBlock(sf, n, mine, ctx) {
+  const { anchors, linkable, counter } = ctx;
+  const link = (sc) => (anchors.get(sc) ? `<a href="#${anchors.get(sc)}">${esc(str(sc.id))}</a>` : esc(str(sc.id)));
+  const reqIds = [];
+  for (const sc of mine) for (const c of (Array.isArray(sc.covers) ? sc.covers : []).map(str)) if (ctx.reqIds.has(c) && !reqIds.includes(c)) reqIds.push(c);
+  const reqLinks = reqIds.map((c) => (linkable.has(c) ? `<a href="#${c}">${esc(c)}</a>` : esc(c))).join(', ');
+  const head = `<h3>${esc(sf.name)} <span class="tag">${esc(sf.kind || 'other')}</span></h3>${reqLinks ? `<p class="reqs">Covers ${reqLinks}</p>` : ''}`;
+
+  // State diagram: one edge per distinct state -> next, labelled with the action.
+  const edges = new Map();
+  for (const sc of mine) {
+    const a = str(sc.state); const b = str(sc.next);
+    if (!a || !b || a === b) continue;
+    const key = `${a}\u0000${b}`;
+    const e = edges.get(key) ?? [a, b, []];
+    if (str(sc.action) && !e[2].includes(str(sc.action))) e[2].push(str(sc.action));
+    edges.set(key, e);
+  }
+  let diagram = '';
+  if (edges.size) {
+    // Every declared state is a box, then any state the scenarios name that is not declared.
+    const names = [...new Set([...sf.states.map((x) => x.name), ...[...edges.values()].flatMap(([a, b]) => [a, b])])];
+    const nodes = names.map((x) => ({ id: x, label: x, cls: 'mod' }));
+    const list = [...edges.values()].map(([a, b, acts]) => [a, b, acts.join(', ')]);
+    const svg = graphSvg(nodes, list, counter.n++).replace('aria-label="Dependency graph"', 'aria-label="State diagram"');
+    const dropped = new Set(undrawnEdges(nodes, list).map(([a, b]) => `${a}\u0000${b}`));
+    const lost = list.filter(([a, b]) => dropped.has(`${a}\u0000${b}`));
+    const also = lost.length ? `<div class="muted"><div>Also:</div>${lost.map(([a, b, acts]) => `<div>${esc(a)} → ${esc(b)}${acts ? ` on ${esc(acts)}` : ''}</div>`).join('')}</div>` : '';
+    diagram = `<figure>${svg}</figure>${also}`;
+  }
+
+  // Coverage grid.
+  const cellOf = (st, ac) => {
+    const here = mine.filter((sc) => str(sc.state) === st.name && str(sc.action) === ac);
+    if (here.length) return `<td>${here.map((sc) => `${link(sc)} ${kindMark(sc)}`).join('<br>')}</td>`;
+    const np = sf.notPossible.find((x) => x.state === st.name && x.action === ac);
+    if (np) return `<td><span class="muted">Not possible${np.why ? `: ${esc(np.why)}` : ''}</span></td>`;
+    return '<td><span class="tag blocks gap">⚠ No scenario</span></td>';
+  };
+  const rows = sf.states.map((st) => `<tr><th scope="row">${esc(st.name)}${st.when ? `<span class="muted">${esc(st.when)}</span>` : ''}${st.shows ? `<span class="muted">Shows: ${esc(st.shows)}</span>` : ''}</th>${sf.actions.map((ac) => cellOf(st, ac)).join('')}</tr>`).join('');
+  const grid = `<div class="tw"><table><thead><tr><th>State</th>${sf.actions.map((a) => `<th>${esc(a)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+
+  // Scenarios, grouped by action.
+  const actions = [...sf.actions];
+  for (const sc of mine) if (!actions.includes(str(sc.action))) actions.push(str(sc.action));
+  const groups = actions.map((ac) => {
+    const these = mine.filter((sc) => str(sc.action) === ac);
+    if (!these.length) return '';
+    return `<h4>${esc(ac || 'No action named')}</h4>${these.map((sc) => surfaceGherkin(sc, anchors.get(sc), sf)).join('')}`;
+  }).join('');
+
+  const builder = fold(`surf-${n}-checks`, 'How each is checked (for the builder)', table(['Scenario', 'Checker', 'Ref', 'Red first'], mine.map((sc) => {
+    const c = isObj(sc.check) ? sc.check : {};
+    return [td(sc.id), td(c.checker), td(c.ref), td(sc.red_first === true ? 'yes' : sc.red_first === false ? 'no' : '')];
+  })));
+  return `<article class="sf" id="surf-${n}">${head}${diagram}${grid}<h4>Scenarios, by action</h4>${groups || '<p class="note">No scenario is on this surface yet.</p>'}${builder}</article>`;
 }
 
 // ---- gaps ----
@@ -334,6 +445,11 @@ export function renderPage(runDir) {
     if (!covers.length) loose.push(sc);
     for (const c of covers) under.get(c).push(sc);
   }
+  const surfaces = scen && !scen.broken ? surfacesFrom(readData(runDir, 'surfaces.json')) : [];
+  const surfaceOf = new Map(surfaces.map((sf) => [sf.name, sf]));
+  const onSurface = (sc) => typeof sc.surface === 'string' && surfaceOf.has(sc.surface);
+  const linkable = new Set();
+  for (const r of reqs) if (SAFE_ID.test(r.id)) linkable.add(r.id);
   const usedIds = new Set();
   const anchorFor = (sc, reqId) => {
     const id = str(sc.id);
@@ -345,27 +461,42 @@ export function renderPage(runDir) {
     return a;
   };
 
+  // A scenario on a surface is shown in full once, in its surface block; everywhere else it is a link.
+  const surfAnchors = new Map();
+  for (const sc of scenarios) if (onSurface(sc)) surfAnchors.set(sc, anchorFor(sc, 'surface'));
+  const surfaceHtml = surfaces.map((sf, i) => ({ sf, i })).map(({ sf, i }) => {
+    const mine = scenarios.filter((sc) => onSurface(sc) && sc.surface === sf.name);
+    return surfaceBlock(sf, i + 1, mine, { anchors: surfAnchors, linkable, reqIds, counter });
+  });
+  const surfaceSection = surfaces.length ? section('surfaces', 'Behaviour by surface', surfaceHtml.join('\n')) : '';
+
   const cards = [];
   const glance = [];
   const cardIds = new Set();
   for (const r of reqs) {
-    const mine = under.get(r.id);
+    const all = under.get(r.id);
+    const mine = all.filter((sc) => !onSurface(sc));
+    const surfaced = all.filter(onSurface);
     const rendered = mine.map((sc) => { const a = anchorFor(sc, r.id); return { sc, a, html: gherkin(sc, a) }; });
+    const sLink = (sc) => (surfAnchors.get(sc) ? `<a href="#${surfAnchors.get(sc)}">${esc(str(sc.id))}</a>` : esc(str(sc.id)));
+    const bySurface = [...new Set(surfaced.map((sc) => sc.surface))].map((name) => `${surfaced.filter((sc) => sc.surface === name).map(sLink).join(', ')} in ${esc(name)}`);
+    const surfLine = bySurface.length ? `<p>${rendered.length ? 'Also' : 'Scenarios'}: ${bySurface.join('; ')}</p>` : '';
     const own = !cardIds.has(r.id) && SAFE_ID.test(r.id);
     if (own) cardIds.add(r.id);
-    const scBlock = rendered.length
+    const scBlock = (rendered.length
       ? `<details class="scn"><summary>Scenarios (${rendered.length})</summary>${rendered.map((x) => x.html).join('')}</details>`
-      : '<p class="note">No scenario covers this requirement.</p>';
+      : surfaced.length ? '' : '<p class="note">No scenario covers this requirement.</p>') + surfLine;
     cards.push(`<article class="req"${own ? ` id="${r.id}"` : ''}><h3>${esc(`${r.id} ${r.title}`.trim())}</h3>${mdToHtml(r.body, counter, { lead: true, ids: false })}${scBlock}</article>`);
-    const links = rendered.map((x) => (x.a ? `<a href="#${x.a}">${esc(str(x.sc.id))}</a>` : esc(str(x.sc.id)))).join(', ');
+    const links = [...rendered.map((x) => (x.a ? `<a href="#${x.a}">${esc(str(x.sc.id))}</a>` : esc(str(x.sc.id)))), ...surfaced.map(sLink)].join(', ');
     glance.push([`<td class="k">${own ? `<a href="#${r.id}">${esc(r.id)}</a>` : esc(r.id)}</td>`, td(r.title), td(r.summary), `<td>${links}</td>`]);
   }
 
   let otherScen = '';
   if (scen?.broken) otherScen = fold('other-scenarios', 'Scenarios', brokenLine(scen.broken));
-  else if (loose.length) {
-    const t = loose.length === scenarios.length ? 'Scenarios' : 'Other scenarios';
-    otherScen = fold('other-scenarios', `${t} (${loose.length})`, loose.map((sc) => gherkin(sc, anchorFor(sc, 'other'))).join(''));
+  else if (loose.filter((sc) => !onSurface(sc)).length) {
+    const looseHere = loose.filter((sc) => !onSurface(sc));
+    const t = looseHere.length === scenarios.length ? 'Scenarios' : 'Other scenarios';
+    otherScen = fold('other-scenarios', `${t} (${looseHere.length})`, looseHere.map((sc) => gherkin(sc, anchorFor(sc, 'other'))).join(''));
   }
 
   const gaps = gapsData(runDir);
@@ -383,6 +514,7 @@ export function renderPage(runDir) {
   const parts = [
     needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, assumed: gaps.assumed.length }),
     reqs.length ? section('glance', 'Requirements at a glance', table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
+    surfaceSection,
     reqs.length ? section('requirements', 'Requirements', cards.join('\n')) : '',
     otherScen ? `<section id="scenarios">${otherScen}</section>` : '',
     reference ? `<section id="reference"><h2>Reference</h2>${reference}</section>` : '',
@@ -390,7 +522,7 @@ export function renderPage(runDir) {
 
   const navItems = [
     ['summary', 'Summary', hasSummary], ['problem', 'Problem', hasProblem],
-    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['requirements', 'Requirements', reqs.length > 0],
+    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['surfaces', 'Behaviour', Boolean(surfaceSection)], ['requirements', 'Requirements', reqs.length > 0],
     ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['assumptions', 'Assumptions', Boolean(assumptions)],
     ['gaps', 'Other gaps', Boolean(gapsOther)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
   ];

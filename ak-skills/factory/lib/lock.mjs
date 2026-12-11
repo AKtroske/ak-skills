@@ -18,7 +18,7 @@ export class LockRefused extends Error {
   }
 }
 
-const LOCKED_FILES = ['spec.md', 'scenarios.json', 'design.md'];
+const LOCKED_FILES = ['spec.md', 'scenarios.json', 'design.md', 'surfaces.json'];
 
 export function lockRun(runDir, profile, { relock = false } = {}) {
   const run = loadRun(runDir);

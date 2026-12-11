@@ -126,6 +126,18 @@ to format 2 only.
   3 heading appears inside a requirement.
 - Each scenario in `scenarios.json` has `covers`, a non-empty array of the requirement ids it
   proves, and every requirement is covered by at least one scenario.
+- `surfaces.json` is optional: use it when the work has something a person or caller touches (a card,
+  a page, an endpoint, a job); a refactor or a doc change has none. It is an array of surfaces, each
+  with a unique `name`, a `kind` (`ui`, `api`, `job` or `other`), `states` (each a unique `name`, a
+  one-sentence `when`, and an optional `shows`), `actions`, and an optional `not_possible` list of
+  `{state, action, why}`. A scenario joins a surface with `surface`, `state`, `action` and, when the
+  state changes, `next`. The approval page shows one block per surface: a state diagram, a grid of
+  state by action (a cell with neither a scenario nor a `not_possible` entry shows as a gap), and the
+  scenarios grouped by action; checker, ref and red-first sit in a fold for the builder. The findings
+  are `surfaces-invalid`, `surface-duplicate`, `scenario-surface-unknown`, `scenario-surface-incomplete`,
+  `scenario-state-unknown`, `scenario-action-unknown`, `scenario-not-possible`,
+  `surface-no-happy-path`, `surface-no-unhappy-path`, `surface-state-unused` and
+  `surface-action-unused`. `surfaces.json` is locked with the spec.
 - `design.md` holds a diagram. Each `## A-n` section opens with one to three plain sentences, then
   its `Serves:` and `Files:` lines, then a `#### Detail` heading for the exact formats; the
   approval page folds what is under `#### Detail`.
