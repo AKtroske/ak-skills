@@ -1,6 +1,8 @@
 # PRD template
 
-Keep the headings and their order, so a reader, or a tool that reads the PRD later, finds things in the same place every time. Write "None" under a heading that does not apply.
+Keep the heading names and their order, so a reader, or a tool that reads the PRD later, finds things by name every time.
+
+Four sections are always present: **Summary**, **Behaviours**, **How we will know it worked**, and **Context gathered** (which may be one "Not checked" line). **Out of scope** and **Open questions** are present whenever there is anything to put in them. Leave out every other section that has nothing to say; do not write a heading with "None" under it. A small change is usually the always-present sections and nothing else.
 
 ```markdown
 # <Name of the idea>
@@ -10,7 +12,7 @@ Keep the headings and their order, so a reader, or a tool that reads the PRD lat
 
 ## Summary
 
-<Three or four sentences: what changes, for whom, and why now. A reader who stops here
+<Two to four sentences: what changes, for whom, and why now. A reader who stops here
 should know what is being asked for.>
 
 ## Problem
@@ -18,7 +20,7 @@ should know what is being asked for.>
 <What is wrong or missing today, in the user's terms, and what people do instead.>
 
 **Evidence:** <what shows this is real: requests, numbers, quotes. Each with its source.
-Write "None found" if it rests on judgment alone.>
+When it rests on judgment alone, say so in one line.>
 
 ## Who it is for
 
@@ -51,8 +53,8 @@ applies, and what the person sees in it.>
 
 ## Design
 
-<For each screen: what it is for, what is on it in order, and the mock file that shows it.
-Write "No screen" for an idea without one.>
+<For each screen: one line on what it is for, and the mock file that shows it. Leave this
+section out for an idea without a screen.>
 
 ## How we will know it worked
 
@@ -64,11 +66,12 @@ identifies a person unless the idea needs it.>
 ## Risks and sensitive areas
 
 <Money, signing in, personal data, changes to stored data, legal promises, anything that
-cannot be undone. For each: what could go wrong and what limits it. "None" is a valid answer.>
+cannot be undone. For each: what could go wrong and what limits it, in a line or two.>
 
 ## Assumptions
 
-- <Each thing decided without the owner, marked as an assumption, with the reason.>
+- <R-n: the decision made without the owner, in a few words, and why. One line each. The
+  behaviour holds the detail.>
 
 ## Open questions
 
@@ -78,11 +81,13 @@ cannot be undone. For each: what could go wrong and what limits it. "None" is a 
 
 ## Context gathered
 
+<Only the findings that changed this PRD.>
+
 | Finding | Source | Date |
 |---|---|---|
 | ... | <link or path> | ... |
 
-**Not checked:** <each source that was wanted and could not be reached.>
+**Not checked:** <in one line, each source that was wanted and could not be reached.>
 
 ## Design reference
 
