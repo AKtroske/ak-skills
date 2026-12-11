@@ -60,6 +60,7 @@ Ground to cover. This is territory, not a list to read out:
 
 - who it is for, and what they do today instead
 - the problem, and the evidence that it is real
+- one time it happened: who it was, what they were trying to do, and how it went
 - what a person can do afterwards that they cannot do now
 - what is out of scope, and what would make this a failure even if it works as written
 - the states of each screen or flow: first use, empty, loading, error, no permission, a very large amount of data
@@ -76,6 +77,8 @@ Stop asking when you could write every behaviour without guessing. If the person
 
 Use `references/prd-template.md`. What matters most in it:
 
+- **The problem statement comes first and has no solution in it.** It says who has the problem, what is wrong for them today, and what it costs them. If the person cannot agree with it as written, nothing after it matters. Whoever builds this opens their own spec with your summary and this statement, so write both to be lifted as they stand.
+- **Use cases tell it as a story.** Each is a few sentences about one kind of person at one moment: what they do today, and what they do once this exists. They show why each behaviour is there, and they become the builder's first tests. Each names the behaviours it passes through, by id. Base a use case on something that happened when the person or a source gives you one, and say which. When you made it up to show the idea, label it an illustration and put no invented name, number or quote in it.
 - **Behaviours are numbered R-1, R-2 and so on.** Each says what a person can do and see, in plain words, and names no file, table or function. The builder decides how; the PRD fixes what. The numbers let tests and reviews point at one behaviour.
 - **Each behaviour lists its states**, because the states nobody wrote down are the ones that get built wrong.
 - **Out of scope is written down.** A builder with nobody to ask will otherwise build the obvious next thing too.
@@ -88,7 +91,7 @@ Use `references/prd-template.md`. What matters most in it:
 
 | The idea | The PRD |
 |---|---|
-| A small change: one screen or control, no money, sign-in, personal data or stored data involved | About half a page, 400 words at most. Only the sections the template marks as always present. |
+| A small change: one screen or control, no money, sign-in, personal data or stored data involved | About half a page, 500 words at most. Only the sections the template marks as always present: the problem in two sentences, one use case in two or three. |
 | A feature | What a person reads in ten minutes: about 1,500 words, rarely more than 2,000. |
 | More than that | Probably two ideas. Say so, write the first, and name the second in Out of scope. |
 
@@ -96,6 +99,7 @@ How to stay inside that:
 
 - Leave out a section that has nothing to say. An empty heading with "None" under it costs the reader a line and tells them nothing. The template says which few sections are always present.
 - The behaviours carry the weight. Most other sections are two or three lines.
+- A use case tells what happens. The rules stay in the behaviours it points to.
 - A behaviour holds the decision. The Assumptions list is an index of which decisions were yours: one line each, naming the behaviour, without describing it again.
 - The exact words on a screen live in the mock. Quote them in a behaviour only when the words themselves are the requirement.
 - Context gathered holds the findings that changed the PRD, usually three to seven. What you looked up and did not use is left out.
@@ -131,7 +135,7 @@ Then give the person four things: the page, the link, the state with its reason,
 Build from this PRD: <link or file>
 ```
 
-If they build with Factory, the line is `/factory-spec <the idea in one sentence>. PRD: <link or file>`.
+If they build with Factory, the line is `/factory-spec <the idea in one sentence>. PRD: <link or file>`. Factory's spec opens with a summary and the problem, and takes both from this PRD.
 
 Stop there. Starting a build, creating tickets and messaging other people are the person's call; do them only when asked.
 
@@ -139,6 +143,8 @@ Stop there. Starting a build, creating tickets and messaging other people are th
 
 Read the PRD once as the builder who has only this page:
 
+- Does the problem statement stand on its own, with no solution in it?
+- Does each use case point at its behaviours? Is there a behaviour no use case reaches? Then a use case is missing, or the behaviour is not needed.
 - Could you build every behaviour without asking a question?
 - Does each behaviour say what happens when things go wrong?
 - Is anything in it a guess that is not marked as one?
