@@ -9,6 +9,21 @@ Someone has an idea. When you are done they should hold a write-up that another 
 
 The idea usually arrives rough, often spoken. The person has not had time to check what already exists, what was decided before, or how others solve it. Do that reading for them, ask only what reading cannot answer, and then write it down.
 
+## How to write
+
+A person reads everything this skill produces in order to decide something: the findings, the questions, the PRD and the page. Write so they can decide quickly and trust what they read.
+
+- **Start from the top.** Say what changes for the person using the product, and why it matters to the business, before any part or detail. Open each section with its point, so a reader who stops after one sentence still has it.
+- **Use short, plain sentences.** One idea in each. Everyday words. When a term is needed, say what it means once and keep to that one word for it.
+- **Say only what is true.** Every statement is something the person told you, something a source says, or your own judgment, and the reader can tell which. Name the source. Give a number only when a source has it. Where you do not know, write that you do not know.
+- **Cut what does not help someone decide or build.** No warm-up, no repeating a point in new words, no stacked maybes. A list or a table when items are alike; a sentence when there is one point.
+
+The difference, on one line of a PRD:
+
+> **Hard to read:** This initiative will leverage a multi-channel dunning strategy to optimise involuntary churn recovery outcomes across the subscriber lifecycle.
+>
+> **Easy to read:** When a card fails, we retry it and tell the customer in the app and by email. Fewer people should lose their plan by accident.
+
 ## The steps
 
 Work through these in order. Say which step you are on in a few words. Do not explain the process.
@@ -112,4 +127,6 @@ Read the PRD once as the builder who has only this page:
 - Could you build every behaviour without asking a question?
 - Does each behaviour say what happens when things go wrong?
 - Is anything in it a guess that is not marked as one?
+- Could a sentence be shorter, or said in plainer words, without losing anything?
+- Does each section open with its point?
 - Does the state match the open questions?
