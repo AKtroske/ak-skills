@@ -400,15 +400,17 @@ function surfaceFindings(runDir, scenarios) {
 
 // ---- Format 2: the trace from the PRD to the spec ----
 
-// Runs started from a PRD hold prd.md; the spec agent traces each of its behaviours to the
-// requirements it became, or says why it was left out.
+// A run started from a document with behaviours holds source.md; the spec agent traces each
+// behaviour to the requirements it became, or says why it was left out. A document without
+// behaviours needs no trace.
 function prdFindings(runDir) {
-  const prdPath = join(runDir, 'prd.md');
+  const prdPath = join(runDir, 'source.md');
   if (!existsSync(prdPath)) return [];
   const behaviours = parsePrd(readFileSync(prdPath, 'utf8')).behaviours.map((b) => b.id);
+  if (!behaviours.length) return [];
   const tracePath = join(runDir, 'prd-trace.json');
   if (!existsSync(tracePath)) {
-    return [{ code: 'prd-trace-missing', id: null, message: 'prd.md exists but prd-trace.json does not; write it so each PRD behaviour names the requirements it became, or why it was left out' }];
+    return [{ code: 'prd-trace-missing', id: null, message: 'source.md has behaviours but prd-trace.json does not; write it so each PRD behaviour names the requirements it became, or why it was left out' }];
   }
   let trace;
   try { trace = JSON.parse(readFileSync(tracePath, 'utf8')); } catch (e) {
@@ -423,7 +425,7 @@ function prdFindings(runDir) {
   const known = new Set(behaviours);
   for (const [key, entry] of Object.entries(trace)) {
     if (!known.has(key)) {
-      findings.push({ code: 'prd-trace-unknown-behaviour', id: key, message: `prd-trace.json has an entry for ${key}, which is not a behaviour in prd.md` });
+      findings.push({ code: 'prd-trace-unknown-behaviour', id: key, message: `prd-trace.json has an entry for ${key}, which is not a behaviour in source.md` });
     }
     const problem = traceEntryProblem(entry);
     if (problem) {
@@ -435,7 +437,7 @@ function prdFindings(runDir) {
     }
   }
   for (const b of behaviours) {
-    if (!Object.hasOwn(trace, b)) findings.push({ code: 'prd-behaviour-untraced', id: b, message: `PRD behaviour ${b} has no entry in prd-trace.json; name the requirements it became, or why it was left out` });
+    if (!Object.hasOwn(trace, b)) findings.push({ code: 'prd-behaviour-untraced', id: b, message: `Behaviour ${b} of source.md has no entry in prd-trace.json; name the requirements it became, or why it was left out` });
   }
   return findings;
 }

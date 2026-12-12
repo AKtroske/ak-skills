@@ -140,32 +140,74 @@ export function parsePrd(input) {
   };
 }
 
-// ---- Reading a PRD source for `factory init --from` ----
+// ---- Reading a source for `factory init --from` ----
 
-// Reads and checks the PRD the owner pointed at. Throws one-line errors for each refusal.
-export function readPrdSource(from) {
-  if (typeof from !== 'string' || !from.trim()) throw new Error('--from needs the path of a PRD file or of a folder with prd.md');
-  const source = resolve(from);
-  if (!existsSync(source)) throw new Error(`--from ${from}: no such file or folder`);
-  let dir = null;
-  let file = source;
-  if (statSync(source).isDirectory()) {
-    dir = source;
-    file = join(source, 'prd.md');
-    if (!existsSync(file)) throw new Error(`--from ${from}: the folder has no prd.md`);
+export const DOC_EXTENSIONS = ['.md', '.markdown', '.txt'];
+export const MAX_DOCS = 20;
+const MAX_TITLE = 100;
+
+// A title for a document with no "# " heading: its first non-empty line, without markdown
+// marks, cut at a word boundary.
+export function firstLineTitle(text) {
+  const line = String(text).split(/\r?\n/).find((l) => l.trim()) ?? '';
+  let t = line.trim();
+  for (let prev = null; prev !== t;) { prev = t; t = t.replace(/^(?:[#>*-]+|\d+\.)\s*/, ''); }
+  t = t.replace(/^[*_`]+|[*_`]+$/g, '').trim();
+  if (t.length <= MAX_TITLE) return t;
+  const cut = t.slice(0, MAX_TITLE + 1);
+  const at = cut.lastIndexOf(' ');
+  return (at > 0 ? cut.slice(0, at) : cut.slice(0, MAX_TITLE)).trim();
+}
+
+// The title of a document: its "# " heading, else its first line.
+export function sourceTitle(text, parsed = parsePrd(text)) {
+  return parsed.title || firstLineTitle(text) || null;
+}
+
+// Text means no NUL byte. Returns the text, or null for a file that is not text.
+function readText(path) {
+  const buf = readFileSync(path);
+  return buf.includes(0) ? null : buf.toString('utf8');
+}
+
+// Text documents sit directly in the folder. Regular files only, each within the size limit.
+function folderDocs(dir) {
+  const out = [];
+  for (const name of readdirSync(dir).sort()) {
+    const p = join(dir, name);
+    const st = lstatSync(p);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_PRD_BYTES) continue;
+    if (!DOC_EXTENSIONS.includes(extname(name).toLowerCase())) continue;
+    const text = readText(p);
+    if (text === null || !text.trim()) continue;
+    out.push({ name, path: p, size: st.size, text });
+    if (out.length >= MAX_DOCS) break;
   }
-  if (!statSync(file).isFile()) throw new Error(`--from ${from}: not a file`);
-  if (statSync(file).size > MAX_PRD_BYTES) throw new Error(`--from ${from}: the file is larger than 1 MB`);
-  const text = readFileSync(file, 'utf8');
-  const parsed = parsePrd(text);
-  if (!parsed.behaviours.length) {
-    throw new Error(`--from ${from}: this does not look like a PRD: it has no "## Behaviours" section with a "### R-1" heading`);
+  return out;
+}
+
+// Reads the document or folder the owner pointed at. Any text is accepted: the spec agent
+// judges whether it is enough. Throws one-line errors for the few refusals.
+export function readSource(from) {
+  if (typeof from !== 'string' || !from.trim()) throw new Error('--from needs the path of a document or of a folder');
+  const path = resolve(from);
+  if (!existsSync(path)) throw new Error(`--from ${from}: no such file or folder`);
+  if (statSync(path).isDirectory()) {
+    const docs = folderDocs(path);
+    if (!docs.length) throw new Error(`--from ${from}: the folder has no .md or .txt file`);
+    const main = docs.find((d) => d.name.toLowerCase() === 'prd.md') ?? (docs.length === 1 ? docs[0] : null);
+    return { path, dir: path, main, docs: docs.filter((d) => d !== main), parsed: main ? parsePrd(main.text) : null };
   }
-  return { source, dir, file, text, parsed };
+  if (!statSync(path).isFile()) throw new Error(`--from ${from}: not a file`);
+  if (statSync(path).size > MAX_PRD_BYTES) throw new Error(`--from ${from}: the file is larger than 1 MB`);
+  const text = readText(path);
+  if (text === null) throw new Error(`--from ${from}: not a text file; save its text to a file and pass that`);
+  if (!text.trim()) throw new Error(`--from ${from}: the file is empty`);
+  return { path, dir: null, main: { name: path, text }, docs: [], parsed: parsePrd(text) };
 }
 
 // Mock files that sit directly in the folder or in its mocks/ folder. Only regular files with a
-// known extension; nothing nested, no links. Names are base names, so none can leave prd-mocks/.
+// known extension; nothing nested, no links. Names are base names, so none can leave source-files/.
 function mockFiles(dir) {
   const seen = new Set();
   const out = [];
@@ -184,22 +226,29 @@ function mockFiles(dir) {
   return out;
 }
 
-// Copies the PRD into the run folder as prd.md, plus its mocks into prd-mocks/. Returns the
-// facts the run records and the owner is shown.
-export function copyPrd(runDir, src) {
-  const dest = join(runDir, 'prd.md');
-  writeTextAtomic(dest, src.text);
-  let mocks = 0;
+// Copies the main document into the run folder as source.md, and the other documents and the
+// mocks into source-files/. Returns the facts the run records and the owner is shown.
+export function copySource(runDir, src) {
+  let sha256 = null;
+  if (src.main) {
+    const dest = join(runDir, 'source.md');
+    writeTextAtomic(dest, src.main.text);
+    sha256 = sha256File(dest);
+  }
+  const files = [];
+  const documents = [];
   if (src.dir) {
     let total = 0;
-    for (const m of mockFiles(src.dir)) {
-      if (mocks >= MAX_MOCK_FILES || total + m.size > MAX_MOCK_BYTES) continue;
-      writeTextAtomic(join(runDir, 'prd-mocks', m.name), readFileSync(m.path));
-      total += m.size;
-      mocks++;
+    const all = [...src.docs.map((d) => ({ ...d, doc: true })), ...mockFiles(src.dir)];
+    for (const f of all) {
+      if (files.length >= MAX_MOCK_FILES || total + f.size > MAX_MOCK_BYTES) continue;
+      writeTextAtomic(join(runDir, 'source-files', f.name), f.doc ? f.text : readFileSync(f.path));
+      total += f.size;
+      files.push(f.name);
+      if (f.doc) documents.push(f.name);
     }
   }
-  return { source: src.source, sha256: sha256File(dest), mocks };
+  return { path: src.path, sha256, files: files.length, documents };
 }
 
 // ---- The trace from PRD behaviours to spec requirements ----

@@ -11,7 +11,7 @@ export function writeRun(files = {}) {
   put('scenarios.json', files.scenarios);
   put('design.md', files.design);
   put('surfaces.json', files.surfaces);
-  put('prd.md', files.prd);
+  put('source.md', files.source);
   put('prd-trace.json', files.prdTrace);
   put('gaps.json', files.gaps);
   put('tasks-validated.json', files.tasks);
@@ -68,7 +68,7 @@ export function surfaceScenarios() {
 
 // A realistic run in the new format: n requirements, about two scenarios each, a design
 // with a Detail marker and two diagrams, and a mix of gaps.
-export function sampleRun(n = 6, { surfaces = false, prd, prdTrace } = {}) {
+export function sampleRun(n = 6, { surfaces = false, source, prdTrace } = {}) {
   const reqs = [];
   const scenarios = [];
   for (let i = 1; i <= n; i++) {
@@ -160,5 +160,5 @@ status: locked
   ];
   const task = (id, after = []) => ({ id, title: `Task ${id}`, cites: ['R-1'], touches: [`src/${id}/`], checks: ['S-1'], after, start: 1, role: 'build', repairs: null, round: null });
   const tasks = { checks: [], tasks: [task('T-001'), task('T-002', ['T-001']), task('T-003', ['T-001'])], not_built: [] };
-  return writeRun({ spec, scenarios, design, gaps, tasks, surfaces: surfaces ? SURFACES_EXAMPLE : undefined, prd, prdTrace, decisions: '## D-1 Use a list\nbecause it is simple\n' });
+  return writeRun({ spec, scenarios, design, gaps, tasks, surfaces: surfaces ? SURFACES_EXAMPLE : undefined, source, prdTrace, decisions: '## D-1 Use a list\nbecause it is simple\n' });
 }

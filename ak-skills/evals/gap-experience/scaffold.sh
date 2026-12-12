@@ -18,7 +18,7 @@ cat > 'checklists/experience.md' <<'FACTORY_EOF'
 - Is all user-visible text stated?
 - Are small screens and keyboard use covered?
 - Do the summary and the problem say what is being built, for whom, and what is wrong today, in words the owner used, with nothing the request does not support?
-- Does the spec leave out or change any behaviour from the PRD without saying why?
+- Does the spec leave out or change anything the source document asks for without saying why?
 
 - When you propose a default, does it end with one line saying where it belongs: an acceptance bullet, a named group, or a scenario?
 

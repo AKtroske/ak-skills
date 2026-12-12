@@ -146,9 +146,9 @@ to format 2 only.
   close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
   while any gap is open.
 
-### Starting from a PRD
+### Starting from a document
 
-`factory init --from <file or folder>` starts a run from a PRD written by the `prd` skill. The folder form takes `prd.md` and any mock files (`.html`, `.png`, `.jpg`, `.svg`, `.webp`) that sit beside it or in a `mocks/` folder. The run keeps a frozen copy as `prd.md`, so later edits to the original change nothing. Each row of the PRD's open questions becomes an open gap, and `factory lock` refuses until each is settled like any other gap. The spec agent also writes `prd-trace.json`, which says for each PRD behaviour which spec requirements it became, or why it was left out. `factory validate spec` refuses a behaviour with no entry, and the approval page shows the trace in a "From the PRD" section. `prd.md` and `prd-trace.json` are locked with the spec.
+`factory init --from <file or folder>` starts a run from any text document: a PRD, a design doc, a ticket or meeting notes. Nothing is turned away for its format, because the spec agent reads it, tells the owner what it answers and what is missing, and asks for the rest. The run keeps a frozen copy as `source.md`, so later edits to the original change nothing; other documents and mock files in a folder are kept in `source-files/`. A document written by the `prd` skill adds more: each row of its open questions becomes an open gap that `factory lock` refuses to pass, and the spec agent writes `prd-trace.json`, which says for each behaviour which spec requirements it became or why it was left out. The approval page then shows the trace in a "From the PRD" section. `source.md` and `prd-trace.json` are locked with the spec.
 
 ### A judge for a check
 

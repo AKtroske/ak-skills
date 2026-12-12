@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
 import { SUMMARY_HEADING, PROBLEM_HEADING } from './spec.mjs';
-import { parsePrd, traceEntryProblem } from './prd.mjs';
+import { parsePrd, sourceTitle, traceEntryProblem } from './prd.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
 // text: markdown goes through mdToHtml, other text through esc. The page has no script and
@@ -279,13 +279,23 @@ function surfaceBlock(sf, n, mine, ctx) {
   return `<article class="sf" id="surf-${n}">${head}${diagram}${grid}<h4>Scenarios, by action</h4>${groups || '<p class="note">No scenario is on this surface yet.</p>'}${builder}</article>`;
 }
 
-// ---- the PRD ----
+// ---- the source document ----
 
-// What the page reads from prd.md and prd-trace.json; null when the run has no prd.md.
+const DOC_FILE = /\.(md|markdown|txt)$/i;
+
+// What the page reads from source.md and prd-trace.json. Null when the run has neither a source
+// document nor a folder of documents.
 function prdFrom(runDir) {
-  const text = readText(join(runDir, 'prd.md'));
-  if (text === null) return null;
+  const text = readText(join(runDir, 'source.md'));
+  if (text === null) {
+    const run = readData(runDir, 'run.json');
+    if (!run?.value || run.value.source?.kind !== 'documents') return null;
+    const dir = join(runDir, 'source-files');
+    const n = existsSync(dir) ? readdirSync(dir).filter((f) => DOC_FILE.test(f)).length : 0;
+    return { prd: { title: null, state: null, priority: null, behaviours: [] }, documents: n, trace: new Map(), traced: false };
+  }
   const prd = parsePrd(text);
+  prd.title = sourceTitle(text, prd);
   const data = readData(runDir, 'prd-trace.json');
   const raw = data && !data.broken && isObj(data.value) ? data.value : null;
   const trace = new Map();
@@ -299,7 +309,7 @@ function prdFrom(runDir) {
 function prdHeader(p) {
   if (!p) return '';
   const { title, state, priority } = p.prd;
-  const bits = [`From the PRD${title ? ` "${esc(title)}"` : ''}`];
+  const bits = [title ? `Started from "${esc(title)}"` : `Started from ${plural(p.documents ?? 0, 'document')}`];
   if (state) bits.push(`<span class="tag">${esc(state)}</span>`);
   if (priority) bits.push(`Priority: ${esc(priority)}`);
   return `<p class="counts">${bits.join(' · ')}</p>\n`;
