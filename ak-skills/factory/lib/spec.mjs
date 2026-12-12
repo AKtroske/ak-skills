@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
 import { specFormat } from './runs.mjs';
+import { parsePrd, traceEntryProblem } from './prd.mjs';
 
 // ---- Markdown sections ----
 
@@ -397,6 +398,48 @@ function surfaceFindings(runDir, scenarios) {
   return findings;
 }
 
+// ---- Format 2: the trace from the PRD to the spec ----
+
+// Runs started from a PRD hold prd.md; the spec agent traces each of its behaviours to the
+// requirements it became, or says why it was left out.
+function prdFindings(runDir) {
+  const prdPath = join(runDir, 'prd.md');
+  if (!existsSync(prdPath)) return [];
+  const behaviours = parsePrd(readFileSync(prdPath, 'utf8')).behaviours.map((b) => b.id);
+  const tracePath = join(runDir, 'prd-trace.json');
+  if (!existsSync(tracePath)) {
+    return [{ code: 'prd-trace-missing', id: null, message: 'prd.md exists but prd-trace.json does not; write it so each PRD behaviour names the requirements it became, or why it was left out' }];
+  }
+  let trace;
+  try { trace = JSON.parse(readFileSync(tracePath, 'utf8')); } catch (e) {
+    return [{ code: 'prd-trace-invalid', id: 'prd-trace.json', message: `prd-trace.json is not valid JSON: ${e.message}` }];
+  }
+  if (!trace || typeof trace !== 'object' || Array.isArray(trace)) {
+    return [{ code: 'prd-trace-invalid', id: 'prd-trace.json', message: 'prd-trace.json must be a JSON object with one entry per PRD behaviour' }];
+  }
+  const findings = [];
+  const specPath = join(runDir, 'spec.md');
+  const reqs = parseSections(existsSync(specPath) ? readFileSync(specPath, 'utf8') : '', 'R');
+  const known = new Set(behaviours);
+  for (const [key, entry] of Object.entries(trace)) {
+    if (!known.has(key)) {
+      findings.push({ code: 'prd-trace-unknown-behaviour', id: key, message: `prd-trace.json has an entry for ${key}, which is not a behaviour in prd.md` });
+    }
+    const problem = traceEntryProblem(entry);
+    if (problem) {
+      findings.push({ code: 'prd-trace-invalid', id: key, message: `prd-trace.json entry ${key}: ${problem}` });
+      continue;
+    }
+    for (const r of entry.requirements ?? []) {
+      if (!reqs.has(r)) findings.push({ code: 'prd-trace-unknown-requirement', id: key, message: `prd-trace.json says ${key} became ${r}, which is not a requirement in spec.md` });
+    }
+  }
+  for (const b of behaviours) {
+    if (!Object.hasOwn(trace, b)) findings.push({ code: 'prd-behaviour-untraced', id: b, message: `PRD behaviour ${b} has no entry in prd-trace.json; name the requirements it became, or why it was left out` });
+  }
+  return findings;
+}
+
 function runFormat(runDir) {
   const run = readJson(join(runDir, 'run.json'));
   return run ? specFormat(run) : 1;
@@ -423,7 +466,7 @@ export function validateSpec(runDir, profile) {
   for (const [id, n] of seen) {
     if (n > 1) findings.push({ code: 'duplicate-id', id, message: `${id} appears ${n} times` });
   }
-  if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios));
+  if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios), ...prdFindings(runDir));
   const designPath = join(runDir, 'design.md');
   if (existsSync(designPath)) {
     if (format >= 2 && !hasDiagram(readFileSync(designPath, 'utf8'))) {

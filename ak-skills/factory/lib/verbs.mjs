@@ -3,8 +3,9 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile, loadRunProfile } from './profile.mjs';
-import { createRun, resolveRun, loadRun, startRun, factoryHome } from './runs.mjs';
-import { validateSpec, closeGap } from './spec.mjs';
+import { createRun, resolveRun, loadRun, saveRun, startRun, factoryHome } from './runs.mjs';
+import { validateSpec, closeGap, addGaps } from './spec.mjs';
+import { readPrdSource, copyPrd } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
@@ -54,12 +55,41 @@ function positive(flags, name, fallback) {
 
 export const verbs = {
   init({ flags }) {
-    if (typeof flags.request !== 'string' || !flags.request.trim()) throw new Error('init needs --request <text>');
+    const hasRequest = typeof flags.request === 'string' && flags.request.trim() !== '';
+    if (flags.from === undefined && !hasRequest) throw new Error('init needs --request <text> or --from <PRD file or folder>');
+    // Every refusal about the PRD comes before the run folder exists.
+    const prd = flags.from === undefined ? null : readPrdSource(flags.from);
+    let request = hasRequest ? flags.request : null;
+    if (request === null) {
+      if (!prd.parsed.title) throw new Error('the PRD has no "# " title; pass --request <text> too');
+      request = prd.parsed.title;
+    }
     const cwd = process.cwd();
     const root = git(cwd, 'rev-parse', '--show-toplevel');
     loadProfile(root);
-    const { runId, runDir } = createRun({ cwd: root, request: flags.request });
-    return { run_id: runId, run_dir: runDir, checklists: CHECKLISTS_DIR };
+    const { runId, runDir } = createRun({ cwd: root, request });
+    const out = { run_id: runId, run_dir: runDir, checklists: CHECKLISTS_DIR };
+    if (!prd) return out;
+    try {
+      const p = prd.parsed;
+      const copy = copyPrd(runDir, prd);
+      const title = p.title ?? request;
+      saveRun(runDir, { ...loadRun(runDir), prd: { source: copy.source, sha256: copy.sha256, state: p.state, title } });
+      // Each open question is a gap, so the rule that lock refuses while a gap is open covers it.
+      const gapIds = p.questions.length
+        ? addGaps(runDir, 'prd', p.questions.map((q) => ({ about: q.id, missing: q.question, default: q.answer, blocks: q.blocks })))
+        : [];
+      out.prd = {
+        title, state: p.state, state_reason: p.state_reason, priority: p.priority,
+        behaviours: p.behaviours, use_cases: p.use_cases,
+        open_questions: p.questions.length, blocking_questions: p.questions.filter((q) => q.blocks).length,
+        mocks: copy.mocks, gap_ids: gapIds,
+      };
+    } catch (e) {
+      rmSync(runDir, { recursive: true, force: true });
+      throw e;
+    }
+    return out;
   },
   validate({ flags, positionals }) {
     if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');

@@ -5,6 +5,7 @@ import { mdToHtml } from './md.mjs';
 import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
 import { SUMMARY_HEADING, PROBLEM_HEADING } from './spec.mjs';
+import { parsePrd, traceEntryProblem } from './prd.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
 // text: markdown goes through mdToHtml, other text through esc. The page has no script and
@@ -278,6 +279,46 @@ function surfaceBlock(sf, n, mine, ctx) {
   return `<article class="sf" id="surf-${n}">${head}${diagram}${grid}<h4>Scenarios, by action</h4>${groups || '<p class="note">No scenario is on this surface yet.</p>'}${builder}</article>`;
 }
 
+// ---- the PRD ----
+
+// What the page reads from prd.md and prd-trace.json; null when the run has no prd.md.
+function prdFrom(runDir) {
+  const text = readText(join(runDir, 'prd.md'));
+  if (text === null) return null;
+  const prd = parsePrd(text);
+  const data = readData(runDir, 'prd-trace.json');
+  const raw = data && !data.broken && isObj(data.value) ? data.value : null;
+  const trace = new Map();
+  for (const b of prd.behaviours) {
+    const e = raw && Object.hasOwn(raw, b.id) ? raw[b.id] : undefined;
+    if (e !== undefined && !traceEntryProblem(e)) trace.set(b.id, e);
+  }
+  return { prd, trace, traced: raw !== null };
+}
+
+function prdHeader(p) {
+  if (!p) return '';
+  const { title, state, priority } = p.prd;
+  const bits = [`From the PRD${title ? ` "${esc(title)}"` : ''}`];
+  if (state) bits.push(`<span class="tag">${esc(state)}</span>`);
+  if (priority) bits.push(`Priority: ${esc(priority)}`);
+  return `<p class="counts">${bits.join(' · ')}</p>\n`;
+}
+
+function prdSection(p, cardIds) {
+  if (!p || !p.prd.behaviours.length) return '';
+  const rows = p.prd.behaviours.map((b) => {
+    const e = p.trace.get(b.id);
+    let cell;
+    if (!e) cell = '<td><span class="tag blocks gap">⚠ Not traced</span></td>';
+    else if (e.left_out !== undefined) cell = `<td>Left out: ${esc(e.left_out)}</td>`;
+    else cell = `<td>${e.requirements.map((r) => (cardIds.has(r) ? `<a href="#${r}">${esc(r)}</a>` : esc(r))).join(', ')}</td>`;
+    return [`<td><strong>${esc(b.id)}</strong> ${esc(b.title)}</td>`, cell];
+  });
+  const note = p.traced ? '' : '<p class="note">prd-trace.json is missing or could not be read, so no behaviour is traced yet.</p>';
+  return section('prd', 'From the PRD', `${note}${table(['PRD behaviour', 'Became'], rows)}`);
+}
+
 // ---- gaps ----
 
 function gapsData(runDir) {
@@ -499,6 +540,7 @@ export function renderPage(runDir) {
     otherScen = fold('other-scenarios', `${t} (${looseHere.length})`, looseHere.map((sc) => gherkin(sc, anchorFor(sc, 'other'))).join(''));
   }
 
+  const prd = prdFrom(runDir);
   const gaps = gapsData(runDir);
   const design = readText(join(runDir, 'design.md'));
   const decisions = readText(join(runDir, 'decisions.md'));
@@ -511,9 +553,11 @@ export function renderPage(runDir) {
   const decisionsPart = decisions === null ? '' : fold('decisions', decCount ? `Decisions (${decCount})` : 'Decisions', mdToHtml(decisions, counter));
   const reference = [designPart, assumptions, gapsOther, tasks, decisionsPart].filter(Boolean).join('\n');
 
+  const prdPart = prdSection(prd, cardIds);
   const parts = [
     needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, assumed: gaps.assumed.length }),
     reqs.length ? section('glance', 'Requirements at a glance', table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
+    prdPart,
     surfaceSection,
     reqs.length ? section('requirements', 'Requirements', cards.join('\n')) : '',
     otherScen ? `<section id="scenarios">${otherScen}</section>` : '',
@@ -522,7 +566,7 @@ export function renderPage(runDir) {
 
   const navItems = [
     ['summary', 'Summary', hasSummary], ['problem', 'Problem', hasProblem],
-    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['surfaces', 'Behaviour', Boolean(surfaceSection)], ['requirements', 'Requirements', reqs.length > 0],
+    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['prd', 'PRD', Boolean(prdPart)], ['surfaces', 'Behaviour', Boolean(surfaceSection)], ['requirements', 'Requirements', reqs.length > 0],
     ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['assumptions', 'Assumptions', Boolean(assumptions)],
     ['gaps', 'Other gaps', Boolean(gapsOther)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
   ];
@@ -535,7 +579,7 @@ export function renderPage(runDir) {
 <style>${CSS}</style></head>
 <body><main>
 <h1>${esc(title)}</h1>
-${opening}
+${prdHeader(prd)}${opening}
 <nav>${nav}</nav>
 <section id="overview">${overview}</section>
 ${parts.join('\n')}

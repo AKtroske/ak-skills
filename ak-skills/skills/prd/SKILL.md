@@ -154,7 +154,7 @@ Then give the person five things: the page, the link, the state with its reason,
 Build from this PRD: <link or file>
 ```
 
-If they build with Factory, the line is `/factory-spec <the idea in one sentence>. PRD: <link or file>`. Factory's spec opens with a summary and the problem, and takes both from this PRD.
+If they build with Factory, the line is `/factory-spec --from <link or file>`. Factory keeps a frozen copy, opens its spec with this PRD's summary and problem, turns its open questions into decisions to settle before the build, and shows which behaviour became which requirement.
 
 Stop there. Starting a build, creating tickets and messaging other people are the person's call; do them only when asked.
 

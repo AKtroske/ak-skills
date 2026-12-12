@@ -146,6 +146,10 @@ to format 2 only.
   close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
   while any gap is open.
 
+### Starting from a PRD
+
+`factory init --from <file or folder>` starts a run from a PRD written by the `prd` skill. The folder form takes `prd.md` and any mock files (`.html`, `.png`, `.jpg`, `.svg`, `.webp`) that sit beside it or in a `mocks/` folder. The run keeps a frozen copy as `prd.md`, so later edits to the original change nothing. Each row of the PRD's open questions becomes an open gap, and `factory lock` refuses until each is settled like any other gap. The spec agent also writes `prd-trace.json`, which says for each PRD behaviour which spec requirements it became, or why it was left out. `factory validate spec` refuses a behaviour with no entry, and the approval page shows the trace in a "From the PRD" section. `prd.md` and `prd-trace.json` are locked with the spec.
+
 ### A judge for a check
 
 A repository can name an agent of its own that answers a check's questions. A checker in the
