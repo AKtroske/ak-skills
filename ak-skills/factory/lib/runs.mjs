@@ -18,6 +18,16 @@ function stamp(d) {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 }
 
+// The format of spec.md and scenarios.json that new runs are written in. A run.json without
+// `spec_format` was started before the field existed and is format 1: the validation rules
+// added with format 2 do not apply to it.
+export const SPEC_FORMAT = 2;
+
+export function specFormat(run) {
+  const f = run?.spec_format;
+  return Number.isInteger(f) && f >= 1 ? f : 1;
+}
+
 export function createRun({ cwd, request, now = new Date() }) {
   const repoRoot = git(cwd, 'rev-parse', '--show-toplevel');
   const repo = basename(repoRoot);
@@ -37,6 +47,7 @@ export function createRun({ cwd, request, now = new Date() }) {
     base_commit: head(repoRoot),
     base_branch: git(repoRoot, 'rev-parse', '--abbrev-ref', 'HEAD'),
     profile_digest: existsSync(pp) ? sha256File(pp) : null,
+    spec_format: SPEC_FORMAT,
     stage: 'spec',
     branch: null,
     worktree: null,

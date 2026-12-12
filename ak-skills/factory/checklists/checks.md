@@ -3,6 +3,10 @@
 - Can each scenario's named checker observe what the scenario expects?
 - Would any check pass on broken code?
 - Does every behaviour have a scenario for its failing path?
+- Can any check pass when the test it names does not exist, or when its selector matches nothing?
+- Is there a state and action of a surface that a person or caller could really reach that has neither a scenario nor a reason it is not possible?
+
+- When you propose a default, does it end with one line saying where it belongs: an acceptance bullet, a named group, or a scenario?
 
 ## Return shape
 

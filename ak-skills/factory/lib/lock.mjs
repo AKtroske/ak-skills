@@ -2,14 +2,14 @@ import { copyFileSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, sha256File } from './fsx.mjs';
 import { loadRun, saveRun } from './runs.mjs';
-import { validateSpec, openBlocking } from './spec.mjs';
+import { validateSpec, openGaps } from './spec.mjs';
 import { profilePath, RUN_PROFILE } from './profile.mjs';
 
 export class LockRefused extends Error {
   constructor(findings, gaps) {
     const parts = [
       ...findings.map((f) => `${f.code}${f.id ? ` ${f.id}` : ''}: ${f.message}`),
-      ...gaps.map((g) => `${g.id} open (${g.perspective}, about ${g.about}): ${g.missing}`),
+      ...gaps.map((g) => `${g.id} open (${g.perspective}${g.blocks === false ? ', not blocking' : ''}, about ${g.about}): ${g.missing}`),
     ];
     super(`lock refused:\n${parts.join('\n')}`);
     this.name = 'LockRefused';
@@ -18,7 +18,7 @@ export class LockRefused extends Error {
   }
 }
 
-const LOCKED_FILES = ['spec.md', 'scenarios.json', 'design.md'];
+const LOCKED_FILES = ['spec.md', 'scenarios.json', 'design.md', 'surfaces.json', 'source.md', 'prd-trace.json'];
 
 export function lockRun(runDir, profile, { relock = false } = {}) {
   const run = loadRun(runDir);
@@ -30,7 +30,7 @@ export function lockRun(runDir, profile, { relock = false } = {}) {
     if (!existsSync(join(runDir, f))) throw new Error(`cannot lock: ${f} does not exist`);
   }
   const findings = validateSpec(runDir, profile);
-  const gaps = openBlocking(runDir);
+  const gaps = openGaps(runDir);
   if (findings.length || gaps.length) throw new LockRefused(findings, gaps);
   const files = {};
   for (const f of LOCKED_FILES) {

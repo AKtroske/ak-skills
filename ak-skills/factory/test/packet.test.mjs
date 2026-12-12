@@ -17,9 +17,9 @@ const put = (root, rel, body) => {
 const putJson = (root, rel, v) => put(root, rel, JSON.stringify(v, null, 2) + '\n');
 const read = (p) => readFileSync(p, 'utf8');
 
-function setup({ tasks, spec, scenarios = [S1], design, profile = BASE_PROFILE } = {}) {
+function setup({ tasks, spec, scenarios = [S1], design, profile = BASE_PROFILE, format1 = false } = {}) {
   const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
-  const parts = { scenarios, tasks: tasks ?? tasksFile([task('T-001')]) };
+  const parts = { scenarios, format1, tasks: tasks ?? tasksFile([task('T-001')]) };
   if (spec !== undefined) parts.spec = spec;
   if (design !== undefined) parts.design = design;
   return startedRun(repo, parts);
@@ -38,7 +38,7 @@ const headings = (text) => {
 
 test('S-13: a packet for a task citing two of ten spec sections holds those two in full and none of the others', () => {
   const spec = '# Spec\n\n' + Array.from({ length: 10 }, (_, i) => `## R-${i + 1} Section ${i + 1}\nBODY-${i + 1}\n`).join('\n');
-  const { runDir } = setup({ spec, tasks: tasksFile([task('T-001', { cites: ['R-2', 'R-7'] })]) });
+  const { runDir } = setup({ spec, format1: true, tasks: tasksFile([task('T-001', { cites: ['R-2', 'R-7'] })]) });
   const text = read(buildWorkerPacket(runDir, 'T-001', 1));
   for (const n of [2, 7]) assert.ok(text.includes(`BODY-${n}\n`), `BODY-${n} present`);
   for (const n of [1, 3, 4, 5, 6, 8, 9, 10]) assert.ok(!text.includes(`BODY-${n}\n`), `BODY-${n} absent`);
@@ -150,8 +150,19 @@ test('decisions recorded for the task appear under Decisions, in order', () => {
   assert.ok(text.indexOf('DECISION-ONE') > 0 && text.indexOf('DECISION-ONE') < text.indexOf('DECISION-TWO'));
 });
 
+test('the design packet asks for two layers, a #### Detail heading and the two diagrams', () => {
+  const { runDir } = setup();
+  const text = read(buildPlannerPacket(runDir, 'design'));
+  assert.ok(text.includes('one to three plain sentences'));
+  assert.ok(text.includes('`#### Detail`'));
+  assert.ok(text.includes('shows only what is above `#### Detail`'));
+  assert.ok(text.includes('`flow` diagram') && text.includes('`sequence` diagram'));
+  assert.ok(text.includes('status: complete'));
+});
+
 test('a design section cited by a task is copied in full', () => {
   const { runDir } = setup({
+    format1: true,
     design: '# Design\n\n## A-1 Request list\nServes: S-1\nFiles: src/requests.js\nFULL-DESIGN-BODY line two\n\n## A-2 Other\nServes: S-1\nA2-ONLY\n\nstatus: complete\n',
     tasks: tasksFile([task('T-001', { cites: ['A-1', 'S-1'] })]),
   });

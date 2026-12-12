@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
+import { specFormat } from './runs.mjs';
+import { parsePrd, traceEntryProblem } from './prd.mjs';
 
 // ---- Markdown sections ----
 
@@ -69,12 +71,389 @@ function missingFields(s) {
   return missing;
 }
 
+// ---- Format 2: the shape of a requirement ----
+
+// The fence names the page turns into diagrams. One list: the checks and the page read it.
+export const DIAGRAM_FENCES = ['flow', 'sequence'];
+
+// A paragraph inside a requirement may not be longer than this many words.
+export const MAX_PARAGRAPH_WORDS = 60;
+
+// The spec opens with a short summary, then the problem. Words shared by the checks, the page and the tests.
+export const MAX_SUMMARY_WORDS = 100;
+export const SUMMARY_HEADING = 'Summary';
+export const PROBLEM_HEADING = 'Problem';
+
+export const CRITERIA_HEADING = 'Acceptance criteria';
+
+const ABBREVIATIONS = /\b(e\.g|i\.e|etc|vs|cf|approx|viz)\./gi;
+
+// Counts the sentences in a run of prose. Code spans and parenthesised text are ignored, and so
+// are abbreviations (e.g., i.e., etc.), decimals and file extensions: a full stop ends a
+// sentence only when whitespace follows it and the next word starts with a capital letter, a
+// digit, a quote or an opening bracket.
+export function countSentences(text) {
+  let t = String(text);
+  t = t.replace(/`[^`]*`/g, 'Code');
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  for (let prev = null; prev !== t;) { prev = t; t = t.replace(/\([^()]*\)/g, ''); }
+  t = t.replace(ABBREVIATIONS, (m) => m.replaceAll('.', '\u0000'));
+  t = t.replace(/[*_]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!/[A-Za-z0-9]/.test(t)) return 0;
+  const ends = t.match(/[.!?]+["'”’)\]]*\s+(?=["'“‘(\[]?[A-Z0-9])/g) ?? [];
+  return ends.length + 1;
+}
+
+function bodyLines(sectionText) {
+  return sectionText.split('\n').slice(1);
+}
+
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+// Walks a requirement's lines outside fenced blocks and returns what the rules look at.
+function requirementParts(sectionText) {
+  const lines = bodyLines(sectionText);
+  let fenced = false;
+  const outside = [];
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; outside.push(null); continue; }
+    outside.push(fenced ? null : line);
+  }
+  const firstIdx = outside.findIndex((l) => l !== null && l.trim() !== '');
+  const summary = firstIdx >= 0 ? outside[firstIdx].trim() : null;
+  let criteriaAt = -1;
+  outside.forEach((l, i) => {
+    if (criteriaAt < 0 && l !== null && new RegExp(`^####\\s+${CRITERIA_HEADING}\\s*$`, 'i').test(l.trim())) criteriaAt = i;
+  });
+  const bullets = [];
+  if (criteriaAt >= 0) {
+    for (let i = criteriaAt + 1; i < outside.length; i++) {
+      const l = outside[i];
+      if (l === null) { if (bullets.length) bullets[bullets.length - 1] += ' '; continue; }
+      if (/^#{1,6}\s/.test(l)) break;
+      if (LIST_ITEM.test(l)) bullets.push(l.replace(LIST_ITEM, ''));
+      else if (l.trim() && bullets.length && /^\s/.test(l)) bullets[bullets.length - 1] += ` ${l.trim()}`;
+    }
+  }
+  const paragraphs = [];
+  let cur = [];
+  let inList = false;
+  const flush = () => { if (cur.length) paragraphs.push(cur.join(' ')); cur = []; };
+  for (const l of outside) {
+    if (l === null || l.trim() === '') { flush(); inList = false; continue; }
+    if (/^#{1,6}\s/.test(l) || /^\s*\|/.test(l)) { flush(); inList = false; continue; }
+    if (LIST_ITEM.test(l)) { flush(); inList = true; continue; }
+    if (inList) continue;
+    cur.push(l.trim());
+  }
+  flush();
+  return { summary, bullets: bullets.map((b) => b.trim()).filter(Boolean), hasCriteriaHeading: criteriaAt >= 0, paragraphs };
+}
+
+function summarySentence(line) {
+  const m = /^\*(?!\*)(.+?)\*$/.exec(line) ?? /^_(?!_)(.+?)_$/.exec(line);
+  return m ? m[1] : null;
+}
+
+// The spec text above the first requirement heading.
+function overviewOf(markdown) {
+  const lines = markdown.split('\n');
+  let fenced = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*```/.test(lines[i])) { fenced = !fenced; continue; }
+    if (!fenced && /^#{2,3}\s+R-\d+\b/.test(lines[i])) return lines.slice(0, i).join('\n');
+  }
+  return markdown;
+}
+
+// The level-2 headings of the overview (outside code fences), in order, each with the prose lines
+// (outside fences) that sit under it up to the next heading of any level.
+export function overviewSections(markdown) {
+  const lines = overviewOf(markdown).split('\n');
+  const sections = [];
+  let fenced = false;
+  let cur = null;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const m = /^(#{1,6})\s+(.*?)\s*$/.exec(line);
+    if (m) {
+      cur = m[1].length === 2 ? { heading: m[2], lines: [] } : null;
+      if (cur) sections.push(cur);
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  return sections.map((s) => ({ heading: s.heading, text: s.lines.join('\n').trim() }));
+}
+
+const sameWord = (a, b) => a.trim().toLowerCase() === b.toLowerCase();
+
+export function hasDiagram(markdown) {
+  let fenced = false;
+  for (const line of markdown.split('\n')) {
+    const m = /^\s*```\s*([A-Za-z0-9_-]*)/.exec(line);
+    if (!m) continue;
+    if (!fenced && DIAGRAM_FENCES.includes(m[1].toLowerCase())) return true;
+    fenced = !fenced;
+  }
+  return false;
+}
+
+function specFindings(runDir, scenarios) {
+  const findings = [];
+  const specPath = join(runDir, 'spec.md');
+  const markdown = existsSync(specPath) ? readFileSync(specPath, 'utf8') : '';
+  const reqs = parseSections(markdown, 'R');
+  if (reqs.size === 0) {
+    findings.push({ code: 'spec-no-requirements', id: null, message: 'spec.md has no "## R-n" requirement section' });
+  }
+  if (!hasDiagram(overviewOf(markdown))) {
+    findings.push({ code: 'overview-no-diagram', id: null, message: `spec.md has no diagram before its first requirement; add a fenced block named ${DIAGRAM_FENCES.join(' or ')}` });
+  }
+  const top = overviewSections(markdown);
+  const summaryAt = top.findIndex((s) => sameWord(s.heading, SUMMARY_HEADING));
+  if (top.length === 0 || summaryAt !== 0 || top[0].text === '') {
+    findings.push({ code: 'overview-no-summary', id: null, message: `spec.md must open with a "## ${SUMMARY_HEADING}" section (the first level-2 heading) holding two to four sentences: what is being built, for whom, and what changes for them` });
+  }
+  if (summaryAt >= 0 && top[summaryAt].text !== '') {
+    const words = top[summaryAt].text.split(/\s+/).filter(Boolean).length;
+    if (words > MAX_SUMMARY_WORDS) {
+      findings.push({ code: 'summary-too-long', id: null, message: `The ${SUMMARY_HEADING} section has ${words} words (limit ${MAX_SUMMARY_WORDS}); cut it to two to four sentences` });
+    }
+  }
+  const problemAt = top.findIndex((s, i) => i > summaryAt && sameWord(s.heading, PROBLEM_HEADING));
+  if (problemAt < 0 || top[problemAt].text === '') {
+    findings.push({ code: 'overview-no-problem', id: null, message: `spec.md needs a "## ${PROBLEM_HEADING}" section after the summary and before the first requirement: what is wrong or missing today, who has it, and why it matters now` });
+  }
+  for (const r of reqs.values()) {
+    const parts = requirementParts(r.text);
+    const sentence = parts.summary === null ? null : summarySentence(parts.summary);
+    if (sentence === null || countSentences(sentence) !== 1) {
+      findings.push({ code: 'requirement-no-summary', id: r.id, message: `${r.id} must open with one sentence in italics (*like this.*) right after its heading` });
+    }
+    if (!parts.hasCriteriaHeading || parts.bullets.length === 0) {
+      findings.push({ code: 'requirement-no-criteria', id: r.id, message: `${r.id} needs a "#### ${CRITERIA_HEADING}" heading followed by at least one bullet` });
+    }
+    parts.bullets.forEach((b, i) => {
+      if (countSentences(b) > 1) {
+        findings.push({ code: 'criterion-not-one-sentence', id: r.id, message: `${r.id} acceptance criterion ${i + 1} holds more than one sentence: ${b.length > 70 ? `${b.slice(0, 67)}...` : b}` });
+      }
+    });
+    for (const p of parts.paragraphs) {
+      const words = p.split(/\s+/).filter(Boolean).length;
+      if (words > MAX_PARAGRAPH_WORDS) {
+        findings.push({ code: 'requirement-long-paragraph', id: r.id, message: `${r.id} has a paragraph of ${words} words (limit ${MAX_PARAGRAPH_WORDS}): ${p.slice(0, 50)}...` });
+      }
+    }
+  }
+  const covered = new Set();
+  for (const s of scenarios) {
+    if (!s || typeof s !== 'object') continue;
+    const id = typeof s.id === 'string' && s.id ? s.id : null;
+    if (!Array.isArray(s.covers) || s.covers.length === 0) {
+      findings.push({ code: 'scenario-covers-missing', id, message: `${id ?? '(no id)'} needs "covers": a non-empty array of the requirement ids it proves` });
+      continue;
+    }
+    for (const c of s.covers) {
+      if (typeof c === 'string' && reqs.has(c)) covered.add(c);
+      else findings.push({ code: 'scenario-covers-unknown', id, message: `${id ?? '(no id)'} covers ${JSON.stringify(c)}, which is not a requirement in spec.md` });
+    }
+  }
+  for (const r of reqs.values()) {
+    if (!covered.has(r.id)) findings.push({ code: 'requirement-no-scenario', id: r.id, message: `no scenario covers ${r.id}` });
+  }
+  return findings;
+}
+
+// ---- Format 2: surfaces ----
+
+// A surface is one thing a person or a caller touches. Its states and actions are written down
+// in surfaces.json so the page can show every state x action cell.
+export const SURFACE_KINDS = ['ui', 'api', 'job', 'other'];
+
+// Null when the file is absent. Throws when it is not valid JSON; validateSpec reports that.
+export function loadSurfaces(runDir) {
+  return readJson(join(runDir, 'surfaces.json'));
+}
+
+const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+// What is wrong with one surface entry, as sentences. Empty when the entry is well formed.
+function surfaceShapeProblems(sf) {
+  if (!sf || typeof sf !== 'object' || Array.isArray(sf)) return ['the entry must be an object'];
+  const out = [];
+  if (!nonEmpty(sf.name)) out.push('"name" must be a non-empty string');
+  if (!SURFACE_KINDS.includes(sf.kind)) out.push(`"kind" must be one of ${SURFACE_KINDS.join(', ')}`);
+  const states = new Set();
+  if (!Array.isArray(sf.states) || sf.states.length === 0) out.push('"states" must be a non-empty array');
+  else {
+    sf.states.forEach((st, i) => {
+      if (!st || typeof st !== 'object' || !nonEmpty(st.name)) { out.push(`state ${i + 1} needs a non-empty "name"`); return; }
+      if (states.has(st.name)) out.push(`state "${st.name}" is declared twice`);
+      states.add(st.name);
+      if (!nonEmpty(st.when)) out.push(`state "${st.name}" needs a non-empty "when" (one sentence on what puts the surface in this state)`);
+      if (st.shows !== undefined && !nonEmpty(st.shows)) out.push(`state "${st.name}" has an empty "shows"; leave it out or fill it`);
+    });
+  }
+  const actions = new Set();
+  if (!Array.isArray(sf.actions) || sf.actions.length === 0) out.push('"actions" must be a non-empty array of strings');
+  else {
+    for (const a of sf.actions) {
+      if (!nonEmpty(a)) { out.push('every action must be a non-empty string'); continue; }
+      if (actions.has(a)) out.push(`action "${a}" is listed twice`);
+      actions.add(a);
+    }
+  }
+  if (sf.not_possible !== undefined) {
+    if (!Array.isArray(sf.not_possible)) out.push('"not_possible" must be an array');
+    else {
+      sf.not_possible.forEach((np, i) => {
+        if (!np || typeof np !== 'object') { out.push(`not_possible ${i + 1} must be an object with state, action and why`); return; }
+        if (!states.has(np.state)) out.push(`not_possible ${i + 1} names state ${JSON.stringify(np.state)}, which is not declared`);
+        if (!actions.has(np.action)) out.push(`not_possible ${i + 1} names action ${JSON.stringify(np.action)}, which is not declared`);
+        if (!nonEmpty(np.why)) out.push(`not_possible ${i + 1} needs a non-empty "why"`);
+      });
+    }
+  }
+  return out;
+}
+
+function surfaceFindings(runDir, scenarios) {
+  const findings = [];
+  let raw;
+  try { raw = loadSurfaces(runDir); } catch (e) {
+    return [{ code: 'surfaces-invalid', id: 'surfaces.json', message: `surfaces.json is not valid JSON: ${e.message}` }];
+  }
+  if (raw !== null && !Array.isArray(raw)) {
+    return [{ code: 'surfaces-invalid', id: 'surfaces.json', message: 'surfaces.json must contain a JSON array of surfaces' }];
+  }
+  const declared = new Map(); // name -> surface, only the well-formed ones
+  const names = new Set();
+  for (const sf of raw ?? []) {
+    const problems = surfaceShapeProblems(sf);
+    const name = sf && typeof sf === 'object' && nonEmpty(sf.name) ? sf.name : null;
+    if (name && names.has(name)) {
+      findings.push({ code: 'surface-duplicate', id: name, message: `two surfaces are named "${name}"; give each a unique name` });
+      continue;
+    }
+    if (name) names.add(name);
+    if (problems.length) {
+      findings.push({ code: 'surfaces-invalid', id: name ?? 'surfaces.json', message: `${name ? `surface "${name}"` : 'a surface'}: ${problems.join('; ')}` });
+      continue;
+    }
+    declared.set(name, sf);
+  }
+  const used = new Map([...declared.keys()].map((n) => [n, { states: new Set(), actions: new Set(), kinds: [] }]));
+  for (const s of scenarios) {
+    if (!s || typeof s !== 'object') continue;
+    const id = typeof s.id === 'string' && s.id ? s.id : null;
+    const label = id ?? '(no id)';
+    const has = (k) => s[k] !== undefined && s[k] !== null;
+    if (!has('surface')) {
+      if (has('state') || has('action') || has('next')) {
+        findings.push({ code: 'scenario-surface-incomplete', id, message: `${label} has "state", "action" or "next" but no "surface"; name the surface or remove them` });
+      }
+      continue;
+    }
+    if (!names.has(s.surface)) {
+      findings.push({ code: 'scenario-surface-unknown', id, message: `${label} names surface ${JSON.stringify(s.surface)}, which surfaces.json does not declare${raw === null ? ' (there is no surfaces.json)' : ''}` });
+      continue;
+    }
+    if (!has('state') || !has('action')) {
+      findings.push({ code: 'scenario-surface-incomplete', id, message: `${label} has a "surface" but lacks ${[!has('state') && '"state"', !has('action') && '"action"'].filter(Boolean).join(' and ')}` });
+      continue;
+    }
+    const sf = declared.get(s.surface);
+    if (!sf) continue;
+    const u = used.get(s.surface);
+    u.kinds.push(s.kind);
+    const stateNames = sf.states.map((x) => x.name);
+    for (const [field, value] of [['state', s.state], ...(has('next') ? [['next', s.next]] : [])]) {
+      if (!stateNames.includes(value)) {
+        findings.push({ code: 'scenario-state-unknown', id, message: `${label} ${field} ${JSON.stringify(value)} is not a state of "${s.surface}" (declared: ${stateNames.join(', ')})` });
+      }
+    }
+    if (!sf.actions.includes(s.action)) {
+      findings.push({ code: 'scenario-action-unknown', id, message: `${label} action ${JSON.stringify(s.action)} is not an action of "${s.surface}" (declared: ${sf.actions.join(', ')})` });
+    }
+    if (stateNames.includes(s.state)) u.states.add(s.state);
+    if (sf.actions.includes(s.action)) u.actions.add(s.action);
+    if ((sf.not_possible ?? []).some((np) => np.state === s.state && np.action === s.action)) {
+      findings.push({ code: 'scenario-not-possible', id, message: `${label} sits in "${s.state}" x "${s.action}" of "${s.surface}", which surfaces.json lists as not possible; remove the scenario or the not_possible entry` });
+    }
+  }
+  for (const [name, sf] of declared) {
+    const u = used.get(name);
+    if (!u.kinds.includes('happy')) findings.push({ code: 'surface-no-happy-path', id: name, message: `no scenario of kind "happy" is on "${name}"` });
+    if (!u.kinds.some((k) => k !== 'happy')) findings.push({ code: 'surface-no-unhappy-path', id: name, message: `no scenario other than "happy" is on "${name}"; add a sad, edge or state scenario` });
+    for (const st of sf.states) {
+      const blocked = sf.actions.every((a) => (sf.not_possible ?? []).some((np) => np.state === st.name && np.action === a));
+      if (!u.states.has(st.name) && !blocked) findings.push({ code: 'surface-state-unused', id: name, message: `state "${st.name}" of "${name}" starts no scenario; add one, or list its actions under not_possible` });
+    }
+    for (const a of sf.actions) {
+      if (!u.actions.has(a)) findings.push({ code: 'surface-action-unused', id: name, message: `action "${a}" of "${name}" appears in no scenario` });
+    }
+  }
+  return findings;
+}
+
+// ---- Format 2: the trace from the PRD to the spec ----
+
+// A run started from a document with behaviours holds source.md; the spec agent traces each
+// behaviour to the requirements it became, or says why it was left out. A document without
+// behaviours needs no trace.
+function prdFindings(runDir) {
+  const prdPath = join(runDir, 'source.md');
+  if (!existsSync(prdPath)) return [];
+  const behaviours = parsePrd(readFileSync(prdPath, 'utf8')).behaviours.map((b) => b.id);
+  if (!behaviours.length) return [];
+  const tracePath = join(runDir, 'prd-trace.json');
+  if (!existsSync(tracePath)) {
+    return [{ code: 'prd-trace-missing', id: null, message: 'source.md has behaviours but prd-trace.json does not; write it so each PRD behaviour names the requirements it became, or why it was left out' }];
+  }
+  let trace;
+  try { trace = JSON.parse(readFileSync(tracePath, 'utf8')); } catch (e) {
+    return [{ code: 'prd-trace-invalid', id: 'prd-trace.json', message: `prd-trace.json is not valid JSON: ${e.message}` }];
+  }
+  if (!trace || typeof trace !== 'object' || Array.isArray(trace)) {
+    return [{ code: 'prd-trace-invalid', id: 'prd-trace.json', message: 'prd-trace.json must be a JSON object with one entry per PRD behaviour' }];
+  }
+  const findings = [];
+  const specPath = join(runDir, 'spec.md');
+  const reqs = parseSections(existsSync(specPath) ? readFileSync(specPath, 'utf8') : '', 'R');
+  const known = new Set(behaviours);
+  for (const [key, entry] of Object.entries(trace)) {
+    if (!known.has(key)) {
+      findings.push({ code: 'prd-trace-unknown-behaviour', id: key, message: `prd-trace.json has an entry for ${key}, which is not a behaviour in source.md` });
+    }
+    const problem = traceEntryProblem(entry);
+    if (problem) {
+      findings.push({ code: 'prd-trace-invalid', id: key, message: `prd-trace.json entry ${key}: ${problem}` });
+      continue;
+    }
+    for (const r of entry.requirements ?? []) {
+      if (!reqs.has(r)) findings.push({ code: 'prd-trace-unknown-requirement', id: key, message: `prd-trace.json says ${key} became ${r}, which is not a requirement in spec.md` });
+    }
+  }
+  for (const b of behaviours) {
+    if (!Object.hasOwn(trace, b)) findings.push({ code: 'prd-behaviour-untraced', id: b, message: `Behaviour ${b} of source.md has no entry in prd-trace.json; name the requirements it became, or why it was left out` });
+  }
+  return findings;
+}
+
+function runFormat(runDir) {
+  const run = readJson(join(runDir, 'run.json'));
+  return run ? specFormat(run) : 1;
+}
+
 export function validateSpec(runDir, profile) {
   const findings = [];
   const scenarios = loadScenarios(runDir);
   if (!Array.isArray(scenarios)) {
     return [{ code: 'scenario-missing-field', id: 'scenarios.json', message: 'scenarios.json must contain a JSON array of scenarios' }];
   }
+  const format = runFormat(runDir);
   const seen = new Map();
   for (const s of scenarios) {
     const id = s?.id ?? null;
@@ -89,8 +468,12 @@ export function validateSpec(runDir, profile) {
   for (const [id, n] of seen) {
     if (n > 1) findings.push({ code: 'duplicate-id', id, message: `${id} appears ${n} times` });
   }
+  if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios), ...prdFindings(runDir));
   const designPath = join(runDir, 'design.md');
   if (existsSync(designPath)) {
+    if (format >= 2 && !hasDiagram(readFileSync(designPath, 'utf8'))) {
+      findings.push({ code: 'design-no-diagram', id: null, message: `design.md has no diagram; add a fenced block named ${DIAGRAM_FENCES.join(' or ')}` });
+    }
     if (!proseComplete(designPath)) {
       findings.push({ code: 'design-unfinished', id: null, message: 'design.md has no final "status:" line' });
     }
@@ -127,8 +510,8 @@ export function addGaps(runDir, perspective, gaps) {
     const id = `G-${++n}`;
     all.push({
       id, perspective, about: g.about ?? null, missing: g.missing ?? '', default: g.default ?? '', blocks,
-      state: blocks ? 'open' : 'closed',
-      closed_by: blocks ? null : 'default',
+      state: 'open',
+      closed_by: null,
       reason: null,
     });
     ids.push(id);
@@ -151,5 +534,10 @@ export function closeGap(runDir, id, by, reason) {
 }
 
 export function openBlocking(runDir) {
-  return loadGaps(runDir).filter((g) => g.state === 'open' && g.blocks);
+  return openGaps(runDir).filter((g) => g.blocks);
+}
+
+// Every open gap, blocking or not: a default nobody has answered is still open.
+export function openGaps(runDir) {
+  return loadGaps(runDir).filter((g) => g.state === 'open');
 }

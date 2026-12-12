@@ -18,6 +18,7 @@ This repository is a Claude Code **marketplace** containing one plugin,
 | Type | Name | What it does |
 |------|------|--------------|
 | Skill | **mental-model** | Builds deep understanding of code through structured teaching + an adaptive quiz. Analyzes a branch diff, PR, directory, or whole repo; teaches with ASCII diagrams + bite-sized notes; then runs a Leitner-system spaced-repetition quiz. |
+| Skill | **prd** | Turns an idea into a PRD: gathers context from what is connected (notes, the code, the web), talks it through, then writes the document and an HTML page with a mock, and says whether it is ready to build. Has no dependency on a repository, so it also works as a skill in the Claude apps. |
 | Skill | **factory-spec** | Turns a product request into a locked spec for a Factory run, in conversation with you. |
 | Skill | **factory-run** | Carries out a locked Factory run, unattended, and opens a pull request. |
 
@@ -91,6 +92,63 @@ When the plan gave a task the wrong paths, the worker says which ones it needs, 
 confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
+
+### Writing a profile
+
+`factory init` needs `.factory/profile.json` in the repository and refuses without it. This is a
+minimal one with every required section; copy it and change the commands to your own:
+
+```json
+{
+  "branch": { "pattern": "factory/{run}", "never_commit": ["main"] },
+  "ladder": ["haiku", "sonnet", "opus"],
+  "limits": {},
+  "checkers": { "cmd": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false } },
+  "standing": [{ "id": "tests", "checker": "cmd", "ref": "npm test", "paths": ["src/"] }],
+  "environments": {},
+  "protected": { "paths": [".github/"], "commands": ["git push", "gh pr merge"] },
+  "pull_request": "git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}"
+}
+```
+
+### The spec format
+
+A run records `spec_format` in its `run.json`. New runs are format 2; a run without the field is
+format 1 and is validated, locked and run as before. `factory validate spec` applies these rules
+to format 2 only.
+
+- `spec.md` opens with an overview before the first requirement: `## Summary` (an executive
+  summary of at most 100 words), then `## Problem` (what is wrong or missing today), then the
+  scope and at least one diagram (a fenced block named `flow` or `sequence`). The findings are
+  `overview-no-summary`, `summary-too-long`, `overview-no-problem` and `overview-no-diagram`.
+- Each requirement is `## R-n <title>`, then one sentence in italics, then `#### Acceptance
+  criteria` with one sentence per bullet. Further groups are level 4 headings (`Failure handling`,
+  `Exact wording`, `Definitions`, `Data`). No paragraph is longer than 60 words, and no level 2 or
+  3 heading appears inside a requirement.
+- Each scenario in `scenarios.json` has `covers`, a non-empty array of the requirement ids it
+  proves, and every requirement is covered by at least one scenario.
+- `surfaces.json` is optional: use it when the work has something a person or caller touches (a card,
+  a page, an endpoint, a job); a refactor or a doc change has none. It is an array of surfaces, each
+  with a unique `name`, a `kind` (`ui`, `api`, `job` or `other`), `states` (each a unique `name`, a
+  one-sentence `when`, and an optional `shows`), `actions`, and an optional `not_possible` list of
+  `{state, action, why}`. A scenario joins a surface with `surface`, `state`, `action` and, when the
+  state changes, `next`. The approval page shows one block per surface: a state diagram, a grid of
+  state by action (a cell with neither a scenario nor a `not_possible` entry shows as a gap), and the
+  scenarios grouped by action; checker, ref and red-first sit in a fold for the builder. The findings
+  are `surfaces-invalid`, `surface-duplicate`, `scenario-surface-unknown`, `scenario-surface-incomplete`,
+  `scenario-state-unknown`, `scenario-action-unknown`, `scenario-not-possible`,
+  `surface-no-happy-path`, `surface-no-unhappy-path`, `surface-state-unused` and
+  `surface-action-unused`. `surfaces.json` is locked with the spec.
+- `design.md` holds a diagram. Each `## A-n` section opens with one to three plain sentences, then
+  its `Serves:` and `Files:` lines, then a `#### Detail` heading for the exact formats; the
+  approval page folds what is under `#### Detail`.
+- Every gap a reviewer reports starts open, including one with a proposed default. `factory gap
+  close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
+  while any gap is open.
+
+### Starting from a document
+
+`factory init --from <file or folder>` starts a run from any text document: a PRD, a design doc, a ticket or meeting notes. Nothing is turned away for its format, because the spec agent reads it, tells the owner what it answers and what is missing, and asks for the rest. The run keeps a frozen copy as `source.md`, so later edits to the original change nothing; other documents and mock files in a folder are kept in `source-files/`. A document written by the `prd` skill adds more: each row of its open questions becomes an open gap that `factory lock` refuses to pass, and the spec agent writes `prd-trace.json`, which says for each behaviour which spec requirements it became or why it was left out. The approval page then shows the trace in a "From the PRD" section. `source.md` and `prd-trace.json` are locked with the spec.
 
 ### A judge for a check
 
@@ -188,6 +246,7 @@ ak-skills/                       # marketplace (this repo)
   ak-skills/                     # the plugin
     .claude-plugin/plugin.json
     skills/mental-model/SKILL.md
+    skills/prd/                    SKILL.md, the PRD template, the page template, test prompts
     skills/factory-spec/SKILL.md
     skills/factory-run/SKILL.md
     agents/                      # Factory agents

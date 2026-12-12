@@ -3,8 +3,9 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile, loadRunProfile } from './profile.mjs';
-import { createRun, resolveRun, loadRun, startRun, factoryHome } from './runs.mjs';
-import { validateSpec, closeGap } from './spec.mjs';
+import { createRun, resolveRun, loadRun, saveRun, startRun, factoryHome } from './runs.mjs';
+import { validateSpec, closeGap, addGaps } from './spec.mjs';
+import { readSource, copySource, sourceTitle } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
@@ -54,12 +55,44 @@ function positive(flags, name, fallback) {
 
 export const verbs = {
   init({ flags }) {
-    if (typeof flags.request !== 'string' || !flags.request.trim()) throw new Error('init needs --request <text>');
+    const hasRequest = typeof flags.request === 'string' && flags.request.trim() !== '';
+    if (flags.from === undefined && !hasRequest) throw new Error('init needs --request <text> or --from <document or folder>');
+    // Every refusal about the source comes before the run folder exists.
+    const src = flags.from === undefined ? null : readSource(flags.from);
+    if (src && !src.main && !hasRequest) {
+      throw new Error('the folder has several documents, so pass --request <text> to say what to build');
+    }
+    const p = src?.parsed ?? null;
+    const title = src?.main ? sourceTitle(src.main.text, p) : null;
+    const request = hasRequest ? flags.request : title;
     const cwd = process.cwd();
     const root = git(cwd, 'rev-parse', '--show-toplevel');
     loadProfile(root);
-    const { runId, runDir } = createRun({ cwd: root, request: flags.request });
-    return { run_id: runId, run_dir: runDir, checklists: CHECKLISTS_DIR };
+    const { runId, runDir } = createRun({ cwd: root, request });
+    const out = { run_id: runId, run_dir: runDir, checklists: CHECKLISTS_DIR };
+    if (!src) return out;
+    try {
+      const copy = copySource(runDir, src);
+      const kind = !src.main ? 'documents' : p.behaviours.length ? 'prd' : 'document';
+      saveRun(runDir, { ...loadRun(runDir), source: { path: copy.path, sha256: copy.sha256, title, kind, state: p?.state ?? null } });
+      // Each open question is a gap, so the rule that lock refuses while a gap is open covers it.
+      const questions = p?.questions ?? [];
+      const gapIds = questions.length
+        ? addGaps(runDir, 'prd', questions.map((q) => ({ about: q.id, missing: q.question, default: q.answer, blocks: q.blocks })))
+        : [];
+      out.source = {
+        title, kind, words: src.main ? src.main.text.split(/\s+/).filter(Boolean).length : 0,
+        state: p?.state ?? null, state_reason: p?.state_reason ?? '', priority: p?.priority ?? null,
+        has_summary: Boolean(p?.summary), has_problem: Boolean(p?.problem),
+        behaviours: p?.behaviours ?? [], use_cases: p?.use_cases ?? [],
+        open_questions: questions.length, blocking_questions: questions.filter((q) => q.blocks).length,
+        files: copy.files, documents: copy.documents, gap_ids: gapIds,
+      };
+    } catch (e) {
+      rmSync(runDir, { recursive: true, force: true });
+      throw e;
+    }
+    return out;
   },
   validate({ flags, positionals }) {
     if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');

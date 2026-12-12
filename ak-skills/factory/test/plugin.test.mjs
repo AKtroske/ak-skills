@@ -214,7 +214,7 @@ test('the decider says a triage decide leaves the scenario unbuilt', () => {
   assert.match(body, /does not get the scenario built/);
 });
 
-const CHECKLIST_COUNTS = { experience: 9, checks: 3, technical: 9 };
+const CHECKLIST_COUNTS = { experience: 12, checks: 6, technical: 10 };
 
 test('each checklist exists and every line item ends with a question mark', () => {
   for (const [name, count] of Object.entries(CHECKLIST_COUNTS)) {
@@ -300,13 +300,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.3.0', () => {
+test('plugin.json and marketplace.json agree on version 1.4.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.3.0');
-  assert.equal(market.metadata.version, '1.3.0');
-  assert.equal(entry.version, '1.3.0');
+  assert.equal(plugin.version, '1.4.0');
+  assert.equal(market.metadata.version, '1.4.0');
+  assert.equal(entry.version, '1.4.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);
@@ -363,4 +363,23 @@ test('factory-run follows a failed command\'s next, resends a bad reply once, an
   assert.match(run, /exits non-zero and the JSON object on its last line has a `next` action, do that action/);
   assert.match(run, /without a `next`, send its error text once to the same agent with SendMessage/);
   assert.match(run, /If `factory next` exits non-zero without printing an action, show its error and the output of `factory status --run <run-id>`, and stop/);
+});
+
+test('the spec skill asks for the format 2 shape, covers, the gap rule and the planner rule', () => {
+  const { body } = readSkill('factory-spec');
+  for (const re of [
+    /one sentence in italics/, /#### Acceptance criteria/, /`Exact wording`/, /`flow` diagram of who does what/, /`sequence` diagram/,
+    /`covers`/, /each requirement needs at least one scenario/, /Never add a sentence to an existing paragraph/,
+    /Non-blocking gaps are open too/, /--by default/, /--by spec-changed/, /--by out-of-scope/,
+    /Settle a planner question yourself/, /Writing a profile/, /lead with the point/,
+  ]) assert.match(body, re);
+  assert.ok(!body.includes('\u2014'), 'no em dash');
+});
+
+test('the planner and reviewer agents ask for the two-layer design and for where a default goes', () => {
+  const planner = readFileSync(join(AGENTS_DIR, 'planner.md'), 'utf8');
+  assert.match(planner, /`#### Detail`/);
+  assert.match(planner, /`flow` diagram/);
+  assert.match(planner, /`sequence` diagram/);
+  assert.match(readFileSync(join(AGENTS_DIR, 'spec-reviewer.md'), 'utf8'), /Goes in: acceptance bullet/);
 });

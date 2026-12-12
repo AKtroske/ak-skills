@@ -439,9 +439,13 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     parts.push(
       section('Read', bullets([at('spec.md'), at('scenarios.json'), at('grounding.md')])),
       section('Write', [
-        `Write ${at('design.md')}: one \`## A-n\` section per change, numbered from A-1. Each section has a \`Serves:\` line (the scenario ids it serves, comma separated) and a \`Files:\` line (the paths it changes, comma separated). The last non-empty line of the file is \`status:\` followed by \`complete\`.`,
+        `Write ${at('design.md')}: one \`## A-n\` section per change, numbered from A-1. Each section is written in two layers. The top layer is one to three plain sentences that a person who did not write the design can read: what changes and why. Then a \`Serves:\` line (the scenario ids it serves, comma separated) and a \`Files:\` line (the paths it changes, comma separated). Then a \`#### Detail\` heading, and under it the exact formats, signatures and file-level detail. Workers read all of it. The owner's approval page shows only what is above \`#### Detail\` and folds the rest.`,
         '',
-        fence('## A-1 <title>\nServes: S-1, S-2\nFiles: src/a.js, src/ui/\n<what changes and why>\n\nstatus: complete', 'markdown'),
+        'Near the top of the file, before the first section, put a `flow` diagram (a fenced block named flow) of the parts and how they connect. Add a `sequence` diagram (a fenced block named sequence) for any exchange with several steps between parties.',
+        '',
+        'The last non-empty line of the file is `status:` followed by `complete`. Every scenario is served by at least one section.',
+        '',
+        fence('```flow\nBrowser -> Request list\nRequest list -> Store\n```\n\n## A-1 <title>\nA buyer can now withdraw a request, so the list no longer shows stale ones.\nServes: S-1, S-2\nFiles: src/a.js, src/ui/\n\n#### Detail\n<exact formats, signatures, file-level detail>\n\nstatus: complete', 'markdown'),
       ].join('\n')),
     );
   } else if (mode === 'tasks') {

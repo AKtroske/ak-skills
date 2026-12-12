@@ -15,14 +15,46 @@ export const profile = (over = {}) => ({
 
 export const SPEC = `# Spec
 
+## Summary
+
+The build writes a greeting file and a marker file.
+
+## Problem
+
+Nothing writes the greeting file or the marker file today.
+
+## Scope
+
+- In: the two files.
+- Out: anything else.
+
+\`\`\`flow
+Build -> out.txt
+Build -> wired.txt
+\`\`\`
+
 ## R-1 Greeting file
-The build writes a greeting to out.txt.
+
+*The build writes a greeting to out.txt.*
+
+#### Acceptance criteria
+
+- The file out.txt holds the greeting.
 
 ## R-2 Wiring marker
-The build also leaves a wired.txt marker.
+
+*The build also leaves a wired.txt marker.*
+
+#### Acceptance criteria
+
+- The file wired.txt exists after the build.
 `;
 
 export const designFor = (serves = 'S-1', files = 'out.txt, test/') => `# Design
+
+\`\`\`flow
+Build -> out.txt
+\`\`\`
 
 ## A-1 Greeting
 Serves: ${serves}
@@ -32,7 +64,7 @@ status: complete
 `;
 
 export const scenario = (id, ref, over = {}) => ({
-  id, title: `Scenario ${id}`, kind: 'happy', given: 'an empty project', when: 'the build runs',
+  id, title: `Scenario ${id}`, kind: 'happy', covers: ['R-1', 'R-2'], given: 'an empty project', when: 'the build runs',
   then: [`the check for ${id} passes`], check: { checker: 'cmd', ref }, red_first: false, artifact: `evidence/${id}.json`, ...over,
 });
 

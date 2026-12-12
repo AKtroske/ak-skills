@@ -2,54 +2,66 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, openPlannerDispatch } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, openPlannerDispatch } from './helpers.mjs';
+import { writeRun, sampleRun } from './sample-run.mjs';
 import { mdToHtml } from '../lib/md.mjs';
 import { sequenceSvg, graphSvg } from '../lib/diagram.mjs';
 import { renderPage } from '../lib/render.mjs';
 
 const repo = tmpRepo({ 'a.txt': 'x' });
 const page = (runDir) => readFileSync(renderPage(runDir), 'utf8');
-const scenarioData = (html) => {
-  const m = /<script type="application\/json" id="scenario-data">([\s\S]*?)<\/script>/.exec(html);
-  return m ? JSON.parse(m[1]) : null;
+// The balanced element with the given id, tag included.
+const block = (html, id) => {
+  const m = new RegExp(`<(section|details|article|div) [^>]*id="${id}"`).exec(html);
+  if (!m) return null;
+  const re = new RegExp(`<${m[1]}[\\s>]|</${m[1]}>`, 'g');
+  re.lastIndex = m.index;
+  let depth = 0;
+  for (let t = re.exec(html); t; t = re.exec(html)) {
+    depth += t[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return html.slice(m.index, re.lastIndex);
+  }
+  return null;
 };
-const section = (html, name) => {
-  const m = new RegExp(`<section id="${name}">([\\s\\S]*?)</section>`).exec(html);
-  return m ? m[1] : null;
-};
-const GAP = (o) => ({ perspective: 'experience', about: 'R-2', missing: 'what an empty list says', default: 'show "No requests"', blocks: false, ...o });
+const GAP = (o) => ({ id: 'G-1', perspective: 'experience', about: 'R-2', missing: 'what an empty list says', default: 'show "No requests"', blocks: false, state: 'closed', closed_by: 'default', reason: '', ...o });
+const SPEC1 = '# T\n\n## R-1 x\ntext\n';
+const SC1 = { id: 'S-1', title: 'one', kind: 'happy', given: 'a', when: 'b', then: ['c'], check: { checker: 'cmd', ref: 'true' } };
 
-test('S-22: a gap closed by default is listed under Assumptions with the default used', () => {
-  const run = seedRun(repo, { ...LOCKED, gaps: [GAP()] });
-  const s = section(page(run), 'assumptions');
+// Replaced: the old "Assumptions"/"Gaps" section tests, the script-block tests, the old
+// design/tasks/summary/unparsable tests; each has an equivalent below for the new structure.
+
+test('a gap closed by default is listed under settled assumptions, folded, with a count', () => {
+  const html = page(writeRun({ spec: SPEC1, gaps: [GAP()] }));
+  const s = block(html, 'assumptions');
+  assert.match(s, /^<details id="assumptions"><summary>Settled assumptions \(1\)<\/summary>/);
   assert.match(s, /G-1/);
   assert.match(s, /show &quot;No requests&quot;/);
-  assert.doesNotMatch(section(page(run), 'gaps'), /G-1/);
+  assert.equal(block(html, 'gaps'), null);
 });
 
-test('an open blocking gap is marked as blocking approval', () => {
-  const run = seedRun(repo, { ...LOCKED, lock: false, gaps: [GAP({ blocks: true })] });
-  const s = section(page(run), 'gaps');
+test('an open blocking gap is marked as blocking approval, in the decisions block', () => {
+  const s = block(page(writeRun({ spec: SPEC1, gaps: [GAP({ blocks: true, state: 'open', closed_by: null })] })), 'needs-you');
   assert.match(s, /G-1/);
-  assert.match(s, /open: blocks approval/);
+  assert.match(s, /blocks approval/);
+  assert.match(s, /Proposed default: show &quot;No requests&quot;/);
 });
 
-test('a gap closed another way lists how it closed', () => {
-  const run = seedRun(repo, { ...LOCKED, lock: false, gaps: [GAP({ blocks: true })] });
-  factory(['gap', 'close', 'G-1', '--by', 'out-of-scope', '--reason', 'later', '--run', run]);
-  const s = section(page(run), 'gaps');
+test('a gap closed another way lists how it closed, under other gaps', () => {
+  const s = block(page(writeRun({ spec: SPEC1, gaps: [GAP({ closed_by: 'out-of-scope', reason: 'later' })] })), 'gaps');
+  assert.match(s, /Other gaps \(1\)/);
   assert.match(s, /out-of-scope/);
   assert.match(s, /later/);
 });
 
-test('the page makes no external request', () => {
-  const run = seedRun(repo, { ...LOCKED, scenarios: [S1, S2], gaps: [GAP()], tasks: tasksFile([task('T-001')]) });
-  writeFileSync(join(run, 'decisions.md'), '## D-1\nchose a thing\n');
+test('the page makes no external request, has no script, and carries a policy', () => {
+  const run = writeRun({ spec: SPEC1, scenarios: [SC1], gaps: [GAP()], tasks: { tasks: [{ id: 'T-001', title: 'a' }] }, decisions: '## D-1\nchose a thing\n' });
   const html = page(run);
   assert.doesNotMatch(html, /https?:\/\//);
   assert.doesNotMatch(html, /<link\b/);
   assert.doesNotMatch(html, /\ssrc=/);
   assert.doesNotMatch(html, /url\(|@import/);
+  assert.doesNotMatch(html, /<script/i);
+  assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">/);
   assert.match(html, /prefers-color-scheme:\s*dark/);
 });
 
@@ -58,31 +70,13 @@ test('no resource-loading tag is emitted whatever the input', () => {
     '# T <link rel=stylesheet href=x>', '## R-1 x', '<img src=x onerror=alert(1)>', '![pic](https://e.invalid/p.png)',
     '<iframe src=x></iframe><script src=x></script>', '[a](https://e.invalid/)',
   ].join('\n');
-  const run = seedRun(repo, { ...LOCKED, spec: evil });
-  writeFileSync(join(run, 'design.md'), evil);
-  writeFileSync(join(run, 'decisions.md'), evil);
-  const html = page(run);
+  const html = page(writeRun({ spec: evil, design: evil, decisions: evil }));
   assert.doesNotMatch(html, /<link\b/);
   assert.doesNotMatch(html, /<img\b/);
   assert.doesNotMatch(html, /<iframe\b/);
-  assert.doesNotMatch(html, /<script[^>]*\ssrc=/);
+  assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /url\(|@import/);
   assert.match(html, /<a href="https:\/\/e\.invalid\/" rel="noopener noreferrer">a<\/a>/);
-});
-
-test('the scenario table data equals scenarios.json', () => {
-  const run = seedRun(repo, { ...LOCKED, scenarios: [S1, S2] });
-  assert.deepEqual(scenarioData(page(run)), [S1, S2]);
-});
-
-test('a scenario title that closes the script block stays data', () => {
-  const bad = { ...S1, title: '</script><script>alert(1)</script>' };
-  const run = seedRun(repo, { ...LOCKED, scenarios: [bad] });
-  const html = page(run);
-  assert.deepEqual(scenarioData(html), [bad]);
-  assert.doesNotMatch(html, /<script>alert/);
-  assert.equal((html.match(/<\/script>/g) || []).length, 2, 'only the page own two script blocks close');
-  assert.doesNotMatch(html, /innerHTML/);
 });
 
 test('text is escaped', () => {
@@ -90,8 +84,7 @@ test('text is escaped', () => {
 });
 
 test('raw html in spec.md is shown as text', () => {
-  const run = seedRun(repo, { ...LOCKED, spec: '# T\n\n## R-1 x\n<img src=x onerror=alert(1)>\n' });
-  const html = page(run);
+  const html = page(writeRun({ spec: '# T\n\n## R-1 x\n<img src=x onerror=alert(1)>\n' }));
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
@@ -187,49 +180,43 @@ test('graphSvg returns on a cycle', () => {
   assert.match(mdToHtml('```flow\nA -> B\nB -> A\nC -> C\n```'), /<svg\b/);
 });
 
+
 test('a task title with markup renders as text in the graph', () => {
-  const run = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001', { title: 'a < b & <script>x</script>' })]) });
-  const html = page(run);
-  assert.match(section(html, 'tasks'), /a &lt; b &amp; &lt;script&gt;x&lt;\/script&gt;/);
-  assert.doesNotMatch(section(html, 'tasks'), /<script>/);
+  const t = block(page(writeRun({ tasks: { tasks: [{ id: 'T-001', title: 'a < b & <script>x</script>' }] } })), 'tasks');
+  assert.match(t, /a &lt; b &amp; &lt;script&gt;x&lt;\/script&gt;/);
+  assert.doesNotMatch(t, /<script/);
 });
 
-test('the design and tasks sections appear only when their files exist', () => {
-  const bare = seedRun(repo, { spec: LOCKED.spec, scenarios: [S1] });
-  const a = page(bare);
-  assert.equal(section(a, 'design'), null);
-  assert.equal(section(a, 'tasks'), null);
-  assert.equal(section(a, 'decisions'), null);
-  assert.equal(section(a, 'assumptions'), null);
-  assert.ok(section(a, 'behaviour'));
-  const full = seedRun(repo, { ...LOCKED, tasks: tasksFile([task('T-001'), task('T-002', { after: ['T-001'] })]) });
-  writeFileSync(join(full, 'decisions.md'), '## D-1 Use a list\nbecause\n');
-  const b = page(full);
-  assert.match(section(b, 'design'), /Request list/);
-  assert.match(section(b, 'tasks'), /<svg\b/);
-  assert.match(section(b, 'tasks'), /T-002/);
-  assert.match(section(b, 'decisions'), /Use a list/);
+test('the design, tasks and decisions blocks appear only when their files exist', () => {
+  const a = page(writeRun({ spec: SPEC1, scenarios: [SC1] }));
+  for (const id of ['design', 'tasks', 'decisions', 'assumptions', 'reference']) assert.equal(block(a, id), null, id);
+  assert.ok(block(a, 'requirements'));
+  const b = page(sampleRun());
+  assert.match(block(b, 'design'), /Item page/);
+  assert.match(block(b, 'tasks'), /<svg\b/);
+  assert.match(block(b, 'tasks'), /Tasks \(3\)/);
+  assert.match(block(b, 'decisions'), /Decisions \(1\)/);
+  assert.match(block(b, 'decisions'), /Use a list/);
 });
 
-test('the title and summary come from spec.md before its first R- heading', () => {
-  const run = seedRun(repo, { ...LOCKED, spec: '# Withdraw\n\nBuyers can take a request back.\n\n## R-1 One\ntext\n' });
-  const html = page(run);
+test('the title and overview come from spec.md before its first R- heading, as primary content', () => {
+  const html = page(writeRun({ spec: '# Withdraw\n\nBuyers can take a request back.\n\n## R-1 One\ntext\n' }));
   assert.match(html, /<h1>Withdraw<\/h1>/);
-  assert.match(html, /<p>Buyers can take a request back\.<\/p>/);
+  assert.match(block(html, 'overview'), /<p>Buyers can take a request back\.<\/p>/);
+  assert.doesNotMatch(html, /lede/);
 });
 
-test('an unparsable gaps.json or tasks-validated.json is named in its section and the page still renders', () => {
-  const run = seedRun(repo, LOCKED);
-  writeFileSync(join(run, 'gaps.json'), '{nope');
-  writeFileSync(join(run, 'tasks-validated.json'), '[[');
-  const html = page(run);
-  assert.match(section(html, 'gaps'), /gaps\.json/);
-  assert.match(section(html, 'tasks'), /tasks-validated\.json/);
-  assert.ok(section(html, 'behaviour'));
+test('an unparsable gaps, scenarios or tasks file is named and the page still renders', () => {
+  const html = page(writeRun({ spec: SPEC1, gaps: '{nope', scenarios: '[[', tasks: '[[' }));
+  assert.match(block(html, 'gaps'), /gaps\.json/);
+  assert.match(block(html, 'needs-you'), /gaps\.json/);
+  assert.match(block(html, 'other-scenarios'), /scenarios\.json/);
+  assert.match(block(html, 'tasks'), /tasks-validated\.json/);
+  assert.ok(block(html, 'requirements'));
 });
 
 test('factory render prints the page and no next field, and writes only spec.html', () => {
-  const run = seedRun(repo, LOCKED);
+  const run = seedRun(repo, { ...LOCKED, lock: false });
   const r = factory(['render', '--run', run]);
   assert.equal(r.code, 0);
   assert.deepEqual(Object.keys(r.json), ['page']);
@@ -300,7 +287,7 @@ test('a 50 KB sequence line is parsed in linear time', () => {
 });
 
 test('each diagram on a page has its own arrow marker id', () => {
-  const run = seedRun(repo, { ...LOCKED, spec: '# T\n\n## R-1 x\n```flow\nA -> B\n```\n```sequence\nA -> B: m\n```\n', tasks: tasksFile([task('T-001'), task('T-002', { after: ['T-001'] })]) });
+  const run = writeRun({ spec: '# T\n\n## R-1 x\n```flow\nA -> B\n```\n```sequence\nA -> B: m\n```\n', tasks: { tasks: [{ id: 'T-001' }, { id: 'T-002', after: ['T-001'] }] } });
   const html = page(run);
   const ids = [...html.matchAll(/<marker id="([^"]+)"/g)].map((m) => m[1]);
   assert.ok(ids.length >= 3);
