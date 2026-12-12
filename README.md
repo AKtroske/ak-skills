@@ -18,6 +18,7 @@ This repository is a Claude Code **marketplace** containing one plugin,
 | Type | Name | What it does |
 |------|------|--------------|
 | Skill | **mental-model** | Builds deep understanding of code through structured teaching + an adaptive quiz. Analyzes a branch diff, PR, directory, or whole repo; teaches with ASCII diagrams + bite-sized notes; then runs a Leitner-system spaced-repetition quiz. |
+| Skill | **prd** | Turns an idea into a PRD: gathers context from what is connected (notes, the code, the web), talks it through, then writes the document and an HTML page with a mock, and says whether it is ready to build. Has no dependency on a repository, so it also works as a skill in the Claude apps. |
 | Skill | **factory-spec** | Turns a product request into a locked spec for a Factory run, in conversation with you. |
 | Skill | **factory-run** | Carries out a locked Factory run, unattended, and opens a pull request. |
 
@@ -241,6 +242,7 @@ ak-skills/                       # marketplace (this repo)
   ak-skills/                     # the plugin
     .claude-plugin/plugin.json
     skills/mental-model/SKILL.md
+    skills/prd/                    SKILL.md, the PRD template, the page template, test prompts
     skills/factory-spec/SKILL.md
     skills/factory-run/SKILL.md
     agents/                      # Factory agents
