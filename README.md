@@ -141,6 +141,25 @@ minimal one with every required section; copy it and change the commands to your
 }
 ```
 
+A checker may carry `"level"`: `"e2e"` when it runs the product the way a user or caller does, or
+`"unit"`; it is optional, and any other value is a profile error. The level is advice: the approval
+page marks each scenario "end to end", "unit" (with the reason the scenario gives) or "not end to
+end", and counts them under "At a glance". Nothing blocks a lock because of a level. A scenario
+whose checker is a unit checker can say why that is enough with `"level": "unit"` and a one-sentence
+`"why"`.
+
+```json
+"checkers": {
+  "unit": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false, "level": "unit" },
+  "e2e": { "cmd": "{ref}", "env": "local", "timeout_s": 900, "alone": true, "level": "e2e" }
+}
+```
+
+A repository whose tests all run through one test runner can define a second checker, with the
+same command, for its end-to-end tests. A standing check with no `paths` runs only in the final
+round, never after a single task, so a command that runs the built product once on a fixture (a
+smoke run) belongs there.
+
 ### The spec format
 
 A run records `spec_format` in its `run.json`. New runs are format 3; a run without the field is

@@ -414,6 +414,8 @@ function repositoryContext(runDir, mode, cmd, cwd, files) {
 const SIZE_RULE = (limit) => `A task is the smallest slice that has its own check. If you cannot list \`touches\`, the task is too vague: split it. Keep \`touches\` to at most ${limit} entries.`;
 const CHECKS_FIRST = 'For every scenario with `red_first: true`, a task with `role: "check"` writes the test first, touching only test paths. Build tasks that follow must come `after` it and must not list those test paths in `touches`.';
 
+const E2E_RULE = 'When an end-to-end checker\'s command runs a script or harness that does not exist yet, the first build task creates it, and every task whose scenarios use that checker comes after it.';
+
 const CHECKS_RULE = 'A rule about the whole product belongs in the `checks` of the one task that completes it, not of every task: the final round checks every scenario anyway.';
 
 // The tasks that are parked, for the planner of a repair round and the decider of a triage.
@@ -467,7 +469,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     parts.push(
       section('Read', bullets([at('spec.md'), ...design, at('scenarios.json')])),
       section('Write', `Write ${at('tasks.json')} in this shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
-      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}`),
+      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}`),
     );
     const moved = run.base_moved?.grounded_changed ?? [];
     if (moved.length) {
@@ -534,7 +536,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     parts.push(
       section('Read', bullets([at('spec.md'), ...design, at('scenarios.json'), at('tasks.json'), at(`final/triage-${round}.json`)])),
       section('Write', `Append tasks to ${at('tasks.json')} with \`repairs\` set to the scenario and \`round\` set to ${round}. Do not change existing tasks. Task shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
-      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}`),
+      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}`),
       parkedSection(runDir),
     );
   }

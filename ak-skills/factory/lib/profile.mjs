@@ -40,6 +40,15 @@ export function judgeAgents(profile) {
   return out;
 }
 
+// How a checker exercises the product: `e2e` runs it the way a user or caller does, `unit` tests
+// a piece of it. The field is optional; an absent one is `unstated`. Advice only: nothing blocks.
+export const CHECKER_LEVELS = ['e2e', 'unit'];
+
+export function checkerLevel(profile, name) {
+  const def = profile?.checkers && Object.hasOwn(profile.checkers, name) ? profile.checkers[name] : null;
+  return def && CHECKER_LEVELS.includes(def.level) ? def.level : 'unstated';
+}
+
 export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
 
 // `pull_request` is the command, or `{ command, base }` where `base` names the branch the pull
@@ -106,6 +115,9 @@ function readProfileFile(path) {
   if (raw.checkers && typeof raw.checkers === 'object') {
     for (const [name, def] of Object.entries(raw.checkers)) {
       if (def && typeof def === 'object' && def.judge !== undefined) judgeOf(name, def.judge);
+      if (def && typeof def === 'object' && def.level !== undefined && !CHECKER_LEVELS.includes(def.level)) {
+        throw new ProfileError(`profile checker ${JSON.stringify(name)} level must be ${CHECKER_LEVELS.map((v) => JSON.stringify(v)).join(' or ')}; got ${JSON.stringify(def.level)}`, []);
+      }
     }
   }
   const reviewTasks = raw.review?.tasks;

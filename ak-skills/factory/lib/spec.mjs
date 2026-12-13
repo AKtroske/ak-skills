@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
 import { specFormat } from './runs.mjs';
+import { checkerLevel } from './profile.mjs';
 import { sketchProblems, SKETCH_KINDS } from './sketch.mjs';
 import { parsePrd, traceEntryProblem } from './prd.mjs';
 
@@ -70,6 +71,26 @@ function missingFields(s) {
   if (!s?.check || typeof s.check.checker !== 'string' || !s.check.checker) missing.push('check.checker');
   if (typeof s?.artifact !== 'string' || !s.artifact) missing.push('artifact');
   return missing;
+}
+
+// A scenario may say it is a unit-level rule: `level: "unit"` and `why`, one sentence on why an
+// end-to-end check is not needed. Shape only; a checker that is not end to end is never a finding.
+function levelProblem(s) {
+  if (!s || typeof s !== 'object') return null;
+  const has = (k) => s[k] !== undefined;
+  if (has('level') && s.level !== 'unit') return `"level" must be exactly "unit" when present; got ${JSON.stringify(s.level)}`;
+  if (has('level') && (typeof s.why !== 'string' || !s.why.trim())) return '"level": "unit" needs a non-empty "why", one sentence on why an end-to-end check is not needed';
+  if (!has('level') && has('why')) return '"why" is only meaningful with "level": "unit"; add the level or remove "why"';
+  return null;
+}
+
+// Where a scenario stands on being checked the way a user or caller would:
+// `e2e` (its checker is end to end), `unit-stated` (a unit-level rule with a reason) or
+// `unit-unstated` (everything else). Advice for the page and for status, never a finding.
+export function scenarioStanding(scenario, profile) {
+  if (checkerLevel(profile, scenario?.check?.checker) === 'e2e') return 'e2e';
+  const why = scenario?.why;
+  return scenario?.level === 'unit' && typeof why === 'string' && why.trim() ? 'unit-stated' : 'unit-unstated';
 }
 
 // ---- Format 2: the shape of a requirement ----
@@ -489,6 +510,8 @@ export function validateSpec(runDir, profile) {
     } else if (!Object.hasOwn(profile.checkers || {}, s.check.checker)) {
       findings.push({ code: 'unknown-checker', id, message: `${id} names checker "${s.check.checker}", which the profile does not define` });
     }
+    const lp = levelProblem(s);
+    if (lp) findings.push({ code: 'scenario-level-invalid', id, message: `${id ?? '(no id)'}: ${lp}` });
     if (id) seen.set(id, (seen.get(id) || 0) + 1);
   }
   for (const [id, n] of seen) {

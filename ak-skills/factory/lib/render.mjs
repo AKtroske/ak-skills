@@ -4,7 +4,9 @@ import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
-import { SUMMARY_HEADING, PROBLEM_HEADING, isPlainName } from './spec.mjs';
+import { SUMMARY_HEADING, PROBLEM_HEADING, isPlainName, scenarioStanding } from './spec.mjs';
+import { loadRun } from './runs.mjs';
+import { loadRunProfile, checkerLevel } from './profile.mjs';
 import { sketchProblems, sketchHtml, SKETCH_CSS } from './sketch.mjs';
 import { parsePrd, sourceTitle, traceEntryProblem } from './prd.mjs';
 
@@ -173,9 +175,9 @@ function splitOpening(overview) {
 
 const arr = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map(str).filter((x) => x.trim());
 
-function gherkin(sc, anchor) {
+function gherkin(sc, anchor, mark = () => ({ head: '', line: '' })) {
   const idText = str(sc.id);
-  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))}${sc.kind ? ` <span class="tag">${esc(sc.kind)}</span>` : ''}</div>`;
+  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))}${sc.kind ? ` <span class="tag">${esc(sc.kind)}</span>` : ''}${mark(sc).head}</div>${mark(sc).line}`;
   const step = (word, items) => items.map((t, i) => `<div class="gl"><span class="kw">${i === 0 ? word : 'And'}</span> ${esc(t)}</div>`).join('');
   const c = sc.check && typeof sc.check === 'object' ? [sc.check.checker, sc.check.ref].filter(Boolean).map(str).join(': ') : '';
   const chk = c ? `<details class="mini chk"><summary>For the builder</summary><div><span class="kw">Check:</span> <code>${esc(c)}</code></div></details>` : '';
@@ -214,9 +216,9 @@ const kindMark = (sc) => (isHappy(sc)
   : `<span class="mk odd" title="not the happy path">▲ ${esc(str(sc.kind) || 'other')}</span>`);
 
 // One scenario inside a surface block: the state it starts in leads, builder data is left out.
-function surfaceGherkin(sc, anchor, sf) {
+function surfaceGherkin(sc, anchor, sf, mark = () => ({ head: '', line: '' })) {
   const idText = str(sc.id);
-  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))} ${kindMark(sc)}</div>`;
+  const head = `<div class="sh"><span class="kw">Scenario:</span> ${esc([idText, str(sc.title)].filter(Boolean).join(' '))} ${kindMark(sc)}${mark(sc).head}</div>${mark(sc).line}`;
   const line = (word, t) => `<div class="gl"><span class="kw">${word}</span> ${esc(t)}</div>`;
   const steps = (word, items) => items.map((t, i) => line(i === 0 ? word : 'And', t)).join('');
   const given = arr(sc.given);
@@ -294,7 +296,7 @@ function surfaceBlock(sf, n, mine, ctx) {
   const groups = actions.map((ac) => {
     const these = mine.filter((sc) => str(sc.action) === ac);
     if (!these.length) return '';
-    return `<h4>${esc(ac || 'No action named')}</h4>${these.map((sc) => surfaceGherkin(sc, anchors.get(sc), sf)).join('')}`;
+    return `<h4>${esc(ac || 'No action named')}</h4>${these.map((sc) => surfaceGherkin(sc, anchors.get(sc), sf, ctx.mark)).join('')}`;
   }).join('');
 
   const builder = fold(`surf-${n}-checks`, 'How each is checked (for the builder)', table(['Scenario', 'Checker', 'Ref', 'Red first'], mine.map((sc) => {
@@ -537,12 +539,25 @@ export function renderPage(runDir) {
     return a;
   };
 
+  // How each scenario is checked, as advice. Without a readable profile there are no marks and no counts.
+  let profile = null;
+  try { profile = loadRunProfile(runDir, loadRun(runDir)); } catch { profile = null; }
+  const standingOf = (sc) => (profile ? scenarioStanding(sc, profile) : null);
+  const mark = (sc) => {
+    const st = standingOf(sc);
+    if (st === 'e2e') return { head: ' <span class="mk" title="checked end to end">end to end</span>', line: '' };
+    if (st === 'unit-stated') return { head: ' <span class="mk" title="a unit-level rule, by choice">unit</span>', line: `<div class="muted">${esc(str(sc.why))}</div>` };
+    if (st === 'unit-unstated') return { head: ' <span class="tag blocks gap" title="not checked end to end, no reason given">⚠ not end to end</span>', line: '' };
+    return { head: '', line: '' };
+  };
+  const firstAnchor = new Map();
+
   // A scenario on a surface is shown in full once, in its surface block; everywhere else it is a link.
   const surfAnchors = new Map();
-  for (const sc of scenarios) if (onSurface(sc)) surfAnchors.set(sc, anchorFor(sc, 'surface'));
+  for (const sc of scenarios) if (onSurface(sc)) { surfAnchors.set(sc, anchorFor(sc, 'surface')); firstAnchor.set(sc, surfAnchors.get(sc)); }
   const surfaceHtml = surfaces.map((sf, i) => ({ sf, i })).map(({ sf, i }) => {
     const mine = scenarios.filter((sc) => onSurface(sc) && sc.surface === sf.name);
-    return surfaceBlock(sf, i + 1, mine, { anchors: surfAnchors, linkable, reqIds, counter });
+    return surfaceBlock(sf, i + 1, mine, { anchors: surfAnchors, linkable, reqIds, counter, mark });
   });
   const surfaceSection = surfaces.length ? section('surfaces', 'Behaviour by surface', surfaceHtml.join('\n')) : '';
 
@@ -553,7 +568,7 @@ export function renderPage(runDir) {
     const all = under.get(r.id);
     const mine = all.filter((sc) => !onSurface(sc));
     const surfaced = all.filter(onSurface);
-    const rendered = mine.map((sc) => { const a = anchorFor(sc, r.id); return { sc, a, html: gherkin(sc, a) }; });
+    const rendered = mine.map((sc) => { const a = anchorFor(sc, r.id); if (a && !firstAnchor.has(sc)) firstAnchor.set(sc, a); return { sc, a, html: gherkin(sc, a, mark) }; });
     const sLink = (sc) => (surfAnchors.get(sc) ? `<a href="#${surfAnchors.get(sc)}">${esc(str(sc.id))}</a>` : esc(str(sc.id)));
     const bySurface = [...new Set(surfaced.map((sc) => sc.surface))].map((name) => `${surfaced.filter((sc) => sc.surface === name).map(sLink).join(', ')} in ${esc(name)}`);
     const surfLine = bySurface.length ? `<p>${rendered.length ? 'Also' : 'Scenarios'}: ${bySurface.join('; ')}</p>` : '';
@@ -572,7 +587,7 @@ export function renderPage(runDir) {
   else if (loose.filter((sc) => !onSurface(sc)).length) {
     const looseHere = loose.filter((sc) => !onSurface(sc));
     const t = looseHere.length === scenarios.length ? 'Scenarios' : 'Other scenarios';
-    otherScen = fold('other-scenarios', `${t} (${looseHere.length})`, looseHere.map((sc) => gherkin(sc, anchorFor(sc, 'other'))).join(''));
+    otherScen = fold('other-scenarios', `${t} (${looseHere.length})`, looseHere.map((sc) => { const a = anchorFor(sc, 'other'); if (a && !firstAnchor.has(sc)) firstAnchor.set(sc, a); return gherkin(sc, a, mark); }).join(''));
   }
 
   const prd = prdFrom(runDir);
@@ -588,10 +603,34 @@ export function renderPage(runDir) {
   const decisionsPart = decisions === null ? '' : fold('decisions', decCount ? `Decisions (${decCount})` : 'Decisions', mdToHtml(decisions, counter));
   const reference = [designPart, assumptions, gapsOther, tasks, decisionsPart].filter(Boolean).join('\n');
 
+  // The levels line of the "At a glance" part: three counts, and the scenarios that need a look.
+  let levels = '';
+  if (profile && scenarios.length) {
+    const by = { e2e: [], 'unit-stated': [], 'unit-unstated': [] };
+    for (const sc of scenarios) by[standingOf(sc)].push(sc);
+    if (!Object.keys(profile.checkers ?? {}).some((n) => checkerLevel(profile, n) === 'e2e')) {
+      levels = '<p class="muted">The profile marks no checker as end to end, so no scenario is checked end to end.</p>';
+    } else {
+      const unstated = by['unit-unstated'];
+      const idLink = (sc) => (firstAnchor.get(sc) ? `<a href="#${firstAnchor.get(sc)}">${esc(str(sc.id))}</a>` : esc(str(sc.id)));
+      const groups = new Map();
+      for (const sc of unstated) {
+        const name = str(sc.check?.checker);
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(sc);
+      }
+      const lines = [...groups.entries()].sort((x, y) => y[1].length - x[1].length)
+        .map(([name, list]) => `<div>${esc(name || 'no checker')} (${list.length}): ${list.map(idLink).join(', ')}</div>`).join('');
+      const listing = unstated.length > 12 ? fold('levels-unstated', `Show the ${unstated.length} scenarios`, lines) : lines;
+      levels = `<p>Checked end to end: ${by.e2e.length}. Unit by choice: ${by['unit-stated'].length}. Not end to end, no reason given: ${unstated.length}.</p>`
+        + (unstated.length ? `<div class="muted">${listing}<p>These describe behaviour but are checked by a unit-level checker. Check them end to end, or give each a reason.</p></div>` : '');
+    }
+  }
+
   const prdPart = prdSection(prd, cardIds);
   const parts = [
     needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, assumed: gaps.assumed.length }),
-    reqs.length ? section('glance', 'Requirements at a glance', table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
+    reqs.length ? section('glance', 'Requirements at a glance', levels + table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
     prdPart,
     surfaceSection,
     reqs.length ? section('requirements', 'Requirements', cards.join('\n')) : '',
