@@ -68,3 +68,12 @@ export function appendLine(path, line) {
   }
   appendFileSync(path, line.endsWith('\n') ? line : line + '\n');
 }
+
+// Candidate tokens in Markdown: each code span whole (it may hold spaces), and each
+// whitespace-separated word outside code spans, also without surrounding punctuation.
+export function markdownTokens(text) {
+  const out = [];
+  const rest = text.replace(/`([^`\n]+)`/g, (_, span) => { out.push(span); return ' '; });
+  for (const w of rest.split(/\s+/).filter(Boolean)) out.push(w, w.replace(/^[(["']+|[)\]"',;.]+$/g, ''));
+  return out;
+}

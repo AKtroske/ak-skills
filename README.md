@@ -66,6 +66,8 @@ From spec to run: the spec stays in the run folder outside the repository and is
 never runs in the conversation that wrote the spec. Add `--here` to run it in the current session
 instead. `factory handoff --run <run-id>` prints what a new session needs: whether the run is
 ready, the folder, a title, the prompt and a command line.
+A run builds from the newest commit of its base branch when it starts, not the commit from when
+the spec was written. The move is recorded and shown by `factory status`.
 
 Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
