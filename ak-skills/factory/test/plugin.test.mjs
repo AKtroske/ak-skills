@@ -307,13 +307,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.4.1', () => {
+test('plugin.json and marketplace.json agree on version 1.5.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.4.1');
-  assert.equal(market.metadata.version, '1.4.1');
-  assert.equal(entry.version, '1.4.1');
+  assert.equal(plugin.version, '1.5.0');
+  assert.equal(market.metadata.version, '1.5.0');
+  assert.equal(entry.version, '1.5.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);
@@ -361,8 +361,18 @@ test('agent replies reach factory record through a file: no heredoc, no stdin, a
 
 test('factory-run takes the subagent type from the action\'s agent_type when it has one', () => {
   const run = readSkill('factory-run').body;
-  assert.ok(run.includes('3. `dispatch`: call the Agent tool with `subagent_type` set to `agent_type` when the action has one, otherwise `ak-skills:` followed by `agent`, `model` set to `model`'));
+  assert.ok(run.includes('4. `dispatch`: call the Agent tool with `subagent_type` set to `agent_type` when the action has one, otherwise `ak-skills:` followed by `agent`, `model` set to `model`'));
   assert.ok(run.includes('`agent_type`'));
+});
+
+test('both skills hand the run to a new session through factory handoff', () => {
+  const run = readSkill('factory-run');
+  assert.match(run.fm.description, /new session unless `--here`/);
+  assert.match(run.body, /factory handoff --run <run-id>/);
+  assert.match(run.body, /`--here`/);
+  assert.match(run.body, /other than `factory handoff`, `factory next` and `factory status`/);
+  assert.match(run.body, /Never ask the user anything/);
+  assert.match(readSkill('factory-spec').body, /factory handoff --run <run_id>/);
 });
 
 test('factory-run follows a failed command\'s next, resends a bad reply once, and stops when next itself fails', () => {

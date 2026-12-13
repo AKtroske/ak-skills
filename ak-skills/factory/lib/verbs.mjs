@@ -7,7 +7,7 @@ import { createRun, resolveRun, loadRun, saveRun, startRun, factoryHome } from '
 import { validateSpec, closeGap, addGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
-import { lockRun, LockRefused } from './lock.mjs';
+import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
 import { approveTask, parkTask } from './commit.mjs';
@@ -26,6 +26,53 @@ const CHECKLISTS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'chec
 // Thrown by a verb to print `out` as JSON and exit with `code`, with `note` on stderr.
 export class Exit extends Error {
   constructor(code, out, note) { super(note || ''); this.name = 'Exit'; this.code = code; this.out = out; }
+}
+
+// Wraps a value in single quotes for a shell.
+function shellQuote(v) {
+  return `'${String(v).replaceAll("'", "'\\''")}'`;
+}
+
+// The first non-empty line of the request, cut to 40 characters at a word boundary.
+function runTitle(runDir) {
+  const file = join(runDir, 'request.md');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const line = (text.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).find((l) => l) ?? '');
+  let cut = line;
+  if (line.length > 40) {
+    const head = line.slice(0, 41);
+    const at = head.lastIndexOf(' ');
+    cut = (at > 0 ? head.slice(0, at) : line.slice(0, 40)).replace(/[\s.,;:!?-]+$/, '');
+  }
+  return cut ? `Factory run: ${cut}` : 'Factory run';
+}
+
+// Whether a run can be started in a new session. Reads only.
+function handoffInfo(runDir) {
+  const run = loadRun(runDir);
+  const id = run.run_id;
+  const refuse = (reason, extra = {}) => { throw new Exit(1, { ready: false, run_id: id, reason, ...extra }, reason); };
+  if (run.end_state) {
+    const resumable = run.end_state === 'blocked';
+    refuse(
+      `the run has already ended (${run.end_state})${resumable ? `; /factory-run ${id} --here --resume resumes it` : ''}`,
+      resumable ? { resume_prompt: `/factory-run ${id} --here --resume` } : {},
+    );
+  }
+  if (run.stage === 'spec') refuse('the spec is not locked yet; finish and lock it with /factory-spec');
+  let changed;
+  try { changed = verifyLock(runDir).changed; } catch (e) { refuse(`the run is not locked: ${e.message}`); }
+  if (changed.length) refuse(`a locked file changed since the lock: ${changed.join(', ')}`);
+  const prompt = `/factory-run ${id} --here`;
+  return {
+    ready: true,
+    run_id: id,
+    cwd: run.repo_root,
+    title: runTitle(runDir),
+    prompt,
+    background: `This is a locked Factory run whose spec the owner has already approved. Follow the factory-run skill and the factory command, and ask nobody anything. The run folder is ${runDir}.`,
+    command: `claude ${shellQuote(prompt)}`,
+  };
 }
 
 function runContext(flags) {
@@ -205,6 +252,9 @@ export const verbs = {
     const runDir = resolveRun(flags.run);
     process.stdout.write(`${statusText(runDir)}\n`);
     return statusInfo(runDir);
+  },
+  handoff({ flags }) {
+    return handoffInfo(resolveRun(flags.run));
   },
   permissions() {
     const root = git(process.cwd(), 'rev-parse', '--show-toplevel');

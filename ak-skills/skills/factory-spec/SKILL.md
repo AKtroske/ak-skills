@@ -56,7 +56,7 @@ You and the owner turn one request into a locked spec. A Factory run later build
 23. Run `factory render --run <run_id>`, give the owner the `page` path, and ask them to approve the page or say what to change. After each change, run steps 22 and 23 again.
 24. When the owner approves the page, run `factory lock --run <run_id>`. If it refuses, settle its `findings` and `gaps`, render again and ask for approval again.
 25. Tell the owner three things:
-    - Start `/factory-run <run_id>` in a new session. The run stage is the opposite of this one: it asks nobody anything and only follows the CLI.
+    - The run starts in a new session, never in this one. After the lock, ask the owner once whether to start it now; skip the question when their approval already said to run it. On yes, run `factory handoff --run <run_id>`. If its `ready` is false, show its `reason` and stop. If this session has a tool that starts a new session, start one with a fresh context, the `cwd` folder, no worktree of its own, the `title`, `prompt` and `background` from the JSON and this session's own permission mode, then tell the owner where it runs. If not, show the `command` line. On no, say that `/factory-run <run_id>` starts it in a new session whenever they are ready. The run stage is the opposite of this one: it asks nobody anything and only follows the CLI.
     - `factory permissions` prints the allow rules an unattended run needs. The owner adds the ones they want to their own settings.
     - The run ends by pushing a branch and opening a pull request with the profile's `pull_request` command.
 

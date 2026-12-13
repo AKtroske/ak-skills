@@ -61,6 +61,12 @@ with the evidence, asking nobody anything on the way.
 /factory-run <run-id>     # run stage: unattended, in a new session
 ```
 
+From spec to run: the spec stays in the run folder outside the repository and is never checked in.
+`/factory-run <run-id>` opens the build in a new session when the app can start one, so the build
+never runs in the conversation that wrote the spec. Add `--here` to run it in the current session
+instead. `factory handoff --run <run-id>` prints what a new session needs: whether the run is
+ready, the folder, a title, the prompt and a command line.
+
 Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
