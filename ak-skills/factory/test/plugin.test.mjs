@@ -221,7 +221,7 @@ test('the decider says a triage decide leaves the scenario unbuilt', () => {
   assert.match(body, /does not get the scenario built/);
 });
 
-const CHECKLIST_COUNTS = { experience: 12, checks: 6, technical: 10 };
+const CHECKLIST_COUNTS = { experience: 13, checks: 6, technical: 10 };
 
 test('each checklist exists and every line item ends with a question mark', () => {
   for (const [name, count] of Object.entries(CHECKLIST_COUNTS)) {
@@ -307,13 +307,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.5.1', () => {
+test('plugin.json and marketplace.json agree on version 1.6.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.5.1');
-  assert.equal(market.metadata.version, '1.5.1');
-  assert.equal(entry.version, '1.5.1');
+  assert.equal(plugin.version, '1.6.0');
+  assert.equal(market.metadata.version, '1.6.0');
+  assert.equal(entry.version, '1.6.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);

@@ -184,10 +184,10 @@ const good = (over = {}) => seedRun(repo, { spec: SPEC, scenarios: [S1, S2], des
 const codes = (run, profile = BASE_PROFILE) => validateSpec(run, profile).map((f) => [f.code, f.id]);
 const req = (body) => `${SPEC.split('## R-1')[0]}## R-1 Thing\n\n${body}\n\n## R-2 Empty state\n\n*With no requests the list says so.*\n\n#### Acceptance criteria\n\n- It says "No requests".\n`;
 
-test('new runs carry spec_format 2 and a run without the field is format 1', () => {
+test('new runs carry spec_format 3 and a run without the field is format 1', () => {
   const run = good();
-  assert.equal(readJson(join(run, 'run.json')).spec_format, 2);
-  assert.equal(specFormat(loadRun(run)), 2);
+  assert.equal(readJson(join(run, 'run.json')).spec_format, 3);
+  assert.equal(specFormat(loadRun(run)), 3);
   assert.equal(specFormat({}), 1);
   assert.equal(specFormat({ spec_format: 'x' }), 1);
 });

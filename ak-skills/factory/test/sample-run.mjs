@@ -25,9 +25,12 @@ export const SURFACES_EXAMPLE = [
     name: 'Request card',
     kind: 'ui',
     states: [
-      { name: 'Pending', when: 'The request has no reply yet.', shows: 'Withdraw and Edit buttons.' },
-      { name: 'Withdrawn', when: 'The buyer took the request back.', shows: "A grey 'Withdrawn' label and no buttons." },
-      { name: 'No phone on file', when: "The request is pending and the buyer's profile has no phone number.", shows: "The buttons, and an 'Add a phone number' banner." },
+      { name: 'Pending', when: 'The request has no reply yet.', shows: 'Withdraw and Edit buttons.',
+        sketch: ['title: Request', 'text: Waiting for a reply', 'row: Withdraw* | Edit', 'note: Sent today'] },
+      { name: 'Withdrawn', when: 'The buyer took the request back.', shows: "A grey 'Withdrawn' label and no buttons.",
+        sketch: ['title: Request', 'badge: Withdrawn', 'note: You took this request back'] },
+      { name: 'No phone on file', when: "The request is pending and the buyer's profile has no phone number.", shows: "The buttons, and an 'Add a phone number' banner.",
+        sketch: ['title: Request', 'error: Add a phone number', 'button: Withdraw* | Edit (off)'] },
     ],
     actions: ['Press Withdraw', 'Press Edit'],
     not_possible: [

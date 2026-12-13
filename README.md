@@ -121,9 +121,9 @@ minimal one with every required section; copy it and change the commands to your
 
 ### The spec format
 
-A run records `spec_format` in its `run.json`. New runs are format 2; a run without the field is
+A run records `spec_format` in its `run.json`. New runs are format 3; a run without the field is
 format 1 and is validated, locked and run as before. `factory validate spec` applies these rules
-to format 2 only.
+to format 2 and later; the sketch requirement for `ui` surfaces applies to format 3 only.
 
 - `spec.md` opens with an overview before the first requirement: `## Summary` (an executive
   summary of at most 100 words), then `## Problem` (what is wrong or missing today), then the
@@ -147,6 +147,19 @@ to format 2 only.
   `scenario-state-unknown`, `scenario-action-unknown`, `scenario-not-possible`,
   `surface-no-happy-path`, `surface-no-unhappy-path`, `surface-state-unused` and
   `surface-action-unused`. `surfaces.json` is locked with the spec.
+  The state diagram is drawn only when the transitions form a flow of two or more steps (a chain or
+  a loop); a single transition, or several states into one, is shown by the grid's "→ next" alone.
+  Each state of a `ui` surface also carries a `sketch`: a few short lines, each `<kind>: <text>`,
+  that the page draws as a small wireframe of the state (layout and words, never styling). The kinds
+  are `title`, `text`, `note`, `error`, `input`, `image`, `button`, `chips`, `list`, `row`, `badge`,
+  `link` and `divider`; in the item kinds a ` | ` separates items, a trailing `*` emphasises one and
+  a trailing ` (off)` disables it. A state may also name `"mock": "<file name>"`, a file in
+  `source-files/` that the page links to. The findings are `surface-sketch-invalid`,
+  `surface-sketch-missing` (runs in format 3 and later) and `surface-mock-unknown`.
+
+  ```json
+  {"name": "Empty", "when": "The list has no items.", "sketch": ["title: Shopping list", "note: Nothing here yet", "input: Add an item", "button: Add* | Clear (off)"]}
+  ```
 - `design.md` holds a diagram. Each `## A-n` section opens with one to three plain sentences, then
   its `Serves:` and `Files:` lines, then a `#### Detail` heading for the exact formats; the
   approval page folds what is under `#### Detail`.

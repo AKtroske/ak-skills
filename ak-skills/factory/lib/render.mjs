@@ -4,7 +4,8 @@ import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
-import { SUMMARY_HEADING, PROBLEM_HEADING } from './spec.mjs';
+import { SUMMARY_HEADING, PROBLEM_HEADING, isPlainName } from './spec.mjs';
+import { sketchProblems, sketchHtml, SKETCH_CSS } from './sketch.mjs';
 import { parsePrd, sourceTitle, traceEntryProblem } from './prd.mjs';
 
 // Everything on the page comes from files agents or the user wrote, so it is all untrusted
@@ -21,6 +22,7 @@ const CSS = `
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
 main{max-width:900px;margin:0 auto;padding:40px 24px 80px}
+h1,h2,h3,h4{overflow-wrap:anywhere}
 h1{font-size:28px;font-weight:600;margin:0 0 4px}
 h2{font-size:20px;font-weight:600;margin:48px 0 10px;padding-top:14px;border-top:1px solid var(--line)}
 h3{font-size:16px;font-weight:600;margin:26px 0 6px}
@@ -85,7 +87,9 @@ details>summary{cursor:pointer;font-weight:600;padding:4px 0}
 details.mini{margin:0}
 details.mini>summary{font-weight:400;font-size:13px}
 details:target::details-content{content-visibility:visible}
-@media print{details>summary~*{display:block!important}details:not([open])::details-content{content-visibility:visible}nav{display:none}}`;
+@media print{details>summary~*{display:block!important}details:not([open])::details-content{content-visibility:visible}nav{display:none}}
+.gn{color:var(--muted);font-size:12px}
+${SKETCH_CSS}`;
 
 
 function readText(path) { return existsSync(path) ? readFileSync(path, 'utf8') : null; }
@@ -192,7 +196,11 @@ function surfacesFrom(data) {
     const name = str(sf.name);
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    const states = objs(sf.states).filter((x) => str(x.name)).map((x) => ({ name: str(x.name), when: str(x.when), shows: str(x.shows) }));
+    const states = objs(sf.states).filter((x) => str(x.name)).map((x) => ({
+      name: str(x.name), when: str(x.when), shows: str(x.shows),
+      sketch: Array.isArray(x.sketch) && sketchProblems(x.sketch).length === 0 ? x.sketch : null,
+      mock: isPlainName(x.mock) ? x.mock : null,
+    }));
     const actions = (Array.isArray(sf.actions) ? sf.actions : []).map(str).filter(Boolean);
     const notPossible = objs(sf.not_possible).map((x) => ({ state: str(x.state), action: str(x.action), why: str(x.why) }));
     out.push({ name, kind: str(sf.kind), states, actions: [...new Set(actions)], notPossible });
@@ -229,7 +237,9 @@ function surfaceBlock(sf, n, mine, ctx) {
   const reqLinks = reqIds.map((c) => (linkable.has(c) ? `<a href="#${c}">${esc(c)}</a>` : esc(c))).join(', ');
   const head = `<h3>${esc(sf.name)} <span class="tag">${esc(sf.kind || 'other')}</span></h3>${reqLinks ? `<p class="reqs">Covers ${reqLinks}</p>` : ''}`;
 
-  // State diagram: one edge per distinct state -> next, labelled with the action.
+  // State diagram: one edge per distinct state -> next, labelled with the action. It is drawn
+  // only when the edges form a flow of two or more steps: some state ends one edge and begins
+  // another. A star adds nothing the grid's "→ next" does not already show.
   const edges = new Map();
   for (const sc of mine) {
     const a = str(sc.state); const b = str(sc.next);
@@ -239,8 +249,10 @@ function surfaceBlock(sf, n, mine, ctx) {
     if (str(sc.action) && !e[2].includes(str(sc.action))) e[2].push(str(sc.action));
     edges.set(key, e);
   }
+  const showSketches = sf.kind === 'ui' || sf.states.some((x) => x.sketch);
   let diagram = '';
-  if (edges.size) {
+  const isFlow = [...edges.values()].some(([, b]) => [...edges.values()].some(([a2]) => a2 === b));
+  if (isFlow) {
     // Every declared state is a box, then any state the scenarios name that is not declared.
     const names = [...new Set([...sf.states.map((x) => x.name), ...[...edges.values()].flatMap(([a, b]) => [a, b])])];
     const nodes = names.map((x) => ({ id: x, label: x, cls: 'mod' }));
@@ -249,13 +261,26 @@ function surfaceBlock(sf, n, mine, ctx) {
     const dropped = new Set(undrawnEdges(nodes, list).map(([a, b]) => `${a}\u0000${b}`));
     const lost = list.filter(([a, b]) => dropped.has(`${a}\u0000${b}`));
     const also = lost.length ? `<div class="muted"><div>Also:</div>${lost.map(([a, b, acts]) => `<div>${esc(a)} → ${esc(b)}${acts ? ` on ${esc(acts)}` : ''}</div>`).join('')}</div>` : '';
-    diagram = `<figure>${svg}</figure>${also}`;
+    const drawn = `<figure>${svg}</figure>${also}`;
+    diagram = showSketches ? fold(`surf-${n}-diagram`, 'State diagram', drawn) : drawn;
+  }
+
+  // Sketch strip: one wireframe per declared state.
+  let strip = '';
+  if (showSketches) {
+    const figs = sf.states.map((st) => {
+      const body = st.sketch ? sketchHtml(st.sketch) : '<div class="none">No sketch</div>';
+      const mock = st.mock ? `<div class="mock">Mock: <a href="source-files/${encodeURIComponent(st.mock)}">${esc(st.mock)}</a></div>` : '';
+      return `<figure><figcaption>${esc(st.name)}</figcaption>${body}${mock}</figure>`;
+    }).join('');
+    strip = `<div class="wfs">${figs}</div><p class="muted">A sketch shows layout and wording only. Colours, spacing and components come from the design system when it is built.</p>`;
   }
 
   // Coverage grid.
   const cellOf = (st, ac) => {
     const here = mine.filter((sc) => str(sc.state) === st.name && str(sc.action) === ac);
-    if (here.length) return `<td>${here.map((sc) => `${link(sc)} ${kindMark(sc)}`).join('<br>')}</td>`;
+    const ends = (sc) => (str(sc.next) && str(sc.next) !== str(sc.state) ? ` <span class="gn">→ ${esc(str(sc.next))}</span>` : '');
+    if (here.length) return `<td>${here.map((sc) => `${link(sc)} ${kindMark(sc)}${ends(sc)}`).join('<br>')}</td>`;
     const np = sf.notPossible.find((x) => x.state === st.name && x.action === ac);
     if (np) return `<td><span class="muted">Not possible${np.why ? `: ${esc(np.why)}` : ''}</span></td>`;
     return '<td><span class="tag blocks gap">⚠ No scenario</span></td>';
@@ -276,7 +301,7 @@ function surfaceBlock(sf, n, mine, ctx) {
     const c = isObj(sc.check) ? sc.check : {};
     return [td(sc.id), td(c.checker), td(c.ref), td(sc.red_first === true ? 'yes' : sc.red_first === false ? 'no' : '')];
   })));
-  return `<article class="sf" id="surf-${n}">${head}${diagram}${grid}<h4>Scenarios, by action</h4>${groups || '<p class="note">No scenario is on this surface yet.</p>'}${builder}</article>`;
+  return `<article class="sf" id="surf-${n}">${head}${strip}${diagram}${grid}<h4>Scenarios, by action</h4>${groups || '<p class="note">No scenario is on this surface yet.</p>'}${builder}</article>`;
 }
 
 // ---- the source document ----
