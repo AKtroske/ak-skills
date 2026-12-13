@@ -12,7 +12,8 @@ import { ENV_COMMAND_LIMIT_S, answersPathOf, artifactsDirOf, execShell, judgedCh
 
 // ---- Shapes the agents must return ----
 
-const WORKER_REPORT = `{"changed": [path], "could_not_do": [string], "context_missing": [string], "facts": [string], "question": null|string, "status": "done"|"blocked"}
+const REPORT_WRITE_RULE = 'The guard refuses a shell write (a redirect, a heredoc, `tee`, `cp`) into the run folder. If the report is not written, the attempt is not done: write it with the Write tool before you reply.';
+const WORKER_REPORT =`{"changed": [path], "could_not_do": [string], "context_missing": [string], "facts": [string], "question": null|string, "status": "done"|"blocked"}
 
 Facts are short statements later tasks need, such as a migration number taken, an exported name, a route or a flag key.`;
 const REVIEW = `{"verdict": "approve"|"request-changes"|"open-question", "findings": [{"cites": id, "change": string, "repeats": boolean}], "question": null|string}`;
@@ -152,7 +153,7 @@ export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) 
   if (retry) parts.push(section('Earlier attempts', earlier.length ? earlier.join('\n\n') : 'None recorded.'));
   parts.push(
     section('Decisions', decisions.length ? decisions.join('\n\n') : 'None.'),
-    section('Report', `Write your report as JSON to ${reportPath} in this shape:\n\n${fence(WORKER_REPORT)}`),
+    section('Report', `Write your report as JSON to ${reportPath} with the Write tool, in this shape:\n\n${fence(WORKER_REPORT)}\n\n${REPORT_WRITE_RULE}`),
   );
   const path = join(runDir, 'tasks', taskId, `packet-${attempt}.md`);
   writeTextAtomic(path, assemble(parts));

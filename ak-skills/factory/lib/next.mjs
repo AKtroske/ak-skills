@@ -15,6 +15,7 @@ import { finishedAction, finalReviewAt } from './gate.mjs';
 const EXEC_TIMEOUT_S = { check: 3600, other: 120 };
 const STUCK_REPEATS = 3;
 const PARTIAL_WORK_NOTE = 'The tree may hold partial work from an interrupted attempt.';
+const missingReportNote = (path) => `The last return of this attempt left no report at ${path}. The work in the tree may be complete: run the checks, then write the report. Write it with the Write tool; the guard refuses a shell write into the run folder.`;
 
 // ---- Building actions ----
 
@@ -214,7 +215,11 @@ function taskAction(runDir, c, task) {
   if (!report) {
     const packet = join(dir, `packet-${k}.md`);
     const text = existsSync(packet) ? readFileSync(packet, 'utf8') : '';
-    if (!text.includes(PARTIAL_WORK_NOTE)) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}\n${PARTIAL_WORK_NOTE}\n`);
+    // A checks file means the worker returned and its check ran: the report is what is missing,
+    // most often a shell write the guard refused. Without one, the attempt was interrupted.
+    const returned = existsSync(join(dir, `checks-${k}.json`));
+    const note = returned ? missingReportNote(join(dir, `report-${k}.json`)) : PARTIAL_WORK_NOTE;
+    if (!text.includes(note)) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}\n${note}\n`);
     return dispatch('worker', c.profile.ladder[rung - 1], packet, task.id, k, factoryCmd(runDir, 'check', task.id, '--attempt', k));
   }
   const decision = newerDecision(dir, k);

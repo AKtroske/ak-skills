@@ -18,6 +18,7 @@ const RUN_VALUE_RE = /^[A-Za-z0-9._/:@+-]{1,1024}$/;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit']);
 const WRAPPERS = new Set(['env', 'command', 'exec', 'time', 'nohup', 'sudo']);
 const SHELL_WRITERS = new Set(['tee', 'rm', 'mv', 'cp', 'truncate', 'dd', 'ln', 'chmod']);
+const REPORT_PATH_RE = /[\\/]tasks[\\/]T-\d+[\\/]report-\d+\.json\b/;
 const ALLOW = { allow: true };
 // Rule 1 binds to this plugin's own planner and searcher only; other plugins' agents, and the
 // user's own, are none of the guard's business. The prefix is the plugin's `name`.
@@ -225,6 +226,9 @@ function checkBash(command, input, ctx, run, home) {
       const cmd = basename(w[0] ?? '');
       return SHELL_WRITERS.has(cmd) || (cmd === 'sed' && w.some((x) => /^-[A-Za-z]*i/.test(x) && !x.startsWith('--')));
     });
+    // A worker that writes its report from the shell is told the way that works: a worker that
+    // misses this refusal returns with no report, and the run sends it back until it is stuck.
+    if (writes && REPORT_PATH_RE.test(text)) return deny('shell write into the run folder: write the report with the Write tool', ctx);
     if (writes) return deny('shell write into the run folder', ctx);
   }
   // 5: protected commands, only at the start of a command.
