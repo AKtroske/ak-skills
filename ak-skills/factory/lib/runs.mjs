@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { readJson, writeJsonAtomic, writeTextAtomic, sha256File } from './fsx.mjs';
-import { git, head, createWorktree, gitConfigHash, onBranchAt } from './git.mjs';
+import { readJson, writeJsonAtomic, writeTextAtomic, sha256File, markdownTokens } from './fsx.mjs';
+import { git, head, createWorktree, gitConfigHash, onBranchAt, newestBase, commitsBetween, isAncestor } from './git.mjs';
 import { profilePath, loadRunProfile } from './profile.mjs';
 
 export function factoryHome() {
@@ -103,6 +103,37 @@ function startBranch(repoRoot) {
   return name;
 }
 
+// The most changed paths a base move lists.
+const GROUNDED_LIMIT = 50;
+
+// The paths changed between two commits that the run's grounding.md names, as a code span
+// (`path:12-40`, `path:12`) or a bare word. Sorted, and cut at GROUNDED_LIMIT.
+function groundedChanged(run, runDir, from, to) {
+  const file = join(runDir, 'grounding.md');
+  if (!existsSync(file)) return [];
+  const changed = new Set(git(run.repo_root, 'diff', '--name-only', '--no-ext-diff', '--no-renames', from, to).split('\n').filter(Boolean));
+  const named = new Set();
+  for (const t of markdownTokens(readFileSync(file, 'utf8'))) {
+    const p = t.trim().replace(/^`+|`+$/g, '').replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
+    if (changed.has(p)) named.add(p);
+  }
+  return [...named].sort().slice(0, GROUNDED_LIMIT);
+}
+
+// What moved since the spec was started, or null when nothing did. `fetch: false` reads refs only.
+export function baseMove(run, runDir, { fetch = true } = {}) {
+  const from = run.base_commit;
+  const { commit: to, source } = newestBase(run.repo_root, from, run.base_branch, { fetch });
+  if (to === from) return null;
+  const rewritten = !isAncestor(run.repo_root, from, to);
+  return {
+    from, to, source,
+    commits: rewritten ? null : commitsBetween(run.repo_root, from, to),
+    rewritten,
+    grounded_changed: groundedChanged(run, runDir, from, to),
+  };
+}
+
 export function startRun(runDir) {
   const run = loadRun(runDir);
   if (run.stage !== 'locked' && run.stage !== 'run') throw new Error(`cannot start a run in stage ${run.stage}; lock it first`);
@@ -112,6 +143,16 @@ export function startRun(runDir) {
   const prBase = run.pr_base ?? profile.pull_request.base ?? startBranch(run.repo_root);
   const worktree = join(factoryHome(), 'worktrees', run.repo, run.run_id);
   const fresh = !existsSync(worktree);
+  // The first start builds from the newest commit of the base branch, not the spec-time one. A
+  // resume never moves the base. The move is saved before the worktree exists.
+  if (fresh) {
+    const move = baseMove(run, runDir);
+    if (move) {
+      run.base_commit = move.to;
+      run.base_moved = move;
+      saveRun(runDir, run);
+    }
+  }
   if (fresh) createWorktree(run.repo_root, branch, run.base_commit, worktree);
   // The baseline is the recorded approved head, else the base commit; never what the worktree
   // happens to hold, which an existing branch could have filled with unapproved commits.

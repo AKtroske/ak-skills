@@ -17,7 +17,7 @@ const put = (root, rel, body = 'x') => {
 };
 const T = tasksFile([task('T-001', { touches: ['src/'] })]);
 
-test('start creates a branch and worktree from the base commit and is repeatable', () => {
+test('start creates a branch and worktree from the newest base commit and is repeatable', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const runDir = seedRun(repo, { ...LOCKED, tasks: T });
   const base = loadRun(runDir).base_commit;
@@ -28,7 +28,8 @@ test('start creates a branch and worktree from the base commit and is repeatable
   assert.equal(r.json.branch, `factory/${loadRun(runDir).run_id}`);
   assert.equal(typeof r.json.next.action, 'string');
   assert.ok(existsSync(r.json.worktree));
-  assert.equal(head(r.json.worktree), base);
+  assert.equal(head(r.json.worktree), head(repo));
+  assert.equal(loadRun(runDir).base_moved.from, base);
   assert.equal(sh(r.json.worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), r.json.branch);
   assert.equal(loadRun(runDir).stage, 'run');
   const again = factory(['start', '--run', runDir]);

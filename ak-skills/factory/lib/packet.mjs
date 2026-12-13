@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
+import { markdownTokens, readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { loadTasks, matchesTouches, normalizeTouch, VALIDATED_TASKS } from './tasks.mjs';
@@ -347,15 +347,6 @@ function repoFile(rootReal, token) {
   return relative(rootReal, real).split(sep).join('/');
 }
 
-// Candidate tokens in Markdown: each code span whole (it may hold spaces), and each
-// whitespace-separated word outside code spans, also without surrounding punctuation.
-function markdownTokens(text) {
-  const out = [];
-  const rest = text.replace(/`([^`\n]+)`/g, (_, span) => { out.push(span); return ' '; });
-  for (const w of rest.split(/\s+/).filter(Boolean)) out.push(w, w.replace(/^[(["']+|[)\]"',;.]+$/g, ''));
-  return out;
-}
-
 function repoFiles(root, tokens) {
   let rootReal;
   try { rootReal = realpathSync(root); } catch { return []; }
@@ -455,6 +446,10 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
       section('Write', `Write ${at('tasks.json')} in this shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
       section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}`),
     );
+    const moved = run.base_moved?.grounded_changed ?? [];
+    if (moved.length) {
+      parts.push(section('Changed since the design', `These files changed after the design was written. Read each as it is now before planning, and say so in your final message when the design no longer fits.\n\n${dataPaths(moved)}`));
+    }
   } else if (mode === 'amend') {
     const { task: taskId, decision: j } = extra;
     if (!Number.isInteger(j) || j < 1) throw new Error('amend needs a task and a decision number');

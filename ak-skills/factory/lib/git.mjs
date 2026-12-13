@@ -196,6 +196,73 @@ export function createWorktree(repoRoot, branch, baseCommit, dir) {
   else git(repoRoot, 'worktree', 'add', '-b', branch, dir, baseCommit);
 }
 
+// ---- The newest commit of a base branch ----
+
+const quiet = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+
+// The commit refs/heads/<name> points at, or null when there is no such local branch.
+export function branchTip(repoRoot, name) {
+  const r = quiet(repoRoot, 'rev-parse', '--verify', '--quiet', `refs/heads/${name}^{commit}`);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// True when `a` is `b` or one of its ancestors.
+export function isAncestor(repoRoot, a, b) {
+  return quiet(repoRoot, 'merge-base', '--is-ancestor', a, b).status === 0;
+}
+
+// The commits in from..to, or null when `from` is not an ancestor of `to`.
+export function commitsBetween(repoRoot, from, to) {
+  if (!isAncestor(repoRoot, from, to)) return null;
+  return Number(git(repoRoot, 'rev-list', '--count', `${from}..${to}`));
+}
+
+// The upstream of a local branch as {remote, ref (its branch name there), tracking (the local
+// ref that mirrors it)}, or null when it has none. Reads config and refs only.
+export function upstreamOf(repoRoot, name) {
+  if (name.startsWith('-')) return null;
+  const tracking = quiet(repoRoot, 'rev-parse', '--symbolic-full-name', `${name}@{upstream}`);
+  if (tracking.status !== 0) return null;
+  const remote = quiet(repoRoot, 'config', '--get', `branch.${name}.remote`).stdout.trim();
+  const merge = quiet(repoRoot, 'config', '--get', `branch.${name}.merge`).stdout.trim();
+  if (!remote || !merge.startsWith('refs/heads/')) return null;
+  return { remote, ref: merge.slice('refs/heads/'.length), tracking: tracking.stdout.trim() };
+}
+
+// The commit an upstream's tracking ref points at, or null.
+export function trackingTip(repoRoot, tracking) {
+  const r = quiet(repoRoot, 'rev-parse', '--verify', '--quiet', `${tracking}^{commit}`);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// Refreshes one upstream branch. It never asks for a password, gives up after 20 seconds and
+// ignores every failure: the run goes on with what is on disk. A remote of "." is this repository.
+export function fetchUpstream(repoRoot, up) {
+  if (up.remote === '.') return;
+  // Names come from git config: never let one read as an option or hold odd characters.
+  const unsafe = (v) => v.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(v);
+  if (unsafe(up.remote) || unsafe(up.ref)) return;
+  spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', up.remote, up.ref], {
+    cwd: repoRoot, stdio: 'ignore', timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+}
+
+// The newest commit of the branch a run was specified on: its local tip, or the upstream's tip
+// when the local branch is only behind it. Only reads refs and, when asked, fetches. Never moves
+// the branch. `reason` says why the recorded commit stays: `detached` or `branch-gone`.
+export function newestBase(repoRoot, recorded, branchName, { fetch = true } = {}) {
+  if (!branchName || branchName === 'HEAD') return { commit: recorded, source: null, reason: 'detached' };
+  const local = branchTip(repoRoot, branchName);
+  if (!local) return { commit: recorded, source: null, reason: 'branch-gone' };
+  const up = upstreamOf(repoRoot, branchName);
+  if (up) {
+    if (fetch) fetchUpstream(repoRoot, up);
+    const remote = trackingTip(repoRoot, up.tracking);
+    if (remote && remote !== local && isAncestor(repoRoot, local, remote)) return { commit: remote, source: 'upstream', reason: null };
+  }
+  return { commit: local, source: 'local', reason: null };
+}
+
 // The patch of the given paths against `since` (default HEAD), untracked files included.
 export function diffOf(worktree, paths, since = 'HEAD') {
   if (!paths.length) return '';

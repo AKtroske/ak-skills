@@ -58,7 +58,7 @@ You and the owner turn one request into a locked spec. A Factory run later build
 25. Tell the owner three things:
     - The run starts in a new session, never in this one. After the lock, ask the owner once whether to start it now; skip the question when their approval already said to run it. On yes, run `factory handoff --run <run_id>`. If its `ready` is false, show its `reason` and stop. If this session has a tool that starts a new session, start one with a fresh context, the `cwd` folder, no worktree of its own, the `title`, `prompt` and `background` from the JSON and this session's own permission mode, then tell the owner where it runs. If not, show the `command` line. On no, say that `/factory-run <run_id>` starts it in a new session whenever they are ready. The run stage is the opposite of this one: it asks nobody anything and only follows the CLI.
     - `factory permissions` prints the allow rules an unattended run needs. The owner adds the ones they want to their own settings.
-    - The run ends by pushing a branch and opening a pull request with the profile's `pull_request` command.
+    - The run builds from the newest commit of the branch when it starts, and it ends by pushing a branch and opening a pull request with the profile's `pull_request` command.
 
 ## Rules
 

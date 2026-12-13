@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile, loadRunProfile } from './profile.mjs';
-import { createRun, resolveRun, loadRun, saveRun, startRun, factoryHome } from './runs.mjs';
+import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap, addGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
@@ -64,13 +64,23 @@ function handoffInfo(runDir) {
   try { changed = verifyLock(runDir).changed; } catch (e) { refuse(`the run is not locked: ${e.message}`); }
   if (changed.length) refuse(`a locked file changed since the lock: ${changed.join(', ')}`);
   const prompt = `/factory-run ${id} --here`;
+  // Before the first start, say what the run will build from. Refs on disk only: no fetch.
+  let base = null;
+  if (!run.worktree) {
+    try {
+      const m = baseMove(run, runDir, { fetch: false });
+      base = { recorded: run.base_commit, newest: m ? m.to : run.base_commit, commits: m ? m.commits : 0 };
+    } catch { base = null; }
+  }
+  const moved = base && base.commits > 0 ? ` The code has moved ${base.commits === 1 ? '1 commit' : `${base.commits} commits`} since the spec was written; the run builds from the newest commit.` : '';
   return {
     ready: true,
     run_id: id,
     cwd: run.repo_root,
     title: runTitle(runDir),
     prompt,
-    background: `This is a locked Factory run whose spec the owner has already approved. Follow the factory-run skill and the factory command, and ask nobody anything. The run folder is ${runDir}.`,
+    background: `This is a locked Factory run whose spec the owner has already approved. Follow the factory-run skill and the factory command, and ask nobody anything. The run folder is ${runDir}.${moved}`,
+    ...(base ? { base } : {}),
     command: `claude ${shellQuote(prompt)}`,
   };
 }
@@ -172,7 +182,12 @@ export const verbs = {
   start({ flags }) {
     const runDir = resolveRun(flags.run);
     const { branch, worktree } = startRun(runDir);
-    return withNext({ branch, worktree }, runDir);
+    const run = loadRun(runDir);
+    const m = run.base_moved;
+    const base = m
+      ? { commit: run.base_commit, moved: true, from: m.from, commits: m.commits, source: m.source, rewritten: m.rewritten, grounded_changed: m.grounded_changed }
+      : { commit: run.base_commit, moved: false };
+    return withNext({ branch, worktree, base }, runDir);
   },
   check({ flags, positionals }) {
     const runDir = resolveRun(flags.run);
