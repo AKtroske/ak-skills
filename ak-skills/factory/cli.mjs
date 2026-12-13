@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 // Flags that take no value. A value flag always consumes the next argument,
 // even when that argument starts with `--`.
-export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review', 'park', 'resume']);
+export const BOOLEAN_FLAGS = new Set(['relock', 'final', 'review', 'park', 'unpark', 'resume']);
 
 export function parseArgs(argv) {
   const flags = {};

@@ -1029,8 +1029,420 @@ test('final mode: a review made at an older head does not count and is asked for
 
 test('final mode: a run that approved nothing goes to the gate with no review', () => {
   const { runDir } = setup(undefined, { review: FINAL });
-  done(runDir, 'T-001', 'parked');
+  putJson(join(runDir, 'tasks', 'T-001', 'done.json'), { state: 'parked', reason: 'r', head: loadRun(runDir).base_commit });
   putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
   assert.equal(loadRun(runDir).approved_head ?? loadRun(runDir).base_commit, loadRun(runDir).base_commit);
   assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+// ---- A parked task, retried ----
+
+const headOf = (runDir) => loadRun(runDir).approved_head ?? loadRun(runDir).base_commit;
+const OLD = 'a'.repeat(40);
+const parkedAt = (runDir, id, { head = OLD, reason = 'cannot be done', ...rest } = {}) => putJson(join(runDir, 'tasks', id, 'done.json'), { state: 'parked', reason, ...(head === null ? {} : { head }), ...rest });
+const revived = (runDir, id, n, over = {}) => putJson(join(runDir, 'tasks', id, `revived-${n}.json`), { at: 'x', head: OLD, attempt: 0, applied: true, reason: 'cannot be done', ...over });
+// A final round that was checked at another head than the approved head now: a repair landed since.
+const roundBefore = (runDir, head = 'c'.repeat(40)) => putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1), approved_head: head });
+const TWO = () => [task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/b/'] })];
+
+test('revival: with nothing pending, a parked task that has not been seen at this head is brought back before the final rounds, the first in plan order', () => {
+  const { runDir } = setup(TWO());
+  parkedAt(runDir, 'T-001');
+  parkedAt(runDir, 'T-002', { head: 'b'.repeat(40) });
+  roundBefore(runDir);
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory commit T-001 --unpark --run /);
+});
+
+test('revival: an unrelated task landing in the main phase does not spend the retry; a repair that lands after a final round does', () => {
+  const { runDir, worktree } = setup([task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/b/'] })]);
+  parkedAt(runDir, 'T-001', { head: headOf(runDir) });
+  // T-002 lands after the park: the head moved, but no final round has run.
+  put(join(worktree, 'src/b/x.js'), 'x\n');
+  execFileSync('git', ['add', '-A'], { cwd: worktree });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'T-002'], { cwd: worktree });
+  const landed = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim();
+  saveRun(runDir, { ...loadRun(runDir), approved_head: landed });
+  done(runDir, 'T-002');
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+  // Round 1 ran at that head and failed: still no retry, since nothing landed since.
+  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1), approved_head: landed });
+  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
+  // A repair lands after round 1: now the parked task is retried.
+  roundBefore(runDir);
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
+});
+
+test('revival: a parked task whose recorded head is the approved head now is not retried', () => {
+  const { runDir } = setup(TWO());
+  parkedAt(runDir, 'T-001', { head: headOf(runDir) });
+  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+});
+
+test('revival: a done.json with no head counts as a different head', () => {
+  const { runDir } = setup(TWO());
+  parkedAt(runDir, 'T-001', { head: null });
+  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
+  roundBefore(runDir);
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
+});
+
+test('revival: limits.revivals of 0 turns it off', () => {
+  const { runDir } = setup(TWO(), { limits: { revivals: 0 } });
+  parkedAt(runDir, 'T-001');
+  parkedAt(runDir, 'T-002');
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+});
+
+test('revival: a task parked only for another is never asked for, and a task already retried the limit is skipped', () => {
+  const { runDir } = setup([...TWO(), task('T-003', { touches: ['src/c/'], after: ['T-001'] })]);
+  parkedAt(runDir, 'T-001');
+  parkedAt(runDir, 'T-003', { reason: 'depends on T-001' });
+  parkedAt(runDir, 'T-002');
+  revived(runDir, 'T-001', 1);
+  roundBefore(runDir);
+  assert.match(nextAction(runDir).command, /^factory commit T-002 --unpark /);
+  revived(runDir, 'T-002', 1);
+  assert.equal(nextAction(runDir).agent, 'decider', 'nothing is left to retry, so the failed round is triaged');
+});
+
+test('revival: limits.revivals of 2 allows a second retry, and a record made for a dependent does not count as a retry', () => {
+  const { runDir } = setup(TWO(), { limits: { revivals: 2 } });
+  parkedAt(runDir, 'T-001');
+  parkedAt(runDir, 'T-002');
+  revived(runDir, 'T-001', 1);
+  revived(runDir, 'T-002', 1, { via: 'T-001', applied: false });
+  roundBefore(runDir);
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
+  revived(runDir, 'T-001', 2);
+  assert.match(nextAction(runDir).command, /^factory commit T-002 --unpark /);
+});
+
+test('revival: a pending task still runs first, and the revival waits for nothing to be pending', () => {
+  const { runDir } = setup(TWO());
+  parkedAt(runDir, 'T-001');
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.task, 'T-002');
+});
+
+// Two failed attempts, a decision that parked the task (stamped with attempt 2), then the revival.
+function revivedTask({ applied = true, k = 2, rung2 = 2 } = {}) {
+  const s = setup();
+  if (k >= 1) fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  if (k >= 2) fakeAttempt(s.runDir, 'T-001', 2, { rung: rung2, report: true, checks: { verdict: 'fail', fingerprint: 'other' } });
+  if (k >= 1) fakeDecision(s.runDir, 'T-001', { action: 'park', text: 'the plan is fine; a file outside touches is wrong' });
+  revived(s.runDir, 'T-001', 1, { attempt: k, applied, reason: 'the plan is fine; a file outside touches is wrong' });
+  return s;
+}
+
+test('revival: the retry is attempt k + 1 at the rung attempt k ran on, with a note that the earlier work is back', () => {
+  const { runDir } = revivedTask();
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'dispatch');
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 3);
+  assert.equal(a.model, 'sonnet');
+  const text = readFileSync(a.packet, 'utf8');
+  assert.match(text, /^<!-- rung: 2 -->/);
+  assert.match(text, /This task was set aside because the plan is fine; a file outside touches is wrong\./);
+  assert.match(text, /Something has landed since that may have fixed the cause/);
+  assert.match(text, /Your earlier work is back in the worktree: check that it still fits, change only what is needed, and write your report\./);
+  assert.match(text, /only retry/);
+  assert.match(text, /Failing checks 1/, 'the earlier attempts are in the packet');
+});
+
+test('revival: when the work could not be put back, the note names the saved patch by its absolute path', () => {
+  const { runDir } = revivedTask({ applied: false });
+  const text = readFileSync(nextAction(runDir).packet, 'utf8');
+  assert.ok(text.includes(`could not be put back; it is saved at ${join(runDir, 'tasks', 'T-001', 'parked.patch')} to read.`), text);
+  assert.ok(!text.includes('Your earlier work is back in the worktree'));
+});
+
+test('revival: the decision that parked the task, stamped with attempt k, does not act once packet k + 1 exists', () => {
+  const { runDir } = revivedTask();
+  assert.equal(nextAction(runDir).attempt, 3);
+  // The retry is under way and returned a report with passing checks: nothing reads the old park decision.
+  fakeAttempt(runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: 'approve' });
+  assert.match(nextAction(runDir).command, /^factory commit T-001 /);
+});
+
+test('revival: a revived task that was never attempted starts as any new task does, and a dependent record starts no retry', () => {
+  const { runDir } = revivedTask({ k: 0 });
+  const a = nextAction(runDir);
+  assert.equal(a.attempt, 1);
+  assert.doesNotMatch(readFileSync(a.packet, 'utf8'), /set aside/);
+  const s = setup();
+  fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  revived(s.runDir, 'T-001', 1, { attempt: 1, via: 'T-009', applied: false });
+  const b = nextAction(s.runDir);
+  assert.equal(b.attempt, 2);
+  assert.doesNotMatch(readFileSync(b.packet, 'utf8'), /set aside/);
+});
+
+const STILL = /^factory commit T-001 --park --reason 'still failing after it was retried: the plan is fine; a file outside touches is wrong' --run /;
+
+test('retry: an attempt after a revival whose checks fail parks the task again, with no climb and no decider', () => {
+  const { runDir } = revivedTask();
+  fakeAttempt(runDir, 'T-001', 3, { rung: 2, report: true, checks: 'fail' });
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, STILL);
+});
+
+test('retry: a failed attempt on the top rung also parks, and a request for changes parks too', () => {
+  const top = revivedTask({ rung2: 3 });
+  fakeAttempt(top.runDir, 'T-001', 3, { rung: 3, report: true, checks: 'fail' });
+  assert.match(nextAction(top.runDir).command, STILL);
+  const changes = revivedTask();
+  fakeAttempt(changes.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: false }] } });
+  assert.match(nextAction(changes.runDir).command, STILL);
+});
+
+test('retry: a question from the worker or the reviewer parks the task again instead of going to a decider', () => {
+  const worker = revivedTask();
+  fakeAttempt(worker.runDir, 'T-001', 3, { rung: 2, report: { question: 'which one?' }, checks: 'pass' });
+  assert.match(nextAction(worker.runDir).command, STILL);
+  const reviewer = revivedTask();
+  fakeAttempt(reviewer.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: { verdict: 'open-question', question: 'which one?' } });
+  assert.match(nextAction(reviewer.runDir).command, STILL);
+});
+
+test('retry: a passing retry goes to review and commit as usual, and a blocked one halts', () => {
+  const pass = revivedTask();
+  fakeAttempt(pass.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass' });
+  assert.equal(nextAction(pass.runDir).agent, 'reviewer');
+  const blocked = revivedTask();
+  fakeAttempt(blocked.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'blocked' });
+  assert.match(nextAction(blocked.runDir).command, /^factory gate /);
+  assert.equal(halt(blocked.runDir).reason, 'blocked');
+});
+
+test('retry: a task that was never revived climbs the ladder as before', () => {
+  const { runDir } = setup();
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  assert.equal(nextAction(runDir).attempt, 2);
+});
+
+test('retry: a retry that parks the task again leaves it parked at the new head, and it is not retried a second time', () => {
+  const { runDir } = revivedTask();
+  fakeAttempt(runDir, 'T-001', 3, { rung: 2, report: true, checks: 'fail' });
+  const r = factory(['commit', 'T-001', '--park', '--reason', 'still failing after it was retried: x', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readJ(join(runDir, 'tasks/T-001/done.json')).head, headOf(runDir));
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+});
+
+// ---- No commit, no new round ----
+
+// A repair round 1 that was planned, and whose one task is done.
+function repairPlanned(roundOver = {}) {
+  const { runDir } = setup([task('T-001')]);
+  writePlan(runDir, tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
+  done(runDir, 'T-001');
+  done(runDir, 'T-002');
+  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1']), ...roundOver });
+  putJson(join(runDir, 'final', 'triage-1.json'), { items: [{ ...item('repair', 'S-1'), where: ['a.txt'], text: 'a.txt is missing' }] });
+  return runDir;
+}
+
+test('no commit, no new round: when the repair tasks changed nothing, round 1 failures go to the gate as outstanding with the triage finding', () => {
+  const runDir = repairPlanned({ approved_head: OLD });
+  saveRun(runDir, { ...loadRun(runDir), approved_head: OLD });
+  const a = nextAction(runDir);
+  assert.match(a.command, /^factory gate /);
+  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: 'code', where: ['a.txt'], text: 'a.txt is missing' }]);
+  assert.equal(existsSync(join(runDir, 'final', 'round-2.json')), false);
+});
+
+test('no commit, no new round: a failing scenario the triage did not name is listed as not triaged, and every failing scenario is listed', () => {
+  const runDir = repairPlanned();
+  saveRun(runDir, { ...loadRun(runDir), approved_head: headOf(runDir) });
+  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1', 'S-2']), approved_head: headOf(runDir) });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+  const out = readJ(join(runDir, 'final', 'outstanding.json'));
+  assert.deepEqual(out.map((o) => [o.scenario, o.text]), [['S-1', 'a.txt is missing'], ['S-2', 'not triaged']]);
+});
+
+test('no commit, no new round: with a new commit since round 1 the next final round runs', () => {
+  const runDir = repairPlanned({ approved_head: OLD });
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+});
+
+test('no commit, no new round: a round file with no approved_head falls back to its commit', () => {
+  const runDir = repairPlanned({ commit: OLD });
+  const same = repairPlanned({});
+  putJson(join(same, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1']), commit: headOf(same) });
+  assert.match(nextAction(same).command, /^factory gate /);
+  assert.match(nextAction(runDir).command, /^factory check --final /);
+});
+
+test('no commit, no new round: a task parked in the repair round that changed nothing still goes to the gate', () => {
+  const runDir = repairPlanned();
+  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
+  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1']), approved_head: headOf(runDir) });
+  assert.match(nextAction(runDir).command, /^factory gate /);
+});
+
+test('the final round file records the approved head it was checked at', () => {
+  const { runDir } = setup([task('T-001')]);
+  const r = factory(['check', '--final', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readJ(join(runDir, 'final', 'round-1.json')).approved_head, headOf(runDir));
+});
+
+test('status shows whether a parked task has been retried', () => {
+  const { runDir } = setup(TWO());
+  parkedAt(runDir, 'T-001');
+  parkedAt(runDir, 'T-002');
+  revived(runDir, 'T-002', 1);
+  const r = factory(['status', '--run', runDir]);
+  assert.deepEqual(r.json.parked.map((p) => [p.task, p.retried]), [['T-001', 0], ['T-002', 1]]);
+  assert.match(r.stdout, /parked: T-001, not retried \(cannot be done\)/);
+  assert.match(r.stdout, /parked: T-002, retried once \(cannot be done\)/);
+});
+
+// ---- fix-first ----
+
+const FIXFIRST = { cause: 'check', action: 'fix-first', text: 'the test asserts the wrong value', where: ['test/check.sh'] };
+// A task stuck after two failed attempts, with a fix-first decision made for it.
+function stuckWithFix(limits) {
+  const s = setup([task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/b/'], after: ['T-001'] })], { limits });
+  fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  fakeAttempt(s.runDir, 'T-001', 2, { rung: 2, report: true, checks: { verdict: 'fail', fingerprint: 'other' } });
+  fakeDecision(s.runDir, 'T-001', FIXFIRST);
+  return s;
+}
+
+test('fix-first (a): with no fix file the planner is dispatched in mode fix for that task and decision', () => {
+  const { runDir } = stuckWithFix();
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  assert.match(a.after, /factory validate tasks/);
+  assert.match(a.packet, /planner-fix-T-001-1\.md$/);
+  assert.deepEqual(readJ(join(runDir, 'plan-dispatch.json')), { open: true, mode: 'fix', round: null, task: 'T-001', decision: 1 });
+  // A draft the planner wrote goes to validation; an invalid one goes back with the errors.
+  const draft = readJ(join(runDir, 'tasks.json'));
+  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], checks: [], after: ['T-001'] })] });
+  const again = nextAction(runDir);
+  assert.equal(again.agent, 'planner');
+  assert.match(readFileSync(again.packet, 'utf8'), /fix-after-unapproved/);
+  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], checks: [] })] });
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+});
+
+test('fix-first (a): more fix-first decisions than limits.replans park the task with the reason', () => {
+  const { runDir } = stuckWithFix({ replans: 0 });
+  const a = nextAction(runDir);
+  assert.match(a.command, /^factory commit T-001 --park --reason 'fix-first requests spent: the test asserts the wrong value' /);
+});
+
+test('fix-first (a): three failed validations park the stuck task', () => {
+  const { runDir } = stuckWithFix();
+  nextAction(runDir);
+  const draft = readJ(join(runDir, 'tasks.json'));
+  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], after: ['T-001'] })] });
+  put(join(runDir, 'plan-attempts.jsonl'), '{"fresh":"fix"}\n{"ok":false}\n{"ok":false}\n{"ok":false}\n');
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --park --reason 'the task that was to make the fix first failed validation three times' /);
+});
+
+test('fix-first (d): with the fix file present the stuck task is parked waiting for the new task, and (e) the new task runs next', () => {
+  const { runDir } = stuckWithFix();
+  nextAction(runDir);
+  const draft = readJ(join(runDir, 'tasks.json'));
+  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], checks: [] })] });
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'exec');
+  assert.match(a.command, /^factory commit T-001 --park --reason 'waiting for T-003: the test asserts the wrong value' --waits-for T-003 --run /);
+  assert.equal(factory(['commit', 'T-001', '--park', '--reason', 'waiting for T-003: x', '--waits-for', 'T-003', '--run', runDir]).code, 0);
+  assert.deepEqual([readJ(join(runDir, 'tasks/T-001/done.json')).waits_for, readJ(join(runDir, 'tasks/T-002/done.json')).reason], ['T-003', 'depends on T-001']);
+  const next = nextAction(runDir);
+  assert.equal(next.agent, 'worker');
+  assert.equal(next.task, 'T-003');
+});
+
+// A stuck task parked waiting for T-003, which is now in the given state.
+function waiting(state) {
+  const s = setup([task('T-001', { touches: ['src/a/'] }), task('T-003', { touches: ['test/'] })]);
+  fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
+  fakeAttempt(s.runDir, 'T-001', 2, { rung: 2, report: true, checks: 'fail' });
+  parkedAt(s.runDir, 'T-001', { reason: 'waiting for T-003: the test asserts the wrong value', waits_for: 'T-003' });
+  if (state === 'approved') done(s.runDir, 'T-003');
+  if (state === 'parked') parkedAt(s.runDir, 'T-003', { reason: 'stuck itself' });
+  return s;
+}
+
+test('fix-first (f): a task waiting for a task that is now approved is brought back before any ready task is picked', () => {
+  const { runDir } = waiting('approved');
+  putJson(join(runDir, 'tasks', 'T-003', 'done.json'), { state: 'approved', commit: 'abc' });
+  fs_rm(join(runDir, 'tasks', 'T-001', 'revived-1.json'));
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
+});
+
+test('fix-first (f): not before the awaited task is approved, and not twice for the same wait', () => {
+  const { runDir } = waiting('pending');
+  assert.equal(nextAction(runDir).task, 'T-003');
+  const g = waiting('approved');
+  revived(g.runDir, 'T-001', 1, { for: 'fix', awaited: 'T-003', attempt: 2 });
+  assert.doesNotMatch(nextAction(g.runDir).command ?? '', /--unpark/);
+});
+
+test('fix-first (f): a revival for a fix is not counted toward limits.revivals, and the retry note says the fix landed', () => {
+  const { runDir } = waiting('approved');
+  fs_rm(join(runDir, 'tasks', 'T-001', 'done.json'));
+  fakeDecision(runDir, 'T-001', FIXFIRST);
+  revived(runDir, 'T-001', 1, { attempt: 2, applied: true, for: 'fix', awaited: 'T-003', reason: 'waiting for T-003: the test asserts the wrong value' });
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 3);
+  const text = readFileSync(a.packet, 'utf8');
+  assert.match(text, /set aside while another task made a change first \(waiting for T-003: the test asserts the wrong value\)\. T-003 has landed and made that change\./);
+  assert.match(text, /Your earlier work is back in the worktree/);
+  // The retry fails: parked again at once, once, and the fix-for revival did not use up the retry.
+  fakeAttempt(runDir, 'T-001', 3, { rung: 2, report: true, checks: 'fail' });
+  assert.match(nextAction(runDir).command, /--reason 'still failing after it was retried: waiting for T-003: /);
+  // After a final round and a repair, the ordinary retry is still available.
+  putJson(join(runDir, 'tasks', 'T-001', 'done.json'), { state: 'parked', reason: 'x', head: OLD });
+  roundBefore(runDir);
+  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
+});
+
+test('fix-first (g): when the awaited task is itself parked the task stays parked, and status and the gate say why', () => {
+  const { runDir } = waiting('parked');
+  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
+  const st = factory(['status', '--run', runDir]);
+  assert.match(st.stdout, /parked: T-001, not retried \(waiting for T-003: the test asserts the wrong value; T-003 was itself set aside: stuck itself\)/);
+  const g = factory(['gate', '--run', runDir]);
+  assert.equal(g.code, 0, g.stderr);
+  const body = readFileSync(join(runDir, 'outstanding.md'), 'utf8');
+  assert.match(body, /waiting for T-003: the test asserts the wrong value/);
+  assert.match(body, /It waited for T-003, which was itself set aside: stuck itself/);
+});
+
+test('a bringing-back cut short is finished before anything else', () => {
+  const { runDir } = setup(TWO());
+  saveRun(runDir, { ...loadRun(runDir), pending_unpark: { task: 'T-002', at: 'x' } });
+  assert.match(nextAction(runDir).command, /^factory commit T-002 --unpark /);
+});
+const fs_rm = (p) => rmSync(p, { force: true });
+
+test('fix-first: a task waiting for a pending task is skipped by the ordinary retry; once that task is parked, it is an ordinary candidate', () => {
+  const pending = waiting('pending');
+  roundBefore(pending.runDir);
+  assert.equal(nextAction(pending.runDir).task, 'T-003', 'the awaited task runs; nothing is unparked');
+  const parked = waiting('parked');
+  roundBefore(parked.runDir);
+  assert.match(nextAction(parked.runDir).command, /^factory commit T-001 --unpark /);
+});
+
+test('fix-first: a task whose awaited task is parked is not retried when nothing has landed since a final round', () => {
+  const { runDir } = waiting('parked');
+  putJson(join(runDir, 'tasks', 'T-001', 'done.json'), { state: 'parked', reason: 'waiting for T-003: x', waits_for: 'T-003', head: headOf(runDir) });
+  parkedAt(runDir, 'T-003', { head: headOf(runDir) });
+  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
+  roundBefore(runDir, headOf(runDir));
+  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
 });

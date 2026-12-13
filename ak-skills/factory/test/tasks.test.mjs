@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE, openPlannerDispatch } from './helpers.mjs';
@@ -234,4 +234,149 @@ test('a draft is adopted only under an open planner dispatch', () => {
   assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 0);
   assert.equal(JSON.parse(readFileSync(join(runDir, 'plan-dispatch.json'), 'utf8')).open, false, 'adoption closes the dispatch');
   assert.deepEqual(codes(factory(['validate', 'tasks', '--run', runDir])), ['no-planner-dispatch']);
+});
+
+// ---- Parked work and repair drafts ----
+
+// A run whose validated plan holds `kept`, with the listed tasks parked.
+function withParked(kept, parked) {
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile(kept) });
+  for (const id of parked) {
+    mkdirSync(join(runDir, 'tasks', id), { recursive: true });
+    writeFileSync(join(runDir, 'tasks', id, 'done.json'), JSON.stringify({ state: 'parked', reason: 'stuck' }));
+  }
+  return runDir;
+}
+const errorsOf = (runDir, tasks) => validateTasks(runDir, { ...BASE_PROFILE }, tasksFile(tasks)).errors;
+
+test('after-parked: a new task after a parked task, directly or through new tasks, is refused and names the parked task', () => {
+  const kept = [task('T-001'), task('T-002', { after: ['T-001'] })];
+  const runDir = withParked(kept, ['T-001', 'T-002']);
+  const direct = errorsOf(runDir, [...kept, task('T-003', { after: ['T-002'] })]);
+  assert.deepEqual(direct.map((e) => [e.code, e.id]), [['after-parked', 'T-003']]);
+  assert.match(direct[0].message, /T-001|T-002/);
+  assert.match(direct[0].message, /never runs/);
+  assert.match(direct[0].message, /does not depend on it/);
+  assert.match(direct[0].message, /retried once that lands/);
+  const through = errorsOf(runDir, [...kept, task('T-003', { checks: [] }), task('T-004', { checks: [], after: ['T-003', 'T-002'] }), task('T-005', { checks: [], after: ['T-004'] })]);
+  assert.deepEqual(through.map((e) => [e.code, e.id]), [['after-parked', 'T-004'], ['after-parked', 'T-005']]);
+});
+
+test('after-parked: a new task that depends on nothing parked passes, and so does one after an unparked task', () => {
+  const kept = [task('T-001'), task('T-002', { after: ['T-001'] }), task('T-003')];
+  const runDir = withParked(kept, ['T-001', 'T-002']);
+  assert.deepEqual(errorsOf(runDir, [...kept, task('T-004'), task('T-005', { after: ['T-003'] })]), []);
+});
+
+test('after-parked: only tasks new in the draft are refused; the validated plan is left alone', () => {
+  const kept = [task('T-001'), task('T-002', { after: ['T-001'] })];
+  const runDir = withParked(kept, ['T-001', 'T-002']);
+  assert.deepEqual(errorsOf(runDir, kept), []);
+});
+
+test('overlap is not forced between a new task and a parked one, but is between two new tasks', () => {
+  const kept = [task('T-001', { touches: ['src/a/'] })];
+  const runDir = withParked(kept, ['T-001']);
+  assert.deepEqual(errorsOf(runDir, [...kept, task('T-002', { touches: ['src/a/x.js'] })]), []);
+  const both = errorsOf(runDir, [...kept, task('T-002', { touches: ['src/n/'] }), task('T-003', { touches: ['src/n/x.js'] })]);
+  assert.deepEqual(both.map((e) => e.code), ['overlap']);
+  // With no task parked the old rule stands.
+  const running = withParked(kept, []);
+  assert.deepEqual(errorsOf(running, [...kept, task('T-002', { touches: ['src/a/x.js'] })]).map((e) => e.code), ['overlap']);
+});
+
+test('check-on-most-tasks: one scenario in the checks of more than half of the build tasks, and at least three, is refused', () => {
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile([]), validated: false });
+  const many = [1, 2, 3].map((n) => task(`T-00${n}`));
+  const errors = validateTasks(runDir, { ...BASE_PROFILE }, tasksFile(many)).errors;
+  assert.deepEqual(errors.map((e) => [e.code, e.id]), [['check-on-most-tasks', 'S-1']]);
+  assert.match(errors[0].message, /S-1/);
+  assert.match(errors[0].message, /3 of 3/);
+  assert.match(errors[0].message, /the one task that completes it/);
+  assert.match(errors[0].message, /final round checks every scenario/);
+});
+
+test('check-on-most-tasks: two tasks, exactly half, and check tasks do not count', () => {
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile([]), validated: false });
+  const codesOf = (tasks) => validateTasks(runDir, { ...BASE_PROFILE }, tasksFile(tasks)).errors.map((e) => e.code);
+  assert.deepEqual(codesOf([task('T-001'), task('T-002')]), []);
+  assert.deepEqual(codesOf([task('T-001'), task('T-002'), task('T-003', { checks: [] }), task('T-004', { checks: [] }), task('T-005', { checks: [] }), task('T-006', { checks: [] })]), []);
+  const tests = [1, 2, 3].map((n) => task(`T-00${n}`, { role: 'check', touches: [`test/t${n}/`] }));
+  assert.deepEqual(codesOf([...tests, task('T-004')]), []);
+});
+
+test('check-on-most-tasks counts the tasks a draft adds, so a repair round is not held to the old plan', () => {
+  const kept = [1, 2, 3].map((n) => task(`T-00${n}`));
+  const runDir = withParked(kept, []);
+  assert.deepEqual(errorsOf(runDir, [...kept, task('T-004', { touches: ['src/n/'] })]), []);
+});
+
+// ---- A fix for a stuck task ----
+
+// A validated plan of T-001 (stuck, attempted), T-002 (untried, after T-001), T-003 (approved) and
+// T-004 (attempted), with a fix dispatch open for T-001.
+function fixRun() {
+  const kept = [task('T-001', { touches: ['src/a/'] }), task('T-002', { touches: ['src/b/'], after: ['T-001'] }), task('T-003', { touches: ['test/'] }), task('T-004', { touches: ['src/d/'] })];
+  const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile(kept) });
+  const dir = (id) => join(runDir, 'tasks', id);
+  for (const id of ['T-001', 'T-003', 'T-004']) mkdirSync(dir(id), { recursive: true });
+  writeFileSync(join(dir('T-001'), 'packet-1.md'), 'x');
+  writeFileSync(join(dir('T-004'), 'packet-1.md'), 'x');
+  writeFileSync(join(dir('T-003'), 'done.json'), JSON.stringify({ state: 'approved', commit: 'abc' }));
+  writeFileSync(join(runDir, 'plan-dispatch.json'), JSON.stringify({ open: true, mode: 'fix', round: null, task: 'T-001', decision: 1 }));
+  return { runDir, kept };
+}
+const fixTask = (over = {}) => task('T-005', { touches: ['test/fix/'], checks: [], after: ['T-003'], ...over });
+const fixErrors = (runDir, tasks) => validateTasks(runDir, { ...BASE_PROFILE }, tasksFile(tasks)).errors.map((e) => e.code);
+
+test('a fix draft that adds one task after approved work, and changes nothing else, passes', () => {
+  const { runDir, kept } = fixRun();
+  assert.deepEqual(fixErrors(runDir, [...kept, fixTask()]), []);
+});
+
+test('a fix draft must add exactly one task', () => {
+  const { runDir, kept } = fixRun();
+  assert.deepEqual(fixErrors(runDir, kept), ['fix-one-task']);
+  assert.ok(fixErrors(runDir, [...kept, fixTask(), fixTask({ id: 'T-006', touches: ['test/other/'] })]).includes('fix-one-task'));
+});
+
+test('a fix draft may put a task nothing was tried at after the new task, and no other existing task may change', () => {
+  const { runDir, kept } = fixRun();
+  const gained = kept.map((t) => (t.id === 'T-002' ? { ...t, after: ['T-001', 'T-005'] } : t));
+  assert.deepEqual(fixErrors(runDir, [...gained, fixTask()]), []);
+  const tried = kept.map((t) => (t.id === 'T-004' ? { ...t, after: ['T-005'] } : t));
+  assert.deepEqual(fixErrors(runDir, [...tried, fixTask()]), ['changed-task']);
+  const stuck = kept.map((t) => (t.id === 'T-001' ? { ...t, after: ['T-005'] } : t));
+  assert.deepEqual(fixErrors(runDir, [...stuck, fixTask()]), ['changed-task']);
+  const other = kept.map((t) => (t.id === 'T-002' ? { ...t, touches: ['src/z/'] } : t));
+  assert.deepEqual(fixErrors(runDir, [...other, fixTask()]), ['changed-task']);
+  const extra = kept.map((t) => (t.id === 'T-002' ? { ...t, after: ['T-001', 'T-005', 'T-003'] } : t));
+  assert.deepEqual(fixErrors(runDir, [...extra, fixTask()]), ['changed-task']);
+});
+
+test('the fix task must be able to run now: its after is approved, and it is not after the stuck task', () => {
+  const { runDir, kept } = fixRun();
+  assert.deepEqual(fixErrors(runDir, [...kept, fixTask({ after: ['T-003', 'T-004'] })]), ['fix-after-unapproved']);
+  assert.deepEqual(fixErrors(runDir, [...kept, fixTask({ after: ['T-003', 'T-001'] })]).sort(), ['fix-after-stuck', 'fix-after-unapproved']);
+});
+
+test('the usual rules still apply to a fix: an overlap with an untried task needs an order', () => {
+  const { runDir, kept } = fixRun();
+  assert.deepEqual(fixErrors(runDir, [...kept, fixTask({ touches: ['src/b/x.js'] })]), ['overlap']);
+});
+
+test('adopting a fix draft writes fix-<decision>.json into the stuck task\'s folder', () => {
+  const { runDir, kept } = fixRun();
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile([...kept, fixTask()])));
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(runDir, 'tasks', 'T-001', 'fix-1.json'), 'utf8')), { task: 'T-005' });
+  assert.deepEqual(loadTasks(runDir).tasks.map((t) => t.id), ['T-001', 'T-002', 'T-003', 'T-004', 'T-005']);
+});
+
+test('a refused fix draft writes no fix file', () => {
+  const { runDir, kept } = fixRun();
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile(kept)));
+  assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 1);
+  assert.equal(existsSync(join(runDir, 'tasks', 'T-001', 'fix-1.json')), false);
 });

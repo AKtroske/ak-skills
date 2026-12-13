@@ -101,6 +101,28 @@ confirms it (`replan`), and the planner corrects that one task: only its `touche
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
 
+When a task is stuck, the decider picks one of: `decide` (settle a gap in the spec), `replan` (the
+planner corrects the task's own paths), `fix-first`, `park` or `halt`. `fix-first` is for a task
+whose cause is outside its own paths, such as a fault in a test file it may not change. The decider
+names those paths, the planner adds one task that changes them, and the stuck task is parked waiting
+for it, with the tasks after it. When that task is approved the stuck task is brought back and gets
+one more attempt, which does not count against `limits.revivals`. A task gets `limits.replans`
+`fix-first` requests. If the new task is itself parked, the stuck task stays parked, and
+`factory status` and the pull request say it waited for a task that was set aside.
+
+When a task cannot be finished it is parked: its work is saved, the tree is put back, and the
+tasks after it are parked with it. A parked task is retried once after something has landed, that
+is, once a final round has run and a repair has since changed the approved head, with nothing else left to run. A task that landed in the main phase does not use up the retry. Its saved
+work is put back in the tree if it still applies, and one worker attempt follows, on the rung the
+last attempt ran on, with a note saying why it was set aside. If that attempt fails, or the
+reviewer or worker raises a question, the task is parked again and not retried a second time. If
+it passes, the tasks after it run. `limits.revivals` is how many retries a task gets (1 by
+default; 0 turns retries off). In a repair round the planner may not put a task after a parked
+task, since it would never run: the fix goes in a task that does not depend on it, and the parked
+task is retried once the fix lands. A repair round whose tasks commit nothing does not trigger
+another final check; its failures go to the gate. `factory status` shows whether a parked task
+has been retried.
+
 ### Writing a profile
 
 `factory init` needs `.factory/profile.json` in the repository and refuses without it. This is a

@@ -25,6 +25,9 @@ import * as standingSuite from './fixtures/standing-suite.mjs';
 import * as blockedThenFixed from './fixtures/blocked-then-fixed.mjs';
 import * as judgeLoop from './fixtures/judge-loop.mjs';
 import * as judgeOpen from './fixtures/judge-open.mjs';
+import * as revive from './fixtures/revive.mjs';
+import * as reviveFails from './fixtures/revive-fails.mjs';
+import * as fixFirst from './fixtures/fix-first.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -290,4 +293,116 @@ test('judge-open: an answer that leaves the question open is not judged again, a
   assert.match(body, /\*\*question\*\* `S-1`/);
   assert.match(body, /the answer does not say yes or no/);
   assert.equal(json(join(r.runDir, 'evidence', 'S-1.json')).result, 'question');
+});
+
+const idx = (r, pred) => r.actions.findIndex(pred);
+const commandOf = (a) => (a.action === 'exec' ? a.command : '');
+
+test('revive: a build task parked for a fault outside its touches is retried after the fix lands, and the run verifies', () => {
+  const r = run(revive);
+  // The ladder is used, the decider parks, and the two tasks after it are parked with it.
+  assert.deepEqual([1, 2, 3].map((n) => rungOfPacket(r, 'T-002', n)), ['1', '2', '3']);
+  const park = json(taskFile(r, 'T-002', 'decision-1.json'));
+  assert.deepEqual([park.action, park.attempt], ['park', 3]);
+  // Final round 1 fails and triage sends it to repair.
+  assert.equal(json(join(r.runDir, 'final', 'round-1.json')).verdict, 'fail');
+  assert.equal(json(join(r.runDir, 'final', 'triage-1.json')).items[0].action, 'repair');
+  // The first repair draft waited on a parked task and was refused; the second was accepted.
+  const planners = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'planner' && /planner-repair-1\.md$/.test(a.packet));
+  assert.equal(planners.length, 2);
+  assert.equal(revive.seen.repairDrafts, 2);
+  assert.match(readFileSync(join(r.runDir, 'planner-repair-1.md'), 'utf8'), /after-parked T-005: T-005 comes after T-002, which is parked/);
+  assert.deepEqual(json(join(r.runDir, 'tasks-validated.json')).tasks.find((t) => t.id === 'T-005').after, []);
+  // The fix lands, and then the parked task is brought back, before any further final round.
+  const fixed = idx(r, (a) => a.action === 'dispatch' && a.task === 'T-005');
+  const unpark = idx(r, (a) => /^factory commit T-002 --unpark /.test(commandOf(a)));
+  assert.ok(fixed >= 0 && unpark > fixed);
+  assert.equal(r.actions.filter((a) => /--unpark/.test(commandOf(a))).length, 1);
+  assert.equal(r.actions.slice(0, unpark).filter((a) => /check --final/.test(commandOf(a))).length, 1);
+  // Its work was put back and the retry is attempt 4 at the rung attempt 3 ran on.
+  const rev = json(taskFile(r, 'T-002', 'revived-1.json'));
+  assert.deepEqual([rev.attempt, rev.applied, rev.reason], [3, true, 'T-002 fails C-1 on a file outside its touches.']);
+  assert.equal(revive.seen.retryFoundItsWork, true);
+  assert.equal(rungOfPacket(r, 'T-002', 4), '3');
+  assert.match(readFileSync(taskFile(r, 'T-002', 'packet-4.md'), 'utf8'), /Your earlier work is back in the worktree/);
+  assert.equal(existsSync(taskFile(r, 'T-002', 'packet-5.md')), false);
+  assert.equal(json(taskFile(r, 'T-002', 'checks-4.json')).verdict, 'pass');
+  assert.equal(json(taskFile(r, 'T-002', 'review-4.json')).verdict, 'approve');
+  // The two tasks after it were pending again and ran from their first attempt.
+  for (const id of ['T-002', 'T-003', 'T-004', 'T-005']) assert.equal(json(taskFile(r, id, 'done.json')).state, 'approved', id);
+  for (const id of ['T-003', 'T-004']) assert.deepEqual(readdirSync(join(r.runDir, 'tasks', id)).filter((f) => /^packet-/.test(f)), ['packet-1.md'], id);
+  assert.equal(json(taskFile(r, 'T-003', 'revived-1.json')).via, 'T-002');
+  const order = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'worker').map((a) => `${a.task}/${a.attempt}`);
+  assert.deepEqual(order.slice(-4), ['T-005/1', 'T-002/4', 'T-003/1', 'T-004/1']);
+  // The next final round passes and the run ends verified.
+  assert.equal(json(join(r.runDir, 'final', 'round-2.json')).verdict, 'pass');
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'verified');
+  assert.deepEqual(g.parked, []);
+  assert.equal(g.lock_ok, true);
+  assert.deepEqual(g.scenarios_counted, ['S-1']);
+  assert.deepEqual(g.writes_outside_touches, []);
+  assert.equal(last(r).draft, false);
+});
+
+test('revive-fails: the retry fails, the task is parked again once, never retried a second time, and the run needs a person', () => {
+  const r = run(reviveFails);
+  const unparks = r.actions.filter((a) => /--unpark/.test(commandOf(a)));
+  assert.equal(unparks.length, 1);
+  assert.deepEqual(readdirSync(join(r.runDir, 'tasks', 'T-002')).filter((f) => /^revived-/.test(f)), ['revived-1.json']);
+  assert.equal(existsSync(taskFile(r, 'T-002', 'packet-4.md')), true);
+  assert.equal(existsSync(taskFile(r, 'T-002', 'packet-5.md')), false, 'one attempt, no climb');
+  assert.equal(readdirSync(join(r.runDir, 'tasks', 'T-002')).filter((f) => /^decision-/.test(f)).length, 1, 'no decider for the retry');
+  assert.equal(json(taskFile(r, 'T-002', 'checks-4.json')).verdict, 'fail');
+  const done = json(taskFile(r, 'T-002', 'done.json'));
+  assert.equal(done.state, 'parked');
+  assert.equal(done.reason, 'still failing after it was retried: T-002 fails C-1 on a file outside its touches.');
+  assert.equal(done.head, loadRun(r.runDir).approved_head);
+  for (const id of ['T-003', 'T-004']) assert.deepEqual([json(taskFile(r, id, 'done.json')).state, json(taskFile(r, id, 'done.json')).reason], ['parked', 'depends on T-002'], id);
+  assert.equal(json(taskFile(r, 'T-005', 'done.json')).state, 'approved');
+  // Round 2 ran at the new head, failed, and the repair limit sent it to the gate with S-1 outstanding.
+  assert.equal(json(join(r.runDir, 'final', 'round-2.json')).verdict, 'fail');
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'needs-human');
+  assert.deepEqual(g.parked, ['T-002', 'T-003', 'T-004']);
+  assert.match(readFileSync(join(r.runDir, 'outstanding.md'), 'utf8'), /still failing after it was retried/);
+  assert.match(readFileSync(join(r.runDir, 'outstanding.md'), 'utf8'), /shared\.txt holds a wrong value/);
+  assert.match(factory(['status', '--run', r.runDir]).stdout, /parked: T-002, retried once/);
+  assert.equal(last(r).draft, true);
+});
+
+test('fix-first: a stuck task waits for a one-task fix, is retried when it lands, and the run verifies with no repair round', () => {
+  const r = run(fixFirst);
+  // The ladder is used and the decider asks for a fix first.
+  assert.deepEqual([1, 2, 3].map((n) => rungOfPacket(r, 'T-002', n)), ['1', '2', '3']);
+  const decision = json(taskFile(r, 'T-002', 'decision-1.json'));
+  assert.deepEqual([decision.action, decision.where, decision.attempt], ['fix-first', ['test/b1.sh'], 3]);
+  // The planner adds one task; the plan records it for the stuck task.
+  assert.equal(fixFirst.seen.fixDrafts, 1);
+  assert.deepEqual(json(taskFile(r, 'T-002', 'fix-1.json')), { task: 'T-005' });
+  assert.equal(json(join(r.runDir, 'tasks-validated.json')).tasks.find((t) => t.id === 'T-005').role, 'check');
+  // The stuck task is parked waiting, the fix runs, and the stuck task comes back after it.
+  const park = idx(r, (a) => /^factory commit T-002 --park .*--waits-for T-005 /.test(commandOf(a)));
+  const fix = idx(r, (a) => a.action === 'dispatch' && a.task === 'T-005' && a.agent === 'worker');
+  const back = idx(r, (a) => /^factory commit T-002 --unpark /.test(commandOf(a)));
+  assert.ok(park >= 0 && fix > park && back > fix);
+  assert.equal(r.actions.filter((a) => /--unpark/.test(commandOf(a))).length, 1);
+  const rev = json(taskFile(r, 'T-002', 'revived-1.json'));
+  assert.deepEqual([rev.for, rev.awaited, rev.applied, rev.attempt], ['fix', 'T-005', true, 3]);
+  assert.match(readFileSync(taskFile(r, 'T-002', 'packet-4.md'), 'utf8'), /T-005 has landed and made that change/);
+  assert.equal(rungOfPacket(r, 'T-002', 4), '3');
+  assert.equal(existsSync(taskFile(r, 'T-002', 'packet-5.md')), false);
+  assert.equal(json(taskFile(r, 'T-002', 'checks-4.json')).verdict, 'pass');
+  for (const id of ['T-002', 'T-003', 'T-004', 'T-005']) assert.equal(json(taskFile(r, id, 'done.json')).state, 'approved', id);
+  for (const id of ['T-003', 'T-004']) assert.deepEqual(readdirSync(join(r.runDir, 'tasks', id)).filter((f) => /^packet-/.test(f)), ['packet-1.md'], id);
+  const order = r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'worker').map((a) => `${a.task}/${a.attempt}`);
+  assert.deepEqual(order.slice(-4), ['T-005/1', 'T-002/4', 'T-003/1', 'T-004/1']);
+  // The first final round passes: no triage, no repair round.
+  assert.equal(json(join(r.runDir, 'final', 'round-1.json')).verdict, 'pass');
+  assert.deepEqual(readdirSync(join(r.runDir, 'final')).filter((f) => /^(triage|round)-.*\.json$/.test(f)), ['round-1.json']);
+  const g = grade(r.runDir);
+  assert.equal(g.end_state, 'verified');
+  assert.deepEqual(g.parked, []);
+  assert.deepEqual(g.writes_outside_touches, []);
+  assert.equal(last(r).draft, false);
 });

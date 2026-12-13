@@ -221,7 +221,7 @@ test('the decider says a triage decide leaves the scenario unbuilt', () => {
   assert.match(body, /does not get the scenario built/);
 });
 
-const CHECKLIST_COUNTS = { experience: 13, checks: 6, technical: 10 };
+const CHECKLIST_COUNTS = { experience: 13, checks: 7, technical: 10 };
 
 test('each checklist exists and every line item ends with a question mark', () => {
   for (const [name, count] of Object.entries(CHECKLIST_COUNTS)) {

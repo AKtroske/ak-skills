@@ -5,7 +5,8 @@ import { readJson, sha256File } from './fsx.mjs';
 export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'standing', 'environments', 'protected', 'pull_request'];
 
 // `replans` is how many times the planner may correct one task's paths during the run.
-const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2 };
+// `revivals` is how many times a parked task is retried after other work lands; 0 turns it off.
+const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
 
 // When tasks are reviewed: `every` has the reviewer judge each attempt whose checks pass;
 // `final` commits such an attempt at once and has the reviewer judge the whole change once.

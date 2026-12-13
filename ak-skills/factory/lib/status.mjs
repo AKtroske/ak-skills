@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadRun } from './runs.mjs';
 import { verifyLock } from './lock.mjs';
+import { readJson } from './fsx.mjs';
 import { loadTasks, hasValidatedPlan } from './tasks.mjs';
 import { taskState } from './next.mjs';
 
@@ -12,10 +13,19 @@ export function statusInfo(runDir) {
   const run = loadRun(runDir);
   const counts = { approved: 0, parked: 0, pending: 0 };
   let inProgress = null;
+  const parked = [];
   const tasks = hasValidatedPlan(runDir) ? loadTasks(runDir).tasks : [];
   for (const t of tasks) {
     const s = taskState(runDir, t);
     counts[s.state]++;
+    if (s.state === 'parked') {
+      const dir = join(runDir, 'tasks', t.id);
+      const retried = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => /^revived-\d+\.json$/.test(f) && !readJson(join(dir, f))?.via).length;
+      const done = readJson(join(dir, 'done.json'));
+      const waited = done?.waits_for ? readJson(join(runDir, 'tasks', done.waits_for, 'done.json')) : null;
+      const set = waited?.state === 'parked' ? `; ${done.waits_for} was itself set aside: ${waited.reason ?? 'parked'}` : '';
+      parked.push({ task: t.id, reason: done?.reason ?? null, waits_for: done?.waits_for ?? null, waits_parked: waited?.state === 'parked', retried, shown: `${done?.reason ?? ''}${set}` });
+    }
     if (s.state === 'pending' && s.attempt > 0 && !inProgress) inProgress = { task: t.id, attempt: s.attempt, rung: s.rung };
   }
   let lockChanged = [];
@@ -24,7 +34,7 @@ export function statusInfo(runDir) {
   if (locked) { try { lockChanged = verifyLock(runDir).changed; } catch (e) { lockError = oneLine(e.message); } }
   return {
     run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
-    in_progress: inProgress, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError, base_moved: run.base_moved ?? null,
+    in_progress: inProgress, parked, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError, base_moved: run.base_moved ?? null,
   };
 }
 
@@ -32,6 +42,7 @@ export function statusText(runDir) {
   const s = statusInfo(runDir);
   const lines = [`run ${s.run_id}`, `stage: ${s.stage}${s.end_state ? ` (${s.end_state})` : ''}`];
   lines.push(`tasks: ${s.total_tasks} total, ${s.tasks.approved} approved, ${s.tasks.parked} parked, ${s.tasks.pending} pending`);
+  for (const p of s.parked) lines.push(`parked: ${p.task}, ${p.retried ? `retried ${p.retried === 1 ? 'once' : `${p.retried} times`}` : 'not retried'}${p.shown ? ` (${oneLine(p.shown, 160)})` : ''}`);
   if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
   if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
   if (s.last_halt) lines.push(`last halt: ${s.last_halt.reason}${s.last_halt.detail == null ? '' : ` (${oneLine(s.last_halt.detail)})`}, before --resume`);

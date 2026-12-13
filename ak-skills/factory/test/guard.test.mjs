@@ -195,7 +195,7 @@ test('binding: only the main session binds, and only on a factory command', () =
 test('factory-owned files cannot be written by the Write family; other run files can', () => {
   const { runDir, worktree, session } = bound();
   for (const rel of ['run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl', 'decisions.md', 'outstanding.md', 'pr-body.md', 'final/round-1.json', 'final/anything/x.txt',
-    'tasks/T-001/checks-2.json', 'tasks/T-001/review-1.json', 'tasks/T-001/decision-1.json', 'tasks/T-001/done.json', 'tasks/T-001/packet-1.md', 'tasks/T-001/parked.patch']) {
+    'tasks/T-001/checks-2.json', 'tasks/T-001/review-1.json', 'tasks/T-001/decision-1.json', 'tasks/T-001/done.json', 'tasks/T-001/packet-1.md', 'tasks/T-001/parked.patch', 'tasks/T-001/revived-1.json']) {
     for (const tool_name of ['Write', 'Edit']) denied(g({ ...write(session, join(runDir, rel)), tool_name }), /^factory-owned file: /);
   }
   denied(g({ session_id: session, cwd: '/', tool_name: 'NotebookEdit', tool_input: { notebook_path: join(runDir, 'run.json') } }), /factory-owned/);

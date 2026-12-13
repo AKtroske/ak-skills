@@ -37,6 +37,7 @@ function shell(command, { cwd, home, input = '', timeoutS = 600 }) {
 function describe(action, packet) {
   const name = packet.split('/').at(-1);
   if (action.agent === 'planner') {
+    if (/^planner-fix-/.test(name)) return { mode: 'fix', round: null, rung: null };
     const m = /^planner-(design|tasks|repair)(?:-(\d+))?\.md$/.exec(name);
     return { mode: m?.[1] ?? 'tasks', round: m?.[2] ? Number(m[2]) : null, rung: null };
   }

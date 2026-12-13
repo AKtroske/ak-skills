@@ -453,7 +453,7 @@ export function checkFinal(runDir, round) {
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
   const standingItems = (profile.standing ?? []).map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
   const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
-  const out = { round, commit: state.commit, results, standing, questions: questionsOf([...results, ...standing]), verdict: verdictOf([...results, ...standing], null) };
+  const out = { round, commit: state.commit, approved_head: approvedHead(run), results, standing, questions: questionsOf([...results, ...standing]), verdict: verdictOf([...results, ...standing], null) };
   writeJsonAtomic(join(runDir, 'final', `round-${round}.json`), out);
   return out;
 }

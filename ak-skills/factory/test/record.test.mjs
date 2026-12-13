@@ -4,11 +4,11 @@ import { existsSync, lstatSync, mkdtempSync, symlinkSync, mkdirSync, rmSync, unl
 import { join, dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { tmpRepo, factory, startedRun, task, tasksFile, BASE_PROFILE } from './helpers.mjs';
+import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, BASE_PROFILE, LOCKED } from './helpers.mjs';
 import { extractJson, recordResult } from '../lib/record.mjs';
-import { approveTask, parkTask } from '../lib/commit.mjs';
+import { approveTask, parkTask, unparkTask } from '../lib/commit.mjs';
 import { changedFiles, head, treeOf } from '../lib/git.mjs';
-import { loadRun } from '../lib/runs.mjs';
+import { loadRun, approvedHead } from '../lib/runs.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
@@ -334,9 +334,10 @@ test('park saves a patch, cleans the tree and parks dependents', () => {
   assert.ok(existsSync(join(worktree, 'build.log')), 'ignored files are left alone');
   const patch = readFileSync(join(runDir, 'tasks/T-001/parked.patch'), 'utf8');
   assert.ok(patch.includes('PARKED = 1') && patch.includes('edited'));
-  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/done.json')), { state: 'parked', reason: 'cannot be done' });
-  assert.deepEqual(readJ(join(runDir, 'tasks/T-002/done.json')), { state: 'parked', reason: 'depends on T-001' });
-  assert.deepEqual(readJ(join(runDir, 'tasks/T-004/done.json')), { state: 'parked', reason: 'depends on T-001' });
+  const at = approvedHead(loadRun(runDir));
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-001/done.json')), { state: 'parked', reason: 'cannot be done', head: at });
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-002/done.json')), { state: 'parked', reason: 'depends on T-001', head: at });
+  assert.deepEqual(readJ(join(runDir, 'tasks/T-004/done.json')), { state: 'parked', reason: 'depends on T-001', head: at });
   assert.equal(existsSync(join(runDir, 'tasks/T-003/done.json')), false);
   const log = lines(join(runDir, 'log.jsonl'));
   assert.deepEqual(log.map((l) => [l.task, l.state]), [['T-001', 'parked'], ['T-002', 'parked'], ['T-004', 'parked']]);
@@ -602,4 +603,212 @@ test('record review --final refuses --task, and writes nothing', () => {
   assert.notEqual(r.code, 0);
   assert.match(r.stderr, /cannot go with --task/);
   assert.equal(existsSync(join(runDir, 'final', 'review.json')), false);
+});
+
+// ---- Bringing a parked task back ----
+
+const THREE = () => tasksFile([
+  task('T-001', { touches: ['src/a/'] }),
+  task('T-002', { touches: ['src/b/'], after: ['T-001'] }),
+  task('T-003', { touches: ['src/c/', 'src/keep.txt'] }),
+  task('T-004', { touches: ['src/d/'], after: ['T-002'] }),
+]);
+
+// Parks T-001 (and so T-002 and T-004) after two attempts that left work in the tree, then
+// lands T-003, so the approved head has moved since.
+function parkedThenLanded({ landing = ['src/c/x.js', 'x\n'] } = {}) {
+  const s = setup(THREE());
+  writeFileSync(join(s.runDir, 'tasks/T-001/packet-1.md'), '<!-- rung: 1 -->\n');
+  writeFileSync(join(s.runDir, 'tasks/T-001/packet-2.md'), '<!-- rung: 2 -->\n');
+  put(s.worktree, 'src/a/new.js', 'export const PARKED = 1;\n');
+  put(s.worktree, 'src/keep.txt', 'edited by the parked task\n');
+  parkTask(s.runDir, 'T-001', 'cannot be done');
+  put(s.worktree, landing[0], landing[1]);
+  approve(s.runDir, 'T-003');
+  return s;
+}
+
+test('unpark puts the saved work back, records the revival and makes the task and its dependents pending', () => {
+  const { runDir, worktree } = parkedThenLanded();
+  const at = approvedHead(loadRun(runDir));
+  const r = factory(['commit', 'T-001', '--unpark', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual([r.json.revived, r.json.applied], [['T-001', 'T-002', 'T-004'], true]);
+  assert.equal(typeof r.json.next.action, 'string');
+  assert.equal(readFileSync(join(worktree, 'src/a/new.js'), 'utf8'), 'export const PARKED = 1;\n');
+  assert.equal(readFileSync(join(worktree, 'src/keep.txt'), 'utf8'), 'edited by the parked task\n');
+  for (const id of ['T-001', 'T-002', 'T-004']) assert.equal(existsSync(join(runDir, 'tasks', id, 'done.json')), false, id);
+  const own = readJ(join(runDir, 'tasks/T-001/revived-1.json'));
+  assert.deepEqual({ ...own, at: typeof own.at }, { at: 'string', head: at, attempt: 2, applied: true, reason: 'cannot be done' });
+  const dep = readJ(join(runDir, 'tasks/T-002/revived-1.json'));
+  assert.equal(dep.applied, false);
+  assert.equal(dep.attempt, 0);
+  assert.equal(dep.reason, 'depends on T-001');
+  assert.equal(dep.via, 'T-001');
+  assert.deepEqual(dep.previous, { state: 'parked', reason: 'depends on T-001', head: dep.previous.head });
+  assert.ok(dep.previous.head);
+  const log = lines(join(runDir, 'log.jsonl')).filter((l) => l.state === 'revived');
+  assert.deepEqual(log.map((l) => l.task), ['T-002', 'T-004', 'T-001']);
+  assert.ok(existsSync(join(runDir, 'tasks/T-001/parked.patch')));
+});
+
+test('a second revival is numbered revived-2, and a task parked again records the head it was parked at', () => {
+  const { runDir } = parkedThenLanded();
+  unparkTask(runDir, 'T-001');
+  parkTask(runDir, 'T-001', 'still failing after it was retried: cannot be done');
+  assert.equal(readJ(join(runDir, 'tasks/T-001/done.json')).head, approvedHead(loadRun(runDir)));
+  assert.deepEqual(changedFiles(loadRun(runDir).worktree), []);
+  unparkTask(runDir, 'T-001');
+  assert.deepEqual(readdirSync(join(runDir, 'tasks/T-001')).filter((f) => /^revived-/.test(f)).sort(), ['revived-1.json', 'revived-2.json']);
+  assert.equal(readJ(join(runDir, 'tasks/T-001/revived-2.json')).reason, 'still failing after it was retried: cannot be done');
+});
+
+test('unpark leaves the tree clean and says so when the saved work no longer applies', () => {
+  const { runDir, worktree } = parkedThenLanded({ landing: ['src/keep.txt', 'landed by another task\n'] });
+  const before = approvedHead(loadRun(runDir));
+  const r = factory(['commit', 'T-001', '--unpark', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.applied, false);
+  assert.deepEqual(changedFiles(worktree), []);
+  assert.equal(existsSync(join(worktree, 'src/a/new.js')), false, 'a patch that does not apply is not applied in part');
+  assert.equal(readFileSync(join(worktree, 'src/keep.txt'), 'utf8'), 'landed by another task\n');
+  assert.equal(head(worktree), before);
+  const rec = readJ(join(runDir, 'tasks/T-001/revived-1.json'));
+  assert.equal(rec.applied, false);
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/done.json')), false);
+  assert.ok(readFileSync(join(runDir, 'tasks/T-001/parked.patch'), 'utf8').includes('PARKED = 1'), 'the saved work stays where it was');
+});
+
+test('a task parked with nothing in the tree is brought back with applied false', () => {
+  const s = setup(THREE());
+  parkTask(s.runDir, 'T-003', 'stuck');
+  assert.equal(unparkTask(s.runDir, 'T-003').applied, false);
+  assert.equal(readJ(join(s.runDir, 'tasks/T-003/revived-1.json')).attempt, 0);
+});
+
+test('unpark refuses a task that is not parked, a dirty tree, a missing worktree, and a task parked for another that is still parked', () => {
+  const { runDir, worktree } = parkedThenLanded();
+  assert.throws(() => unparkTask(runDir, 'T-003'), /not parked/);
+  assert.throws(() => unparkTask(runDir, 'T-009'), /no task T-009/);
+  const dep = factory(['commit', 'T-002', '--unpark', '--run', runDir]);
+  assert.equal(dep.code, 1);
+  assert.match(dep.stderr, /still parked/);
+  assert.equal(existsSync(join(runDir, 'tasks/T-002/done.json')), true);
+  put(worktree, 'src/a/stray.js');
+  assert.throws(() => unparkTask(runDir, 'T-001'), /not clean/);
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/done.json')), true, 'a refusal changes nothing');
+  assert.equal(existsSync(join(runDir, 'tasks/T-001/revived-1.json')), false);
+  rmSync(join(worktree, 'src/a/stray.js'));
+  // Once the task it depended on is no longer parked, a dependent can be brought back by itself.
+  rmSync(join(runDir, 'tasks/T-001/done.json'));
+  assert.deepEqual(unparkTask(runDir, 'T-002').revived, ['T-002']);
+  const bare = seedRunWithoutWorktree();
+  assert.throws(() => unparkTask(bare, 'T-001'), /no worktree/);
+  assert.equal(factory(['commit', 'T-001', '--park', '--unpark', '--run', runDir]).code, 1);
+});
+
+test('unpark refuses while the worktree is at a head other than the approved head', () => {
+  const { runDir, worktree } = parkedThenLanded();
+  put(worktree, 'src/a/sneaky.js');
+  sh(worktree, 'add', '-A'); sh(worktree, 'commit', '-q', '-m', 'a commit nobody approved');
+  assert.throws(() => unparkTask(runDir, 'T-001'), /not clean/);
+});
+
+function seedRunWithoutWorktree() {
+  const repo = tmpRepo({ 'src/keep.txt': 'keep\n' });
+  const runDir = seedRun(repo, { ...LOCKED, tasks: THREE() });
+  putJson(runDir, 'tasks/T-001/done.json', { state: 'parked', reason: 'r' });
+  return runDir;
+}
+
+// ---- A bringing-back cut short ----
+
+for (const step of ['marker', 'patch', 'dependents', 'record', 'dependent-done', 'done']) {
+  test(`unpark stopped after ${step} is finished by a rerun, once`, () => {
+    const { runDir, worktree } = parkedThenLanded();
+    assert.throws(() => unparkTask(runDir, 'T-001', { stopAfter: step }), /stopped after/);
+    assert.deepEqual(loadRun(runDir).pending_unpark.task, 'T-001');
+    // Anything else that needs a clean tree refuses while the marker is set.
+    assert.throws(() => parkTask(runDir, 'T-004', 'x'), /half way/);
+    assert.throws(() => unparkTask(runDir, 'T-002'), /half way/);
+    const out = unparkTask(runDir, 'T-001');
+    assert.deepEqual([out.revived, out.applied], [['T-001', 'T-002', 'T-004'], true]);
+    assert.equal(loadRun(runDir).pending_unpark, undefined);
+    for (const id of ['T-001', 'T-002', 'T-004']) {
+      assert.equal(existsSync(join(runDir, 'tasks', id, 'done.json')), false, id);
+      assert.deepEqual(readdirSync(join(runDir, 'tasks', id)).filter((f) => /^revived-/.test(f)), ['revived-1.json'], id);
+    }
+    assert.equal(readFileSync(join(worktree, 'src/a/new.js'), 'utf8'), 'export const PARKED = 1;\n');
+    assert.equal(readFileSync(join(worktree, 'src/keep.txt'), 'utf8'), 'edited by the parked task\n');
+    assert.equal(readJ(join(runDir, 'tasks/T-001/revived-1.json')).applied, true);
+    assert.equal(lines(join(runDir, 'log.jsonl')).filter((l) => l.state === 'revived').length, 3);
+  });
+}
+
+test('a commit is refused while a bringing-back is half done', () => {
+  const s = setup(THREE());
+  put(s.worktree, 'src/c/y.js');
+  passing(s.runDir, 'T-003');
+  writeFileSync(join(s.runDir, 'run.json'), JSON.stringify({ ...loadRun(s.runDir), pending_unpark: { task: 'T-001', at: 'x' } }));
+  assert.throws(() => approveTask(s.runDir, 'T-003'), /half way/);
+});
+
+test('the CLI finishes a bringing-back that was cut short', () => {
+  const { runDir } = parkedThenLanded();
+  assert.throws(() => unparkTask(runDir, 'T-001', { stopAfter: 'patch' }), /stopped after/);
+  const r = factory(['commit', 'T-001', '--unpark', '--run', runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.applied, true);
+});
+
+// ---- Waiting for a fix ----
+
+test('park --waits-for writes waits_for, refuses itself and an unknown task, and saves the work as any park does', () => {
+  const s = setup(THREE());
+  put(s.worktree, 'src/a/new.js', 'x\n');
+  const r = factory(['commit', 'T-001', '--park', '--reason', 'waiting for T-003: fix the test', '--waits-for', 'T-003', '--run', s.runDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json.parked, ['T-001', 'T-002', 'T-004']);
+  const done = readJ(join(s.runDir, 'tasks/T-001/done.json'));
+  assert.equal(done.waits_for, 'T-003');
+  assert.equal(done.reason, 'waiting for T-003: fix the test');
+  assert.equal(readJ(join(s.runDir, 'tasks/T-002/done.json')).waits_for, undefined);
+  assert.ok(readFileSync(join(s.runDir, 'tasks/T-001/parked.patch'), 'utf8').includes('src/a/new.js'));
+  assert.throws(() => parkTask(s.runDir, 'T-003', 'x', { waitsFor: 'T-003' }), /cannot wait for itself/);
+  assert.throws(() => parkTask(s.runDir, 'T-003', 'x', { waitsFor: 'T-009' }), /no task T-009/);
+  assert.equal(factory(['commit', 'T-003', '--park', '--reason', 'x', '--waits-for', '--run', s.runDir]).code, 1);
+});
+
+test('unpark of a task that waited for a fix records for: fix and the awaited task', () => {
+  const s = setup(THREE());
+  parkTask(s.runDir, 'T-001', 'waiting for T-003: fix the test', { waitsFor: 'T-003' });
+  put(s.worktree, 'src/c/x.js');
+  approve(s.runDir, 'T-003');
+  unparkTask(s.runDir, 'T-001');
+  const rec = readJ(join(s.runDir, 'tasks/T-001/revived-1.json'));
+  assert.deepEqual([rec.for, rec.awaited, rec.reason], ['fix', 'T-003', 'waiting for T-003: fix the test']);
+});
+
+// ---- The decider's fix-first ----
+
+const decisionOf = (runDir, body) => factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify({ cause: 'check', action: 'fix-first', text: 'the test asserts the wrong value', rejected: [], where: ['test/check.sh'], ...body }) });
+
+test('fix-first needs where: non-empty, repository-relative, outside the stuck task\'s touches, and not cause plan or spec-gap', () => {
+  const { runDir } = setup(tasksFile([task('T-001', { touches: ['src/a/'] })]));
+  const ok = decisionOf(runDir, {});
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(readJ(join(runDir, 'tasks/T-001/decision-1.json')).action, 'fix-first');
+  for (const [body, re] of [
+    [{ where: undefined }, /where/], [{ where: [] }, /where/], [{ where: 'test/x' }, /where/], [{ where: [''] }, /where/],
+    [{ where: ['src/a/x.js'] }, /inside the touches of T-001/], [{ where: ['test/x.js', 'src/a/'] }, /inside the touches/],
+    [{ where: ['/etc/x'] }, /absolute/], [{ where: ['../x'] }, /escapes/],
+    [{ cause: 'plan' }, /does not go with cause plan/], [{ cause: 'spec-gap' }, /does not go with cause spec-gap/],
+  ]) {
+    const r = decisionOf(runDir, body);
+    assert.equal(r.code, 1, JSON.stringify(body));
+    assert.match(r.stderr, re, JSON.stringify(body));
+  }
+  assert.equal(readdirSync(join(runDir, 'tasks/T-001')).filter((f) => /^decision-/.test(f)).length, 1, 'refused decisions write nothing');
+  const triage = factory(['record', 'triage', '--round', '1', '--run', runDir], { input: JSON.stringify({ items: [{ scenario: 'S-1', cause: 'code', action: 'fix-first', where: [], text: 'x' }] }) });
+  assert.equal(triage.code, 1);
 });

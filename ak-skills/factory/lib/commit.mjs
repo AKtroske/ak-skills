@@ -1,10 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
-import { auditCtx, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree } from './git.mjs';
+import { auditCtx, auditHead, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree, applyPatch } from './git.mjs';
 import { auditTask } from './audit.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
@@ -155,6 +155,7 @@ export function approveTask(runDir, taskId) {
   const run = loadRun(runDir);
   const worktree = run.worktree;
   if (!worktree) throw new Error('run has no worktree; run `factory start` first');
+  if (run.pending_unpark) throw new Error(`${run.pending_unpark.task} is half way through being brought back; run \`factory commit ${run.pending_unpark.task} --unpark\` to finish it first`);
 
   const recovered = recoverPending(runDir, run, taskId);
   if (recovered) return finishApproval(runDir, task, recovered);
@@ -182,7 +183,7 @@ function dependents(tasks, taskId) {
   return tasks.filter((t) => t.id !== taskId && dependsOn(tasks, t.id, taskId)).map((t) => t.id);
 }
 
-export function parkTask(runDir, taskId, reason) {
+export function parkTask(runDir, taskId, reason, { waitsFor = null } = {}) {
   checkTaskId(taskId);
   if (typeof reason !== 'string' || !reason.trim()) throw new Error('parking a task needs a reason');
   const file = loadTasks(runDir);
@@ -191,6 +192,12 @@ export function parkTask(runDir, taskId, reason) {
   if (done?.state === 'approved') throw new Error(`${taskId} is approved and cannot be parked`);
   const run = loadRun(runDir);
   if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
+  if (run.pending_unpark) throw new Error(`${run.pending_unpark.task} is half way through being brought back; run \`factory commit ${run.pending_unpark.task} --unpark\` to finish it first`);
+  if (waitsFor !== null) {
+    checkTaskId(waitsFor);
+    if (waitsFor === taskId) throw new Error(`${taskId} cannot wait for itself`);
+    findTask(runDir, waitsFor);
+  }
   const since = approvedHead(run);
   const patchPath = join(runDir, 'tasks', taskId, 'parked.patch');
   const patch = parkPatch(run);
@@ -200,14 +207,122 @@ export function parkTask(runDir, taskId, reason) {
   const { pending_commit: pendingNow, ...unpended } = loadRun(runDir);
   if (pendingNow?.task === taskId) saveRun(runDir, unpended);
   const parked = [taskId];
-  writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason, ...(skipped.length ? { skipped } : {}) });
+  writeJsonAtomic(join(runDir, 'tasks', taskId, 'done.json'), { state: 'parked', reason, head: since, ...(waitsFor ? { waits_for: waitsFor } : {}), ...(skipped.length ? { skipped } : {}) });
   appendLog(runDir, logLine(runDir, task, 'parked', 0));
   for (const id of dependents(file.tasks, taskId)) {
     const doneFile = join(runDir, 'tasks', id, 'done.json');
     if (existsSync(doneFile)) continue;
-    writeJsonAtomic(doneFile, { state: 'parked', reason: `depends on ${taskId}` });
+    writeJsonAtomic(doneFile, { state: 'parked', reason: `depends on ${taskId}`, head: since });
     appendLog(runDir, logLine(runDir, file.tasks.find((t) => t.id === id), 'parked', 0));
     parked.push(id);
   }
   return { parked, skipped };
+}
+
+// ---- Bringing a parked task back ----
+
+const DEPENDS = 'depends on ';
+
+// The highest attempt number a task has a packet for; 0 when it was never attempted.
+const highestAttempt = (dir) => numbered(dir, /^packet-(\d+)\.md$/).at(-1)?.n ?? 0;
+
+// The task's `revived-<n>.json` stamped with `at`, if one was written.
+const revivedAt = (dir, at) => numbered(dir, /^revived-(\d+)\.json$/).map(({ f }) => readJson(join(dir, f))).find((r) => r?.at === at) ?? null;
+
+// Writes the task's next `revived-<n>.json`.
+function writeRevived(dir, record) {
+  const n = (numbered(dir, /^revived-(\d+)\.json$/).at(-1)?.n ?? 0) + 1;
+  writeJsonAtomic(join(dir, `revived-${n}.json`), record);
+  return n;
+}
+
+const withoutMarker = (runDir) => {
+  const { pending_unpark: _gone, ...rest } = loadRun(runDir);
+  saveRun(runDir, rest);
+};
+
+// A task that was parked (not just left behind) and is set pending again, with the patch of its
+// earlier work put back when it still applies. The task is retried once; see `taskAction`.
+//
+// `pending_unpark` in run.json marks the work in progress, as `pending_commit` does for a
+// commit. It is written before the worktree is touched and cleared last. A repeat finds it,
+// skips the clean-tree refusal, does not apply the patch twice and does not write a second
+// record, and finishes what was left. `stopAfter` names a step to stop at, for tests.
+export function unparkTask(runDir, taskId, { stopAfter = null } = {}) {
+  checkTaskId(taskId);
+  const file = loadTasks(runDir);
+  const task = findTask(runDir, taskId);
+  const dir = join(runDir, 'tasks', taskId);
+  let run = loadRun(runDir);
+  const marker = run.pending_unpark ?? null;
+  if (marker && marker.task !== taskId) throw new Error(`${marker.task} is half way through being brought back; run \`factory commit ${marker.task} --unpark\` to finish it first`);
+  const done = readJson(join(dir, 'done.json'));
+  const stop = (step) => { if (stopAfter === step) throw new Error(`stopped after ${step}`); };
+  if (done?.state !== 'parked') {
+    // A repeat after the crash that came last: everything is done but the marker.
+    if (marker) {
+      const brought = file.tasks.filter((t) => revivedAt(join(runDir, 'tasks', t.id), marker.at)).map((t) => t.id);
+      withoutMarker(runDir);
+      return { revived: [taskId, ...brought.filter((id) => id !== taskId)], applied: revivedAt(dir, marker.at)?.applied ?? false };
+    }
+    throw new Error(`${taskId} is not parked; nothing to bring back`);
+  }
+  if (!run.worktree) throw new Error('run has no worktree; run `factory start` first');
+  if (run.pending_commit) throw new Error(`task ${run.pending_commit.task} has an unfinished commit; resolve it first`);
+  const ctx = auditCtx(run);
+  const since = approvedHead(run);
+  if (!marker && (auditHead(ctx) !== since || changedFiles(ctx, since).length)) {
+    throw new Error(`the worktree is not clean at the approved head ${since}; ${taskId} was not brought back`);
+  }
+  const reason = typeof done.reason === 'string' ? done.reason : 'parked';
+  if (reason.startsWith(DEPENDS)) {
+    const other = reason.slice(DEPENDS.length).trim();
+    const otherDone = /^T-\d+$/.test(other) ? readJson(join(runDir, 'tasks', other, 'done.json')) : { state: 'parked' };
+    if (otherDone?.state === 'parked') throw new Error(`${taskId} was parked only because it ${reason}, and that task is still parked; bring ${/^T-\d+$/.test(other) ? other : 'the task it waits for'} back first`);
+  }
+  const at = marker?.at ?? new Date().toISOString();
+  if (!marker) saveRun(runDir, { ...run, pending_unpark: { task: taskId, at } });
+  stop('marker');
+  // Tasks parked with this one: exactly `depends on <id>`, and those parked behind them; on a
+  // repeat, also those a first try already brought back.
+  const brought = [taskId];
+  for (let i = 0; i < brought.length; i++) {
+    for (const t of file.tasks) {
+      if (brought.includes(t.id)) continue;
+      const d = readJson(join(runDir, 'tasks', t.id, 'done.json'));
+      const gone = !d && revivedAt(join(runDir, 'tasks', t.id), at)?.via === taskId;
+      if ((d?.state === 'parked' && d.reason === `${DEPENDS}${brought[i]}`) || gone) brought.push(t.id);
+    }
+  }
+  const patchPath = join(dir, 'parked.patch');
+  const patch = existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : '';
+  const made = revivedAt(dir, at);
+  let applied;
+  if (made) applied = made.applied;
+  else if (!patch.trim()) applied = false;
+  // A tree that is not clean on a repeat already holds the patch; a clean one gets it now.
+  else if (marker && changedFiles(ctx, since).length) applied = true;
+  else applied = applyPatch(run, patch);
+  stop('patch');
+  for (const id of brought.slice(1)) {
+    const own = join(runDir, 'tasks', id);
+    if (revivedAt(own, at)) continue;
+    const previous = readJson(join(own, 'done.json'));
+    writeRevived(own, { at, head: since, attempt: highestAttempt(own), applied: false, reason: previous.reason, via: taskId, previous });
+  }
+  stop('dependents');
+  if (!made) {
+    const waited = done.waits_for ? { for: 'fix', awaited: done.waits_for } : {};
+    writeRevived(dir, { at, head: since, attempt: highestAttempt(dir), applied, reason, ...waited });
+  }
+  stop('record');
+  // This task's file goes last, so a repeat after a crash still finds it parked.
+  for (const id of [...brought.slice(1), taskId]) {
+    rmSync(join(runDir, 'tasks', id, 'done.json'), { force: true });
+    appendLog(runDir, logLine(runDir, file.tasks.find((t) => t.id === id) ?? task, 'revived', 0));
+    if (id !== taskId) stop('dependent-done');
+  }
+  stop('done');
+  withoutMarker(runDir);
+  return { revived: brought, applied };
 }

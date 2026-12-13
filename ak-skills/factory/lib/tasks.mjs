@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { readJson, writeJsonAtomic } from './fsx.mjs';
@@ -61,7 +61,7 @@ export function openPlanDispatchFresh(runDir, mode, ref = {}) {
   const copy = join(runDir, VALIDATED_TASKS);
   if (existsSync(copy)) writeJsonAtomic(join(runDir, DRAFT_TASKS), readJson(copy));
   else rmSync(join(runDir, DRAFT_TASKS), { force: true });
-  const amend = mode === 'amend' ? { task: checkTaskId(ref.task), decision: ref.decision } : {};
+  const amend = mode === 'amend' || mode === 'fix' ? { task: checkTaskId(ref.task), decision: ref.decision } : {};
   writeJsonAtomic(join(runDir, PLAN_DISPATCH), { open: true, mode, round: ref.round ?? null, ...amend });
 }
 
@@ -71,6 +71,7 @@ export function openPlanDispatchFresh(runDir, mode, ref = {}) {
 // correction to a task's paths cannot drop what the task has to pass.
 const AMENDABLE = ['touches', 'after'];
 const amendable = (t) => Object.fromEntries(AMENDABLE.map((k) => [k, t?.[k] ?? []]));
+const withoutAfter = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => k !== 'after'));
 const withoutAmendable = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => !AMENDABLE.includes(k)));
 
 // The open dispatch when it is an amendment. `target` is the one task whose paths may change, or
@@ -81,6 +82,16 @@ function amendment(runDir) {
   const finished = existsSync(join(runDir, 'tasks', d.task, 'done.json'));
   return { target: finished ? null : d.task, task: d.task, decision: d.decision };
 }
+
+// The open dispatch when it is a fix: the planner adds one task for a stuck task to wait for.
+function fixDispatch(runDir) {
+  const d = openPlanDispatch(runDir);
+  return d?.mode === 'fix' && typeof d.task === 'string' && /^T-\d+$/.test(d.task) ? { task: d.task, decision: d.decision } : null;
+}
+
+const taskDone = (runDir, id) => readJson(join(runDir, 'tasks', id, 'done.json'));
+// A task no attempt has been made at and that is not finished.
+const untried = (runDir, id) => !taskDone(runDir, id) && !(existsSync(join(runDir, 'tasks', id)) && readdirSync(join(runDir, 'tasks', id)).some((f) => /^packet-\d+\.md$/.test(f)));
 
 // The draft, parsed, with a draft that is not JSON reported as an error like any other.
 export function validateDraft(runDir, profile) {
@@ -109,6 +120,12 @@ export function validateAndAdopt(runDir, profile) {
       const before = amendable(entry(readJson(join(runDir, VALIDATED_TASKS))));
       const now = amendable(entry(raw));
       writeJsonAtomic(join(runDir, 'tasks', amend.task, `amend-${amend.decision}.json`), { decision: amend.decision, changed: !isDeepStrictEqual(before, now), before, now });
+    }
+    const fix = fixDispatch(runDir);
+    if (fix) {
+      const kept = new Set(loadTasks(runDir).tasks.map((t) => t?.id));
+      const added = withDefaults(raw).tasks.find((t) => !kept.has(t?.id));
+      writeJsonAtomic(join(runDir, 'tasks', fix.task, `fix-${fix.decision}.json`), { task: added.id });
     }
     writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
     writeJsonAtomic(join(runDir, PLAN_DISPATCH), { ...dispatch, open: false });
@@ -205,6 +222,13 @@ function safeTouches(task, findings) {
   return out;
 }
 
+// Ids of the tasks of the validated plan that are parked now.
+function parkedIds(runDir) {
+  if (!hasValidatedPlan(runDir)) return new Set();
+  return new Set(loadTasks(runDir).tasks.map((t) => t?.id)
+    .filter((id) => typeof id === 'string' && /^T-\d+$/.test(id) && readJson(join(runDir, 'tasks', id, 'done.json'))?.state === 'parked'));
+}
+
 const anyOverlap = (xs, ys) => xs.some((x) => ys.some((y) => pathsOverlap(x, y)));
 
 // Entries of the validated copy must stay exactly as they are; a later plan may only add. An
@@ -214,6 +238,19 @@ function unchangedEntries(runDir, file, errors) {
   if (!hasValidatedPlan(runDir)) return;
   const kept = loadTasks(runDir);
   const amend = amendment(runDir);
+  const fix = fixDispatch(runDir);
+  const keptTaskIds = new Set(kept.tasks.map((x) => x?.id));
+  const added = file.tasks.filter((x) => x && !keptTaskIds.has(x.id)).map((x) => x.id);
+  if (fix) {
+    if (added.length !== 1) errors.push({ code: 'fix-one-task', id: fix.task, message: `a fix adds exactly one task; the draft adds ${added.length}` });
+    for (const id of added.slice(0, 1)) {
+      const t = file.tasks.find((x) => x.id === id);
+      for (const a of t.after ?? []) {
+        if (taskDone(runDir, a)?.state !== 'approved') errors.push({ code: 'fix-after-unapproved', id, message: `${id} comes after ${a}, which is not approved; the fix must be able to run now, so everything in its after is already approved` });
+      }
+      if ((t.after ?? []).includes(fix.task)) errors.push({ code: 'fix-after-stuck', id, message: `${id} may not come after ${fix.task}, the task that waits for it` });
+    }
+  }
   for (const [field, what] of [['tasks', 'task'], ['checks', 'check']]) {
     const keptIds = new Set(kept[field].map((x) => x?.id));
     for (const old of kept[field]) {
@@ -224,8 +261,11 @@ function unchangedEntries(runDir, file, errors) {
       else if (now.length === 0) errors.push({ code: `removed-${what}`, id: old?.id, message: `${old?.id} is in the validated plan and was removed; existing ${field} cannot change, only new ones can be added` });
       else if (target) {
         if (!isDeepStrictEqual(withoutAmendable(now[0]), withoutAmendable(old))) errors.push({ code: 'changed-task', id: old.id, message: `${old.id}: an amendment may change only its ${AMENDABLE.join(' and ')}; every other field must stay as it is` });
+      } else if (fix && what === 'task' && old?.id !== fix.task && added.length === 1 && untried(runDir, old.id)
+        && isDeepStrictEqual(withoutAfter(now[0]), withoutAfter(old)) && isDeepStrictEqual(now[0].after, [...(old.after ?? []), added[0]])) {
+        // A task nothing has been tried at may be put after the fix.
       } else if (!isDeepStrictEqual(now[0], old)) {
-        const why = amend ? `this amendment is for ${amend.task} only` : `existing ${field} cannot change, only new ones can be added`;
+        const why = amend ? `this amendment is for ${amend.task} only` : fix ? 'a fix changes no existing task, except that a task nothing was tried at may gain the new task in its after' : `existing ${field} cannot change, only new ones can be added`;
         errors.push({ code: `changed-${what}`, id: old?.id, message: `${old?.id} differs from the validated plan; ${why}` });
       }
     }
@@ -285,6 +325,11 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
   unchangedEntries(runDir, file, errors);
   protectedChecks(file, profile, errors);
 
+  // A task is new when the validated plan does not have it: before the first plan, all are.
+  const keptIds = new Set(hasValidatedPlan(runDir) ? loadTasks(runDir).tasks.map((t) => t?.id) : []);
+  const isNew = (t) => !keptIds.has(t.id);
+  const parked = parkedIds(runDir);
+
   const touches = new Map();
   const seen = new Set();
   for (const t of tasks) {
@@ -327,13 +372,34 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
       const a = tasks[i];
       const b = tasks[j];
       if (dependsOn(tasks, a.id, b.id) || dependsOn(tasks, b.id, a.id)) continue;
+      // A parked task is not running, so a new task over its files needs no order with it. If
+      // the files moved under it, its retry finds that its saved work does not apply.
+      if ((parked.has(a.id) && isNew(b)) || (parked.has(b.id) && isNew(a))) continue;
       if (anyOverlap(touches.get(a.id), touches.get(b.id))) {
         errors.push({ code: 'overlap', id: a.id, message: `${a.id} and ${b.id} touch overlapping paths and neither comes after the other` });
       }
     }
   }
 
+  // A task that never runs: new, and after a parked task, directly or through other tasks.
+  for (const t of tasks.filter(isNew)) {
+    const stuck = [...parked].find((p) => dependsOn(tasks, t.id, p));
+    if (stuck) errors.push({ code: 'after-parked', id: t.id, message: `${t.id} comes after ${stuck}, which is parked; a task after a parked task never runs. Put the fix in a task that does not depend on it: ${stuck} is retried once that lands` });
+  }
+
   const isCheck = (t) => t.role === 'check';
+
+  // A rule about the whole product is not a per-task check. Counted over the tasks this draft
+  // adds, because the tasks of the validated plan can no longer change.
+  const counted = tasks.filter((t) => isNew(t) && !isCheck(t));
+  const perScenario = new Map();
+  for (const t of counted) for (const id of new Set((t.checks ?? []).filter((c) => scenarioIds.has(c)))) perScenario.set(id, (perScenario.get(id) ?? 0) + 1);
+  for (const [id, n] of perScenario) {
+    if (n >= 3 && n > counted.length / 2) {
+      errors.push({ code: 'check-on-most-tasks', id, message: `${id} is in the checks of ${n} of ${counted.length} tasks that are not check tasks; a rule about the whole product belongs on the one task that completes it, because the final round checks every scenario anyway` });
+    }
+  }
+
   for (const t of tasks.filter((x) => !isCheck(x))) {
     for (const s of (t.checks ?? []).filter((c) => redFirst.has(c))) {
       const hasEarlierCheck = tasks.some((k) => isCheck(k) && (k.checks ?? []).includes(s) && dependsOn(tasks, t.id, k.id));
