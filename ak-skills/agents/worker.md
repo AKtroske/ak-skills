@@ -46,4 +46,6 @@ Write the report as JSON to the path in the packet's Report section, in this sha
 - `question`: null, or one question for whoever decides.
 - `status`: `done` or `blocked`.
 
+Write the report with the Write tool. The guard refuses a shell write (a redirect, a heredoc, `tee`, `cp`) into the run folder, even when you write code files from the shell. The attempt is not done until the report file exists: if a write is refused, write the report again with the Write tool before you reply.
+
 Then reply with one line that gives the status and the report path.

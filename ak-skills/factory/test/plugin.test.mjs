@@ -174,6 +174,13 @@ test('the worker body states the limits the guard and the audit enforce', () => 
     assert.ok(body.includes(s), `worker body does not mention ${s}`);
 });
 
+test('the worker body says to write the report with the Write tool and not to report done without it', () => {
+  const { body } = parseAgent('worker');
+  assert.match(body, /Write the report with the Write tool/);
+  assert.match(body, /The guard refuses a shell write/);
+  assert.match(body, /not done until the report file exists/);
+});
+
 test('the worker body states what done means for both roles, and routes a failed pre-flight through question', () => {
   const { body } = parseAgent('worker');
   assert.match(body, /^- `build`: /m);

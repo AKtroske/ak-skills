@@ -232,6 +232,24 @@ test('a packet without a report dispatches the same attempt again (resume)', () 
   assert.equal(text.split('The tree may hold partial work').length, 2, 'the line is added once');
 });
 
+test('a worker that returned without its report is sent back with a note naming the report and the Write tool', () => {
+  const { runDir } = setup();
+  // The check ran, so the worker returned; it left no report (a refused shell write, say).
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, checks: 'pass' });
+  const a = nextAction(runDir);
+  assert.equal(a.action, 'dispatch');
+  assert.equal(a.agent, 'worker');
+  assert.equal(a.attempt, 1);
+  const report = join(runDir, 'tasks', 'T-001', 'report-1.json');
+  let text = readFileSync(a.packet, 'utf8');
+  assert.ok(text.includes(`The last return of this attempt left no report at ${report}.`), text);
+  assert.match(text, /Write it with the Write tool/);
+  assert.ok(!text.includes('The tree may hold partial work'), 'not the note for an interrupted attempt');
+  nextAction(runDir);
+  text = readFileSync(a.packet, 'utf8');
+  assert.equal(text.split('left no report at').length, 2, 'the note is added once');
+});
+
 test('a blocked check halts the run', () => {
   const { runDir } = setup();
   fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'blocked' });

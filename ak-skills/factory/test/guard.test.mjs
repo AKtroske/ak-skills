@@ -222,6 +222,19 @@ test('a write call without a usable path is refused on a bound session in the ru
   allowed(g({ session_id: 'unbound', cwd: '/', tool_name: 'Write', tool_input: {} }));
 });
 
+test('a shell write of a worker report is refused with a pointer to the Write tool', () => {
+  const { runDir, session } = bound();
+  const sub = (command) => bash(session, command, { agent_id: 'a1', agent_type: WORKER_AGENT });
+  const report = join(runDir, 'tasks', 'T-001', 'report-1.json');
+  const hint = /^shell write into the run folder: write the report with the Write tool$/;
+  denied(g(sub(`cat > ${report} <<'EOF'\n{"status": "done"}\nEOF`)), hint);
+  denied(g(sub(`echo '{}' | tee ${report}`)), hint);
+  // Other files in the run folder keep the plain reason.
+  denied(g(sub(`echo x > ${runDir}/run.json`)), /^shell write into the run folder$/);
+  // The Write tool on the report is the way that works.
+  allowed(g(write(session, report, { agent_id: 'a1', agent_type: WORKER_AGENT })));
+});
+
 test('factory verbs from a subagent are refused except status', () => {
   const { runDir, session } = bound();
   const sub = (command) => bash(session, command, { agent_id: 'a1', agent_type: 'ak-skills:worker' });

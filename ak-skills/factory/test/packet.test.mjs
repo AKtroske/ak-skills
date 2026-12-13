@@ -56,6 +56,15 @@ test('worker packet has the sections in order, and a rung marker on the first li
   assert.ok(text.includes(join(runDir, 'tasks', 'T-001', 'report-1.json')));
 });
 
+test('the worker packet says to write the report with the Write tool, not the shell', () => {
+  const { runDir } = setup();
+  const text = read(buildWorkerPacket(runDir, 'T-001', 1));
+  const report = text.slice(text.lastIndexOf('## Report'));
+  assert.match(report, /with the Write tool/);
+  assert.match(report, /The guard refuses a shell write/);
+  assert.match(report, /the attempt is not done/);
+});
+
 test('rung defaults to the task start, can be overridden, and a note is added under Rung', () => {
   const { runDir } = setup({ tasks: tasksFile([task('T-001', { start: 2 })]) });
   const a = read(buildWorkerPacket(runDir, 'T-001', 1));
