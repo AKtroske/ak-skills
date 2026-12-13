@@ -20,8 +20,8 @@ function stamp(d) {
 
 // The format of spec.md and scenarios.json that new runs are written in. A run.json without
 // `spec_format` was started before the field existed and is format 1: the validation rules
-// added with format 2 do not apply to it.
-export const SPEC_FORMAT = 2;
+// added with format 2 do not apply to it. Format 3 adds the state sketches of `ui` surfaces.
+export const SPEC_FORMAT = 3;
 
 export function specFormat(run) {
   const f = run?.spec_format;

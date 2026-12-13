@@ -101,6 +101,28 @@ confirms it (`replan`), and the planner corrects that one task: only its `touche
 may change, under the same validation as the first plan. A task gets `limits.replans`
 corrections (2 by default); the pull request lists every one.
 
+When a task is stuck, the decider picks one of: `decide` (settle a gap in the spec), `replan` (the
+planner corrects the task's own paths), `fix-first`, `park` or `halt`. `fix-first` is for a task
+whose cause is outside its own paths, such as a fault in a test file it may not change. The decider
+names those paths, the planner adds one task that changes them, and the stuck task is parked waiting
+for it, with the tasks after it. When that task is approved the stuck task is brought back and gets
+one more attempt, which does not count against `limits.revivals`. A task gets `limits.replans`
+`fix-first` requests. If the new task is itself parked, the stuck task stays parked, and
+`factory status` and the pull request say it waited for a task that was set aside.
+
+When a task cannot be finished it is parked: its work is saved, the tree is put back, and the
+tasks after it are parked with it. A parked task is retried once after something has landed, that
+is, once a final round has run and a repair has since changed the approved head, with nothing else left to run. A task that landed in the main phase does not use up the retry. Its saved
+work is put back in the tree if it still applies, and one worker attempt follows, on the rung the
+last attempt ran on, with a note saying why it was set aside. If that attempt fails, or the
+reviewer or worker raises a question, the task is parked again and not retried a second time. If
+it passes, the tasks after it run. `limits.revivals` is how many retries a task gets (1 by
+default; 0 turns retries off). In a repair round the planner may not put a task after a parked
+task, since it would never run: the fix goes in a task that does not depend on it, and the parked
+task is retried once the fix lands. A repair round whose tasks commit nothing does not trigger
+another final check; its failures go to the gate. `factory status` shows whether a parked task
+has been retried.
+
 ### Writing a profile
 
 `factory init` needs `.factory/profile.json` in the repository and refuses without it. This is a
@@ -119,11 +141,30 @@ minimal one with every required section; copy it and change the commands to your
 }
 ```
 
+A checker may carry `"level"`: `"e2e"` when it runs the product the way a user or caller does, or
+`"unit"`; it is optional, and any other value is a profile error. The level is advice: the approval
+page marks each scenario "end to end", "unit" (with the reason the scenario gives) or "not end to
+end", and counts them under "At a glance". Nothing blocks a lock because of a level. A scenario
+whose checker is a unit checker can say why that is enough with `"level": "unit"` and a one-sentence
+`"why"`.
+
+```json
+"checkers": {
+  "unit": { "cmd": "{ref}", "env": null, "timeout_s": 600, "alone": false, "level": "unit" },
+  "e2e": { "cmd": "{ref}", "env": "local", "timeout_s": 900, "alone": true, "level": "e2e" }
+}
+```
+
+A repository whose tests all run through one test runner can define a second checker, with the
+same command, for its end-to-end tests. A standing check with no `paths` runs only in the final
+round, never after a single task, so a command that runs the built product once on a fixture (a
+smoke run) belongs there.
+
 ### The spec format
 
-A run records `spec_format` in its `run.json`. New runs are format 2; a run without the field is
+A run records `spec_format` in its `run.json`. New runs are format 3; a run without the field is
 format 1 and is validated, locked and run as before. `factory validate spec` applies these rules
-to format 2 only.
+to format 2 and later; the sketch requirement for `ui` surfaces applies to format 3 only.
 
 - `spec.md` opens with an overview before the first requirement: `## Summary` (an executive
   summary of at most 100 words), then `## Problem` (what is wrong or missing today), then the
@@ -147,6 +188,19 @@ to format 2 only.
   `scenario-state-unknown`, `scenario-action-unknown`, `scenario-not-possible`,
   `surface-no-happy-path`, `surface-no-unhappy-path`, `surface-state-unused` and
   `surface-action-unused`. `surfaces.json` is locked with the spec.
+  The state diagram is drawn only when the transitions form a flow of two or more steps (a chain or
+  a loop); a single transition, or several states into one, is shown by the grid's "→ next" alone.
+  Each state of a `ui` surface also carries a `sketch`: a few short lines, each `<kind>: <text>`,
+  that the page draws as a small wireframe of the state (layout and words, never styling). The kinds
+  are `title`, `text`, `note`, `error`, `input`, `image`, `button`, `chips`, `list`, `row`, `badge`,
+  `link` and `divider`; in the item kinds a ` | ` separates items, a trailing `*` emphasises one and
+  a trailing ` (off)` disables it. A state may also name `"mock": "<file name>"`, a file in
+  `source-files/` that the page links to. The findings are `surface-sketch-invalid`,
+  `surface-sketch-missing` (runs in format 3 and later) and `surface-mock-unknown`.
+
+  ```json
+  {"name": "Empty", "when": "The list has no items.", "sketch": ["title: Shopping list", "note: Nothing here yet", "input: Add an item", "button: Add* | Clear (off)"]}
+  ```
 - `design.md` holds a diagram. Each `## A-n` section opens with one to three plain sentences, then
   its `Serves:` and `Files:` lines, then a `#### Detail` heading for the exact formats; the
   approval page folds what is under `#### Detail`.

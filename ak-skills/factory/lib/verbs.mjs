@@ -10,7 +10,7 @@ import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
-import { approveTask, parkTask } from './commit.mjs';
+import { approveTask, parkTask, unparkTask } from './commit.mjs';
 import { checkTask, checkFinal, judgeCheck, nextFinalRound, summarize } from './check.mjs';
 import { nextAction, resumeRun } from './next.mjs';
 import { appendLine } from './fsx.mjs';
@@ -237,12 +237,16 @@ export const verbs = {
     return withNext(out, runDir);
   },
   commit({ flags, positionals }) {
-    if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text>] --run <run>');
+    if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text> [--waits-for <T-id>] | --unpark] --run <run>');
     const runDir = resolveRun(flags.run);
     checkTaskId(positionals[0]);
+    if (flags.park === true && flags.unpark === true) throw new Error('--park and --unpark cannot go together');
+    if (flags.unpark === true) return withNext(unparkTask(runDir, positionals[0]), runDir);
     if (flags.park === true) {
       if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--park needs --reason <text>');
-      return withNext(parkTask(runDir, positionals[0], flags.reason), runDir);
+      const waits = flags['waits-for'];
+      if (waits !== undefined && (typeof waits !== 'string' || !waits)) throw new Error('--waits-for needs a task id');
+      return withNext(parkTask(runDir, positionals[0], flags.reason, waits === undefined ? {} : { waitsFor: waits }), runDir);
     }
     return withNext(approveTask(runDir, positionals[0]), runDir);
   },

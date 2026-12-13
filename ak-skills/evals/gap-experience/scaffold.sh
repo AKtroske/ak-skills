@@ -16,6 +16,7 @@ cat > 'checklists/experience.md' <<'FACTORY_EOF'
 - Is it stated what a person without permission sees?
 - Does anything disagree with an existing screen named in the grounding?
 - Is all user-visible text stated?
+- Does each sketch agree with the spec: every message it shows is the exact wording, and it shows nothing the requirements do not give?
 - Are small screens and keyboard use covered?
 - Do the summary and the problem say what is being built, for whom, and what is wrong today, in words the owner used, with nothing the request does not support?
 - Does the spec leave out or change anything the source document asks for without saying why?

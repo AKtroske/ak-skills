@@ -284,6 +284,16 @@ export function parkPatch(run) {
   return gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--binary', since, treeOf(run), '--']);
 }
 
+// Puts a patch made by `parkPatch` back into the worktree: tracked changes and new files, all or
+// nothing, with no hooks and none of the user's config. Returns false, with the worktree as it
+// was, when the patch does not apply cleanly.
+export function applyPatch(run, patch) {
+  try {
+    gitAudit(auditCtx(run), ['apply', '--whitespace=nowarn'], [0], patch);
+    return true;
+  } catch { return false; }
+}
+
 // Is `path`'s parent directory really inside the worktree (no symlink leads out of it)?
 function parentInside(worktree, path) {
   try {

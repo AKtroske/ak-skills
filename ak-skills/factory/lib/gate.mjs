@@ -121,7 +121,10 @@ export function computeGate(runDir) {
     } else if (done?.state === 'parked') {
       parked++;
       const skipped = Array.isArray(done.skipped) && done.skipped.length ? `\nFiles that could not be deleted:\n${done.skipped.map((p) => `- ${oneLine(p, 200)}`).join('\n')}` : '';
-      add('parked', t.id, `${done.reason ?? 'parked'}${skipped}`);
+      // A task that waited for a fix which was itself set aside says so.
+      const waited = done.waits_for ? state({ id: done.waits_for }) : null;
+      const why = waited?.state === 'parked' ? `\nIt waited for ${done.waits_for}, which was itself set aside: ${oneLine(waited.reason ?? 'parked', 200)}` : '';
+      add('parked', t.id, `${done.reason ?? 'parked'}${why}${skipped}`);
     } else {
       add('task', t.id, 'not finished');
     }

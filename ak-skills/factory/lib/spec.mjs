@@ -1,7 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
 import { specFormat } from './runs.mjs';
+import { checkerLevel } from './profile.mjs';
+import { sketchProblems, SKETCH_KINDS } from './sketch.mjs';
 import { parsePrd, traceEntryProblem } from './prd.mjs';
 
 // ---- Markdown sections ----
@@ -69,6 +71,26 @@ function missingFields(s) {
   if (!s?.check || typeof s.check.checker !== 'string' || !s.check.checker) missing.push('check.checker');
   if (typeof s?.artifact !== 'string' || !s.artifact) missing.push('artifact');
   return missing;
+}
+
+// A scenario may say it is a unit-level rule: `level: "unit"` and `why`, one sentence on why an
+// end-to-end check is not needed. Shape only; a checker that is not end to end is never a finding.
+function levelProblem(s) {
+  if (!s || typeof s !== 'object') return null;
+  const has = (k) => s[k] !== undefined;
+  if (has('level') && s.level !== 'unit') return `"level" must be exactly "unit" when present; got ${JSON.stringify(s.level)}`;
+  if (has('level') && (typeof s.why !== 'string' || !s.why.trim())) return '"level": "unit" needs a non-empty "why", one sentence on why an end-to-end check is not needed';
+  if (!has('level') && has('why')) return '"why" is only meaningful with "level": "unit"; add the level or remove "why"';
+  return null;
+}
+
+// Where a scenario stands on being checked the way a user or caller would:
+// `e2e` (its checker is end to end), `unit-stated` (a unit-level rule with a reason) or
+// `unit-unstated` (everything else). Advice for the page and for status, never a finding.
+export function scenarioStanding(scenario, profile) {
+  if (checkerLevel(profile, scenario?.check?.checker) === 'e2e') return 'e2e';
+  const why = scenario?.why;
+  return scenario?.level === 'unit' && typeof why === 'string' && why.trim() ? 'unit-stated' : 'unit-unstated';
 }
 
 // ---- Format 2: the shape of a requirement ----
@@ -319,7 +341,31 @@ function surfaceShapeProblems(sf) {
   return out;
 }
 
-function surfaceFindings(runDir, scenarios) {
+// A mock named by a state is a plain base name of a file in the run's source-files folder.
+export const isPlainName = (v) => typeof v === 'string' && v !== '' && !/[\\/]/.test(v) && !v.startsWith('.');
+
+export function mockExists(runDir, name) {
+  try { return isPlainName(name) && statSync(join(runDir, 'source-files', name)).isFile(); } catch { return false; }
+}
+
+// Sketch and mock findings of one well-formed surface.
+function sketchFindings(runDir, name, sf, format) {
+  const out = [];
+  const lacking = [];
+  for (const st of sf.states) {
+    if (st.sketch !== undefined) {
+      const problems = sketchProblems(st.sketch);
+      if (problems.length) out.push({ code: 'surface-sketch-invalid', id: name, message: `state "${st.name}" of "${name}" has a sketch that is not well formed: ${problems.join('; ')}. The kinds are ${SKETCH_KINDS.join(', ')}` });
+    } else if (format >= 3 && sf.kind === 'ui') lacking.push(st.name);
+    if (st.mock !== undefined && !mockExists(runDir, st.mock)) {
+      out.push({ code: 'surface-mock-unknown', id: name, message: `state "${st.name}" of "${name}" names mock ${JSON.stringify(st.mock)}, which is not a file in source-files/; use a plain file name with no folder` });
+    }
+  }
+  if (lacking.length) out.push({ code: 'surface-sketch-missing', id: name, message: `"${name}" is a ui surface, so each state needs a "sketch" (about four to eight lines); missing for: ${lacking.map((n) => `"${n}"`).join(', ')}` });
+  return out;
+}
+
+function surfaceFindings(runDir, scenarios, format = 2) {
   const findings = [];
   let raw;
   try { raw = loadSurfaces(runDir); } catch (e) {
@@ -343,6 +389,7 @@ function surfaceFindings(runDir, scenarios) {
       continue;
     }
     declared.set(name, sf);
+    findings.push(...sketchFindings(runDir, name, sf, format));
   }
   const used = new Map([...declared.keys()].map((n) => [n, { states: new Set(), actions: new Set(), kinds: [] }]));
   for (const s of scenarios) {
@@ -463,12 +510,14 @@ export function validateSpec(runDir, profile) {
     } else if (!Object.hasOwn(profile.checkers || {}, s.check.checker)) {
       findings.push({ code: 'unknown-checker', id, message: `${id} names checker "${s.check.checker}", which the profile does not define` });
     }
+    const lp = levelProblem(s);
+    if (lp) findings.push({ code: 'scenario-level-invalid', id, message: `${id ?? '(no id)'}: ${lp}` });
     if (id) seen.set(id, (seen.get(id) || 0) + 1);
   }
   for (const [id, n] of seen) {
     if (n > 1) findings.push({ code: 'duplicate-id', id, message: `${id} appears ${n} times` });
   }
-  if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios), ...prdFindings(runDir));
+  if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios, format), ...prdFindings(runDir));
   const designPath = join(runDir, 'design.md');
   if (existsSync(designPath)) {
     if (format >= 2 && !hasDiagram(readFileSync(designPath, 'utf8'))) {

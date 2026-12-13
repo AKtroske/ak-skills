@@ -151,6 +151,71 @@ function judgeAction(runDir, c, where, open) {
   return { ...action, agent_type: open.judge.agent };
 }
 
+// ---- A parked task, retried ----
+
+// The newest `revived-<n>.json` of a task folder when it is the task's own revival; a task
+// brought back only because the task it depended on was has none that counts.
+function revivalOf(dir) {
+  const latest = numbered(dir, /^revived-(\d+)\.json$/).at(-1);
+  const record = latest ? readJson(join(dir, latest.f)) : null;
+  return record && !record.via ? record : null;
+}
+
+// How many times the task itself was retried for the limit. A revival for a fix that landed
+// is not counted: the cause it was set aside for is gone.
+const revivalCount = (dir) => numbered(dir, /^revived-(\d+)\.json$/).filter(({ f }) => { const r = readJson(join(dir, f)); return !r?.via && !r?.for; }).length;
+
+const RETRY_PREFIX = 'still failing after it was retried: ';
+
+// The head the newest final round was checked at, or null when no round has run. A round file
+// that records no head counts as checked at an unknown one.
+function lastRoundHead(runDir) {
+  const last = numbered(join(runDir, 'final'), /^round-(\d+)\.json$/).at(-1);
+  if (!last) return null;
+  const round = readJson(join(runDir, 'final', last.f));
+  return { head: round?.approved_head ?? round?.commit ?? null };
+}
+
+// The first parked task, in plan order, that has retries left and that a repair has landed
+// since: a final round has run, and the approved head is neither the head that round was
+// checked at nor the head the task was parked at. A task parked only for another's sake waits
+// for that one. A task waiting for a fix is brought back when the fix lands, and is an ordinary
+// candidate only once the task it waits for is itself parked.
+function reviveCandidate(runDir, c, run) {
+  if (!(c.profile.limits.revivals >= 1)) return null;
+  const head = approvedHead(run);
+  const round = lastRoundHead(runDir);
+  if (!round || round.head === head) return null;
+  return c.tasks.find((t) => {
+    const done = doneOf(runDir, t.id);
+    return done?.state === 'parked' && !String(done.reason ?? '').startsWith('depends on ') && !(done.waits_for && doneOf(runDir, done.waits_for)?.state !== 'parked')
+      && revivalCount(taskDir(runDir, t.id)) < c.profile.limits.revivals && done.head !== head;
+  })?.id ?? null;
+}
+
+// A parked task waiting for a fix that has landed and that was not yet brought back for it.
+function fixLanded(runDir, c) {
+  return c.tasks.find((t) => {
+    const done = doneOf(runDir, t.id);
+    if (done?.state !== 'parked' || !done.waits_for || doneOf(runDir, done.waits_for)?.state !== 'approved') return false;
+    const dir = taskDir(runDir, t.id);
+    return !numbered(dir, /^revived-(\d+)\.json$/).some(({ f }) => { const r = readJson(join(dir, f)); return r?.for === 'fix' && r.awaited === done.waits_for; });
+  })?.id ?? null;
+}
+
+function revivalNote(record, dir) {
+  const why = oneLine(record.reason);
+  if (record.for === 'fix') {
+    const kept = record.applied ? 'Your earlier work is back in the worktree: check that it still fits.' : `The earlier work could not be put back; it is saved at ${join(dir, 'parked.patch')} to read.`;
+    return `This task was set aside while another task made a change first (${why}). ${record.awaited} has landed and made that change. ${kept} Change only what is needed, and write your report. This is the only retry: if this attempt fails, the task is set aside for a person.`;
+  }
+  const only = 'This is the only retry: if this attempt fails, the task is set aside for a person.';
+  if (record.applied) {
+    return `This task was set aside because ${why}. Something has landed since that may have fixed the cause. Your earlier work is back in the worktree: check that it still fits, change only what is needed, and write your report. ${only}`;
+  }
+  return `This task was set aside because ${why}. Something has landed since that may have fixed the cause. The earlier work could not be put back; it is saved at ${join(dir, 'parked.patch')} to read. ${only}`;
+}
+
 // ---- One task ----
 
 function workerAt(runDir, c, task, attempt, rung, note) {
@@ -176,6 +241,7 @@ function actOnDecision(runDir, c, task, k, dir, decision) {
     return parkAction(runDir, task.id, `decision allowance spent: ${decision.text}`);
   }
   if (decision.action === 'replan') return replanAction(runDir, c, task, k, dir, decision);
+  if (decision.action === 'fix-first') return fixFirstAction(runDir, c, task, dir, decision);
   if (decision.action === 'halt') return halt(runDir, 'decider', task.id);
   return parkAction(runDir, task.id, decision.text);
 }
@@ -197,6 +263,21 @@ function replanAction(runDir, c, task, k, dir, decision) {
   return plannerAction(runDir, c, 'amend', null, ref);
 }
 
+// Something outside the task's `touches` has to change first. The planner adds one task that
+// makes the change; the stuck task is parked, waiting for it, and comes back when it lands.
+function fixFirstAction(runDir, c, task, dir, decision) {
+  const j = Number(/decision-(\d+)\.json$/.exec(decision.path)[1]);
+  const fix = readJson(join(dir, `fix-${j}.json`));
+  if (fix) {
+    return execAction(factoryCmd(runDir, 'commit', task.id, '--park', '--reason', quote(oneLine(`waiting for ${fix.task}: ${decision.text}`)), '--waits-for', fix.task));
+  }
+  const asked = numbered(dir, /^decision-(\d+)\.json$/).filter(({ f }) => readJson(join(dir, f))?.action === 'fix-first').length;
+  if (asked > c.profile.limits.replans) return parkAction(runDir, task.id, `fix-first requests spent: ${decision.text}`);
+  const ref = { task: task.id, decision: j };
+  if (dispatchedFor(runDir, 'fix', ref) && draftDiffers(runDir)) return draftAction(runDir, c, 'fix', ref);
+  return plannerAction(runDir, c, 'fix', null, ref);
+}
+
 // The checks were made on a tree other than the one in the worktree now.
 function stale(run, checks) {
   return checks.tree !== treeOf(run) || checks.approved_head !== approvedHead(run);
@@ -211,6 +292,14 @@ function taskAction(runDir, c, task) {
     return workerAt(runDir, c, task, 1, start);
   }
   const rung = rungOfAttempt(dir, k, task);
+  // A task brought back after something landed: no attempt has been made since, so the next one
+  // is the retry. It is dispatched before any decision is read; the decision that parked the
+  // task was stamped with attempt k, and once packet k + 1 exists it no longer counts.
+  const revived = revivalOf(dir);
+  if (revived && revived.attempt === k) return workerAt(runDir, c, task, k + 1, rung, revivalNote(revived, dir));
+  // The attempt made after a revival is the last: when it fails, the task is parked again.
+  const retrying = !!revived && revived.attempt > 0 && revived.attempt + 1 === k;
+  const stuck = () => (retrying ? parkAction(runDir, task.id, `${RETRY_PREFIX}${String(revived.reason).replace(/^(still failing after it was retried: )+/, '')}`) : deciderStuck(runDir, c, task, k));
   const report = readJson(join(dir, `report-${k}.json`));
   if (!report) {
     const packet = join(dir, `packet-${k}.md`);
@@ -224,7 +313,7 @@ function taskAction(runDir, c, task) {
   }
   const decision = newerDecision(dir, k);
   if (decision) return actOnDecision(runDir, c, task, k, dir, decision);
-  if (typeof report.question === 'string' && report.question.trim()) return deciderStuck(runDir, c, task, k);
+  if (typeof report.question === 'string' && report.question.trim()) return stuck();
   const checks = readJson(join(dir, `checks-${k}.json`));
   const recheck = () => execAction(factoryCmd(runDir, 'check', task.id, '--attempt', k), 'check');
   if (!checks) return recheck();
@@ -252,9 +341,10 @@ function taskAction(runDir, c, task) {
       }
       return execAction(factoryCmd(runDir, 'commit', task.id));
     }
-    if (review.verdict === 'open-question') return deciderStuck(runDir, c, task, k);
+    if (review.verdict === 'open-question') return stuck();
   }
   // The attempt failed: its checks failed, or the review asked for changes.
+  if (retrying) return stuck();
   const next = nextRung(dir, k, rung, top);
   if (next === null) return deciderStuck(runDir, c, task, k);
   return workerAt(runDir, c, task, k + 1, next);
@@ -293,6 +383,15 @@ function outstanding(runDir, c) {
   return out;
 }
 
+// The scenarios of round `t` that triage `t` sent to repair and that still fail, as outstanding.
+function repairLeft(runDir, t, listed) {
+  const failing = failingIds(readJson(join(runDir, 'final', `round-${t}.json`)) ?? {});
+  const seen = new Set(listed.map((o) => o.scenario));
+  return (readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [])
+    .filter((i) => i?.action === 'repair' && failing.includes(i.scenario) && !seen.has(i.scenario))
+    .map((i) => ({ round: t, scenario: i.scenario, cause: i.cause, where: i.where ?? [], text: i.text }));
+}
+
 // The scenarios that failed in round `n` and that neither the list so far nor the latest triage
 // names. Called only on the way to the gate, so nothing else will ever look at them.
 function untriaged(runDir, n, listed, t) {
@@ -307,8 +406,11 @@ function finalAction(runDir, c) {
   const t = triageFiles(runDir).length;
   const listed = t > 0 ? outstanding(runDir, c) : [];
   // `failedRound` is set when the action leads to the gate: the round whose failures go with it.
-  const { action, failedRound } = finalStep(runDir, c, t, listed);
-  const all = failedRound ? [...listed, ...untriaged(runDir, failedRound, listed, t)] : listed;
+  const { action, failedRound, unchanged } = finalStep(runDir, c, t, listed);
+  // With no new commit since round t, round t's failures are the outstanding ones, each with
+  // the finding of the triage that sent it to repair.
+  const left = unchanged ? repairLeft(runDir, t, listed) : [];
+  const all = failedRound ? [...listed, ...left, ...untriaged(runDir, failedRound, [...listed, ...left], t)] : listed;
   const path = join(runDir, 'final', 'outstanding.json');
   if ((t > 0 || all.length) && JSON.stringify(readJson(path)) !== JSON.stringify(all)) writeJsonAtomic(path, all);
   return finalReviewAction(runDir, c, action);
@@ -331,7 +433,7 @@ function finalReviewAction(runDir, c, action) {
 function finalStep(runDir, c, t, parked) {
   const r = t + 1;
   const roundFile = join(runDir, 'final', `round-${r}.json`);
-  const step = (action, failedRound = null) => ({ action, failedRound });
+  const step = (action, failedRound = null, unchanged = false) => ({ action, failedRound, unchanged });
   if (t > 0 && !existsSync(roundFile)) {
     const items = readJson(join(runDir, 'final', `triage-${t}.json`))?.items ?? [];
     if (items.some((i) => i.action === 'repair') && !c.tasks.some((x) => x.round === t)) {
@@ -345,6 +447,14 @@ function finalStep(runDir, c, t, parked) {
     if (!items.some((i) => i.action === 'repair')) return step(gate(runDir), t);
   }
   const round = readJson(roundFile);
+  if (!round && t > 0) {
+    // Repair round t was planned and its tasks are all done. If none of them committed, the
+    // code is what round t checked: another round would run the same checks and the same
+    // triage. Round t's failures go to the gate.
+    const before = readJson(join(runDir, 'final', `round-${t}.json`));
+    const was = before?.approved_head ?? before?.commit;
+    if (was && was === approvedHead(loadRun(runDir))) return step(gate(runDir), t, true);
+  }
   if (!round) return step(execAction(factoryCmd(runDir, 'check', '--final'), 'check'));
   if (round.verdict === 'blocked') return step(halt(runDir, 'blocked', `final round ${r}`));
   // Judged before the verdict is acted on, so that triage sees every result.
@@ -398,6 +508,7 @@ function draftAction(runDir, c, mode, ref = {}) {
   if (planFailedThreeTimes(runDir)) {
     // A failed amendment costs its one task; a run without a plan cannot go on at all.
     if (mode === 'amend') return parkAction(runDir, ref.task, 'the path correction failed validation three times');
+    if (mode === 'fix') return parkAction(runDir, ref.task, 'the task that was to make the fix first failed validation three times');
     return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
   }
   return plannerAction(runDir, c, mode, errors, ref);
@@ -429,12 +540,20 @@ function decide(runDir) {
   }
   const tasks = loadTasks(runDir).tasks;
   const c = { profile, tasks };
+  // A bringing-back that was cut short is finished before anything else needs the tree.
+  if (run.pending_unpark) return execAction(factoryCmd(runDir, 'commit', run.pending_unpark.task, '--unpark'));
+  const landed = fixLanded(runDir, c);
+  if (landed) return execAction(factoryCmd(runDir, 'commit', landed, '--unpark'));
   const pending = tasks.filter((t) => !doneOf(runDir, t.id));
   if (pending.length) {
     const ready = pending.find((t) => (t.after ?? []).every((id) => doneOf(runDir, id)?.state === 'approved'));
     if (ready) return taskAction(runDir, c, ready);
     return parkAction(runDir, pending[0].id, 'depends on parked task');
   }
+  // Nothing is pending. A parked task that something has landed since is retried before the
+  // final rounds are consulted, one at a time.
+  const revive = reviveCandidate(runDir, c, run);
+  if (revive) return execAction(factoryCmd(runDir, 'commit', revive, '--unpark'));
   return finalAction(runDir, c);
 }
 

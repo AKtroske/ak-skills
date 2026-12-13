@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { loadRun, approvedHead } from './runs.mjs';
 import { FINAL_REVIEW } from './gate.mjs';
-import { checkTaskId, loadTasks } from './tasks.mjs';
+import { checkTaskId, loadTasks, normalizeTouch, pathsOverlap } from './tasks.mjs';
 import { addGaps } from './spec.mjs';
 import { answersPathOf, openJudgment } from './check.mjs';
 import { loadRunProfile } from './profile.mjs';
@@ -41,7 +41,7 @@ const REVIEW_VERDICTS = ['approve', 'request-changes', 'open-question'];
 const CAUSES = ['code', 'check', 'environment', 'spec-gap'];
 // A stuck task has one cause triage does not: the plan gave it the wrong paths.
 const DECISION_CAUSES = [...CAUSES, 'plan'];
-const DECISION_ACTIONS = ['decide', 'replan', 'park', 'halt'];
+const DECISION_ACTIONS = ['decide', 'replan', 'fix-first', 'park', 'halt'];
 const TRIAGE_ACTIONS = ['repair', 'decide', 'park', 'halt'];
 const PLANNER_STATUS = ['done', 'needs-input'];
 const PLANNER_MODES = ['design', 'tasks', 'repair'];
@@ -71,7 +71,7 @@ function validateReview(r) {
   if (r.question !== undefined && r.question !== null && typeof r.question !== 'string') throw new Error('question must be a string or null');
 }
 
-function validateDecision(r) {
+function validateDecision(r, task) {
   oneOf('cause', r.cause, DECISION_CAUSES);
   oneOf('action', r.action, DECISION_ACTIONS);
   // `replan` corrects the plan and nothing else does; any other pairing is a mistake in the reply.
@@ -79,6 +79,17 @@ function validateDecision(r) {
   if (r.cause === 'plan' && r.action === 'decide') throw new Error('cause plan takes replan, park or halt; decide is for a spec-gap');
   needText('text', r.text);
   needStrings('rejected', r.rejected);
+  // `fix-first`: something outside the task's own paths has to change before it can pass.
+  if (r.action === 'fix-first') {
+    if (r.cause === 'plan' || r.cause === 'spec-gap') throw new Error(`action fix-first does not go with cause ${r.cause}`);
+    if (!Array.isArray(r.where) || r.where.length === 0 || r.where.some((w) => typeof w !== 'string' || !w.trim())) throw new Error('fix-first needs where: a non-empty array of repository-relative paths');
+    for (const w of r.where) {
+      let path;
+      try { path = normalizeTouch(w); } catch (e) { throw new Error(`where ${JSON.stringify(w)}: ${e.message}`); }
+      const inside = (task?.touches ?? []).find((t) => { try { return pathsOverlap(path, t); } catch { return false; } });
+      if (inside) throw new Error(`where ${JSON.stringify(w)} is inside the touches of ${task.id} (${inside}); fix-first is for paths outside them`);
+    }
+  }
 }
 
 function validateTriage(r) {
@@ -155,7 +166,7 @@ export function recordResult(runDir, kind, opts, text) {
   }
   if (kind === 'decision') {
     requireTask(runDir, opts.task);
-    validateDecision(result);
+    validateDecision(result, loadTasks(runDir).tasks.find((t) => t.id === opts.task));
     const dir = join(runDir, 'tasks', opts.task);
     const j = (existsSync(dir) ? readdirSync(dir).filter((f) => /^decision-\d+\.json$/.test(f)).length : 0) + 1;
     const file = join(dir, `decision-${j}.json`);

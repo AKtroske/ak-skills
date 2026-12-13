@@ -5,7 +5,8 @@ import { readJson, sha256File } from './fsx.mjs';
 export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'standing', 'environments', 'protected', 'pull_request'];
 
 // `replans` is how many times the planner may correct one task's paths during the run.
-const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2 };
+// `revivals` is how many times a parked task is retried after other work lands; 0 turns it off.
+const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
 
 // When tasks are reviewed: `every` has the reviewer judge each attempt whose checks pass;
 // `final` commits such an attempt at once and has the reviewer judge the whole change once.
@@ -37,6 +38,15 @@ export function judgeAgents(profile) {
   const out = new Set();
   for (const def of Object.values(profile?.checkers ?? {})) if (typeof def?.judge?.agent === 'string') out.add(def.judge.agent);
   return out;
+}
+
+// How a checker exercises the product: `e2e` runs it the way a user or caller does, `unit` tests
+// a piece of it. The field is optional; an absent one is `unstated`. Advice only: nothing blocks.
+export const CHECKER_LEVELS = ['e2e', 'unit'];
+
+export function checkerLevel(profile, name) {
+  const def = profile?.checkers && Object.hasOwn(profile.checkers, name) ? profile.checkers[name] : null;
+  return def && CHECKER_LEVELS.includes(def.level) ? def.level : 'unstated';
 }
 
 export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
@@ -105,6 +115,9 @@ function readProfileFile(path) {
   if (raw.checkers && typeof raw.checkers === 'object') {
     for (const [name, def] of Object.entries(raw.checkers)) {
       if (def && typeof def === 'object' && def.judge !== undefined) judgeOf(name, def.judge);
+      if (def && typeof def === 'object' && def.level !== undefined && !CHECKER_LEVELS.includes(def.level)) {
+        throw new ProfileError(`profile checker ${JSON.stringify(name)} level must be ${CHECKER_LEVELS.map((v) => JSON.stringify(v)).join(' or ')}; got ${JSON.stringify(def.level)}`, []);
+      }
     }
   }
   const reviewTasks = raw.review?.tasks;
