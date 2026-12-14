@@ -30,12 +30,13 @@ const SC1 = { id: 'S-1', title: 'one', kind: 'happy', given: 'a', when: 'b', the
 // Replaced: the old "Assumptions"/"Gaps" section tests, the script-block tests, the old
 // design/tasks/summary/unparsable tests; each has an equivalent below for the new structure.
 
-test('a gap closed by default is listed under settled assumptions, folded, with a count', () => {
+test('a legacy gap closed by default (no impact, no settled flag) is shown under Decided with you, not folded', () => {
   const html = page(writeRun({ spec: SPEC1, gaps: [GAP()] }));
-  const s = block(html, 'assumptions');
-  assert.match(s, /^<details id="assumptions"><summary>Settled assumptions \(1\)<\/summary>/);
+  const s = block(html, 'decided');
+  assert.match(s, /Decided with you \(1\)/);
   assert.match(s, /G-1/);
   assert.match(s, /show &quot;No requests&quot;/);
+  assert.equal(block(html, 'settled'), null);
   assert.equal(block(html, 'gaps'), null);
 });
 
@@ -46,10 +47,10 @@ test('an open blocking gap is marked as blocking approval, in the decisions bloc
   assert.match(s, /Proposed default: show &quot;No requests&quot;/);
 });
 
-test('a gap closed another way lists how it closed, under other gaps', () => {
-  const s = block(page(writeRun({ spec: SPEC1, gaps: [GAP({ closed_by: 'out-of-scope', reason: 'later' })] })), 'gaps');
-  assert.match(s, /Other gaps \(1\)/);
-  assert.match(s, /out-of-scope/);
+test('a gap closed another way lists the answer taken and how it closed, under Decided with you', () => {
+  const s = block(page(writeRun({ spec: SPEC1, gaps: [GAP({ closed_by: 'out-of-scope', reason: 'later' })] })), 'decided');
+  assert.match(s, /Decided with you \(1\)/);
+  assert.match(s, /left out of scope/);
   assert.match(s, /later/);
 });
 
@@ -189,7 +190,7 @@ test('a task title with markup renders as text in the graph', () => {
 
 test('the design, tasks and decisions blocks appear only when their files exist', () => {
   const a = page(writeRun({ spec: SPEC1, scenarios: [SC1] }));
-  for (const id of ['design', 'tasks', 'decisions', 'assumptions', 'reference']) assert.equal(block(a, id), null, id);
+  for (const id of ['design', 'tasks', 'decisions', 'decided', 'settled', 'reference']) assert.equal(block(a, id), null, id);
   assert.ok(block(a, 'requirements'));
   const b = page(sampleRun());
   assert.match(block(b, 'design'), /Item page/);
@@ -208,7 +209,7 @@ test('the title and overview come from spec.md before its first R- heading, as p
 
 test('an unparsable gaps, scenarios or tasks file is named and the page still renders', () => {
   const html = page(writeRun({ spec: SPEC1, gaps: '{nope', scenarios: '[[', tasks: '[[' }));
-  assert.match(block(html, 'gaps'), /gaps\.json/);
+  assert.match(block(html, 'needs-you'), /gaps\.json/);
   assert.match(block(html, 'needs-you'), /gaps\.json/);
   assert.match(block(html, 'other-scenarios'), /scenarios\.json/);
   assert.match(block(html, 'tasks'), /tasks-validated\.json/);

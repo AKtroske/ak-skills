@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
-import { validateSpec, closeGap, addGaps } from './spec.mjs';
+import { validateSpec, closeGap, addGaps, settleGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
@@ -174,7 +174,8 @@ export const verbs = {
     return out;
   },
   gap({ flags, positionals }) {
-    if (positionals[0] !== 'close' || !positionals[1]) throw new Error('usage: gap close <G-id> --by <how> --reason <text> --run <run>');
+    if (positionals[0] === 'settle' && !positionals[1]) return settleGaps(runContext(flags).runDir);
+    if (positionals[0] !== 'close' || !positionals[1]) throw new Error('usage: gap close <G-id> --by <how> --reason <text> --run <run>, or gap settle --run <run>');
     const { runDir } = runContext(flags);
     closeGap(runDir, positionals[1], flags.by, flags.reason);
     return { id: positionals[1], state: 'closed', closed_by: flags.by };

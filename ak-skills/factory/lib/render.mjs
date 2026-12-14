@@ -4,7 +4,7 @@ import { writeTextAtomic } from './fsx.mjs';
 import { mdToHtml } from './md.mjs';
 import { esc, graphSvg, undrawnEdges } from './diagram.mjs';
 import { VALIDATED_TASKS } from './tasks.mjs';
-import { SUMMARY_HEADING, PROBLEM_HEADING, isPlainName, scenarioStanding } from './spec.mjs';
+import { SUMMARY_HEADING, PROBLEM_HEADING, isPlainName, scenarioStanding, impactOf } from './spec.mjs';
 import { loadRun } from './runs.mjs';
 import { loadRunProfile, checkerLevel } from './profile.mjs';
 import { sketchProblems, sketchHtml, SKETCH_CSS } from './sketch.mjs';
@@ -68,6 +68,9 @@ svg .hd{font-weight:600}
 .need.blocking{border-left-color:var(--bad)}
 .need .d{color:var(--muted);margin-top:4px}
 .counts{color:var(--muted);font-size:14px}
+.need.soft{border-left-color:var(--line);color:var(--muted)}
+.advice{margin:10px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+.gapbox td{overflow-wrap:anywhere}
 details{margin:12px 0}
 details>summary{cursor:pointer;font-weight:600;padding:4px 0}
 .sc{margin:12px 0;padding:8px 12px;border-left:3px solid var(--line);font-size:14px}
@@ -359,47 +362,91 @@ function prdSection(p, cardIds) {
 // ---- gaps ----
 
 function gapsData(runDir) {
+  const none = { broken: null, open: [], openOwner: [], openDetail: [], decided: [], settled: [], ownerTotal: 0, present: false };
   const d = readData(runDir, 'gaps.json');
-  if (!d) return { broken: null, open: [], assumed: [], other: [], present: false };
-  if (d.broken) return { broken: d.broken, open: [], assumed: [], other: [], present: true };
+  if (!d) return none;
+  if (d.broken) return { ...none, broken: d.broken, present: true };
   const all = Array.isArray(d.value) ? d.value.filter((g) => g && typeof g === 'object') : [];
   const open = all.filter((g) => g.state === 'open');
-  const assumed = all.filter((g) => g.state === 'closed' && g.closed_by === 'default');
-  const other = all.filter((g) => !open.includes(g) && !assumed.includes(g));
-  open.sort((a, b) => Number(Boolean(b.blocks)) - Number(Boolean(a.blocks)));
-  return { broken: null, open, assumed, other, present: true };
+  // Owner gaps first, blocking ones first among them. A gap with no impact is the owner's.
+  const blockingFirst = (a, b) => Number(Boolean(b.blocks)) - Number(Boolean(a.blocks));
+  const openOwner = open.filter((g) => impactOf(g) === 'owner').sort(blockingFirst);
+  const openDetail = open.filter((g) => impactOf(g) === 'detail');
+  const closed = all.filter((g) => g.state === 'closed');
+  const settled = closed.filter((g) => g.settled === true);
+  // Everything closed that was not settled without asking went through a person or the spec.
+  const decided = closed.filter((g) => g.settled !== true);
+  const ownerTotal = all.filter((g) => g.settled !== true && impactOf(g) === 'owner').length;
+  return { broken: null, open: [...openOwner, ...openDetail], openOwner, openDetail, decided, settled, ownerTotal, present: true };
 }
 
 const what = (g) => [g.about, g.missing].filter(Boolean).map(str).join(': ');
+const OWNER_LIMIT = 10;
 
-function needsHtml(gaps, counts) {
+function needsHtml(gaps, counts, decidedPart) {
   let body;
+  const card = (g, detail) => `<div class="need${g.blocks ? ' blocking' : ''}${detail ? ' soft' : ''}"><div>${
+    g.blocks ? '<span class="tag blocks">blocks approval</span> ' : ''}<span class="tag">${detail ? 'smaller question' : 'your decision'}</span> <strong class="k">${esc(g.id ?? '')}</strong> ${esc(what(g))}</div>${
+    g.default ? `<div class="d">Proposed default: ${esc(g.default)}</div>` : ''}</div>`;
   if (gaps.broken) body = `<p class="note">${esc(gaps.broken)} could not be read, so open questions may be missing here.</p>`;
-  else if (!gaps.open.length) body = '<p>Nothing is waiting on you.</p>';
   else {
-    body = gaps.open.map((g) => `<div class="need${g.blocks ? ' blocking' : ''}"><div>${g.blocks ? '<span class="tag blocks">blocks approval</span> ' : '<span class="tag">open</span> '}<strong>${esc(g.id ?? '')}</strong> ${esc(what(g))}</div>${
-      g.default ? `<div class="d">Proposed default: ${esc(g.default)}</div>` : ''}</div>`).join('');
+    body = gaps.openOwner.length ? gaps.openOwner.map((g) => card(g, false)).join('') : '<p>Nothing is waiting on you.</p>';
+    if (gaps.openDetail.length) {
+      body += `<p class="note">${plural(gaps.openDetail.length, 'smaller question')} below will be settled with their proposed defaults, without asking.</p>${gaps.openDetail.map((g) => card(g, true)).join('')}`;
+    }
   }
+  const advice = !gaps.broken && gaps.ownerTotal > OWNER_LIMIT
+    ? `<p class="advice">This spec needed ${gaps.ownerTotal} decisions from you. A spec that needs more than ${OWNER_LIMIT} is usually two specs.</p>` : '';
   const link = (id, text, show) => (show ? `<a href="#${id}">${esc(text)}</a>` : esc(text));
   const line = [
     link('requirements', plural(counts.reqs, 'requirement'), counts.reqs > 0),
     link('glance', plural(counts.scenarios, 'scenario'), counts.reqs > 0),
-    link('assumptions', plural(counts.assumed, 'settled assumption'), counts.assumed > 0),
   ].join(' · ');
-  return section('needs-you', 'Decisions for you', `${body}<p class="counts">${line}</p>`);
+  const settledLine = counts.settled > 0
+    ? `<p><a href="#settled">${counts.settled === 1 ? '1 smaller question was' : `${counts.settled} smaller questions were`} settled with ${counts.settled === 1 ? 'its' : 'their'} proposed ${counts.settled === 1 ? 'default' : 'defaults'}.</a></p>` : '';
+  const nothing = !gaps.broken && !gaps.open.length && !gaps.decided.length;
+  if (nothing) return section('needs-you', 'Decisions', `${advice}<p>This spec needed no decisions from you.</p>${settledLine}<p class="counts">${line}</p>`);
+  const waiting = `<h3>${esc(`Waiting on you (${gaps.broken ? 0 : gaps.open.length})`)}</h3>${body}`;
+  return section('needs-you', 'Decisions', `${advice}${waiting}${decidedPart}${settledLine}<p class="counts">${line}</p>`);
 }
 
-function assumptionsHtml(gaps) {
-  if (!gaps.assumed.length) return '';
-  return fold('assumptions', `Settled assumptions (${gaps.assumed.length})`,
-    table(['Id', 'What was missing', 'Default used'], gaps.assumed.map((g) => [td(g.id), td(what(g)), td(g.default)])));
+// An id cell: a gap id stays on one line.
+const tdk = (v) => `<td class="k">${esc(v ?? '')}</td>`;
+const HOW_CLOSED = { default: 'took the proposed default', 'spec-changed': 'changed the spec', 'out-of-scope': 'left out of scope' };
+
+// Closed gaps that went through the owner or the spec, shown open: what was missing, the
+// answer taken, and how it closed.
+function decidedHtml(gaps) {
+  if (gaps.broken || !gaps.decided.length) return '';
+  const answer = (g) => (g.closed_by === 'default' ? g.default : g.reason);
+  const how = (g) => HOW_CLOSED[g.closed_by] ?? `closed by ${g.closed_by ?? 'unknown'}`;
+  return `<div id="decided" class="gapbox"><h3>${esc(`Decided with you (${gaps.decided.length})`)}</h3>${
+    table(['Id', 'What was missing', 'Answer taken', 'How it closed'], gaps.decided.map((g) => [tdk(g.id), td(what(g)), td(answer(g)), td(how(g))]))}</div>`;
 }
 
-function otherGapsHtml(gaps) {
-  if (gaps.broken) return fold('gaps', 'Gaps', brokenLine(gaps.broken));
-  if (!gaps.other.length) return '';
-  const how = (g) => td(`closed by ${g.closed_by ?? 'unknown'}${g.reason ? `: ${g.reason}` : ''}`);
-  return fold('gaps', `Other gaps (${gaps.other.length})`, table(['Id', 'What is missing', 'How it closed'], gaps.other.map((g) => [td(g.id), td(what(g)), how(g)])));
+// R- ids first, then S-, then A-, then anything else; by number inside each.
+function aboutRank(about) {
+  const m = /^([RSA])-(\d+)$/.exec(about);
+  return m ? [('RSA').indexOf(m[1]), Number(m[2])] : [3, 0];
+}
+
+function settledHtml(gaps) {
+  if (!gaps.settled.length) return '';
+  const n = gaps.settled.length;
+  const groups = new Map();
+  for (const g of gaps.settled) {
+    const key = typeof g.about === 'string' && g.about ? g.about : '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(g);
+  }
+  const keys = [...groups.keys()].sort((x, y) => {
+    const [a, b] = [aboutRank(x), aboutRank(y)];
+    return a[0] - b[0] || a[1] - b[1] || x.localeCompare(y);
+  });
+  const inner = keys.map((k) => `<h4>${esc(k || 'Not about one requirement, scenario or design section')}</h4>${
+    table(['Id', 'What was missing', 'Default used'], groups.get(k).map((g) => [tdk(g.id), td(g.missing), td(g.default)]))}`).join('');
+  return `<div id="settled-for-you" class="gapbox"><p>${n === 1 ? '1 smaller question was' : `${n} smaller questions were`} answered with the proposed default. Open the list to check ${n === 1 ? 'it' : 'any of them'}.</p>${
+    fold('settled', `Settled for you (${n})`, inner)}</div>`;
 }
 
 // ---- tasks ----
@@ -597,11 +644,11 @@ export function renderPage(runDir) {
   const decCount = decisions === null ? 0 : (NL(decisions).match(/^#{2,3}\s+D-\d+\b/gm) ?? []).length;
 
   const tasks = tasksHtml(runDir, counter);
-  const assumptions = assumptionsHtml(gaps);
-  const gapsOther = otherGapsHtml(gaps);
+  const decided = decidedHtml(gaps);
+  const settledPart = settledHtml(gaps);
   const designPart = design === null ? '' : designHtml(design, counter);
   const decisionsPart = decisions === null ? '' : fold('decisions', decCount ? `Decisions (${decCount})` : 'Decisions', mdToHtml(decisions, counter));
-  const reference = [designPart, assumptions, gapsOther, tasks, decisionsPart].filter(Boolean).join('\n');
+  const reference = [designPart, settledPart, tasks, decisionsPart].filter(Boolean).join('\n');
 
   // The levels line of the "At a glance" part: three counts, and the scenarios that need a look.
   let levels = '';
@@ -629,7 +676,7 @@ export function renderPage(runDir) {
 
   const prdPart = prdSection(prd, cardIds);
   const parts = [
-    needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, assumed: gaps.assumed.length }),
+    needsHtml(gaps, { reqs: reqs.length, scenarios: scenarios.length, settled: gaps.settled.length }, decided),
     reqs.length ? section('glance', 'Requirements at a glance', levels + table(['Id', 'Title', 'Summary', 'Scenarios'], glance)) : '',
     prdPart,
     surfaceSection,
@@ -640,9 +687,8 @@ export function renderPage(runDir) {
 
   const navItems = [
     ['summary', 'Summary', hasSummary], ['problem', 'Problem', hasProblem],
-    ['needs-you', 'Decisions for you', true], ['glance', 'At a glance', reqs.length > 0], ['prd', 'PRD', Boolean(prdPart)], ['surfaces', 'Behaviour', Boolean(surfaceSection)], ['requirements', 'Requirements', reqs.length > 0],
-    ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['assumptions', 'Assumptions', Boolean(assumptions)],
-    ['gaps', 'Other gaps', Boolean(gapsOther)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
+    ['needs-you', 'Decisions', true], ['glance', 'At a glance', reqs.length > 0], ['prd', 'PRD', Boolean(prdPart)], ['surfaces', 'Behaviour', Boolean(surfaceSection)], ['requirements', 'Requirements', reqs.length > 0],
+    ['other-scenarios', 'Scenarios', Boolean(otherScen)], ['design', 'Design', Boolean(designPart)], ['settled', 'Settled for you', Boolean(settledPart)], ['tasks', 'Tasks', Boolean(tasks)], ['decisions', 'Decisions', Boolean(decisionsPart)],
   ];
   const nav = navItems.filter(([, , on]) => on).map(([id, name]) => `<a href="#${id}">${name}</a>`).join('');
 

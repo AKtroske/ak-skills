@@ -13,5 +13,9 @@
 ## Return shape
 
 ```json
-{"gaps": [{"about": "S-1", "missing": "One sentence on what the spec does not say.", "default": "The answer to take if nobody replies.", "blocks": false}]}
+{"gaps": [{"about": "S-1", "missing": "One sentence on what the spec does not say.", "default": "The answer to take if nobody replies.", "blocks": false, "impact": "detail"}]}
 ```
+
+## Impact
+
+Set `impact` on each gap as the reviewer rules say. Most gaps from this checklist are `detail` (how strongly a test proves something, a missing scenario for behaviour the spec already states). A gap that exposes behaviour the spec never states is `owner` only when a user would notice the missing behaviour.

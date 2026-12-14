@@ -558,3 +558,12 @@ test('the header line escapes the title', () => {
   assert.ok(html.includes('Started from "&lt;img src=x onerror=1&gt;"'));
   assert.equal(count(html, /<img/gi), 0);
 });
+
+test('gaps made from a document\'s open questions are the owner\'s', () => {
+  const { file } = prdFile();
+  const r = init(['--from', file]);
+  assert.equal(r.code, 0, r.stderr);
+  const gaps = loadGaps(r.json.run_dir);
+  assert.equal(gaps.length, 2);
+  assert.deepEqual(gaps.map((g) => g.impact), ['owner', 'owner']);
+});

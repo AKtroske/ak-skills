@@ -4,7 +4,7 @@ import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { loadRun, approvedHead, isLenient } from './runs.mjs';
 import { FINAL_REVIEW } from './gate.mjs';
 import { checkTaskId, loadTasks, normalizeTouch, pathsOverlap } from './tasks.mjs';
-import { addGaps } from './spec.mjs';
+import { addGaps, GAP_IMPACTS } from './spec.mjs';
 import { answersPathOf, openJudgment } from './check.mjs';
 import { loadRunProfile } from './profile.mjs';
 
@@ -117,6 +117,11 @@ function validateGaps(r) {
     if (g.about !== undefined && g.about !== null && typeof g.about !== 'string') throw new Error(`gaps[${i}].about must be a string`);
     if (g.default !== undefined && typeof g.default !== 'string') throw new Error(`gaps[${i}].default must be a string`);
     if (g.blocks !== undefined && typeof g.blocks !== 'boolean') throw new Error(`gaps[${i}].blocks must be true or false`);
+    if (g.impact !== undefined) {
+      oneOf(`gaps[${i}].impact`, g.impact, GAP_IMPACTS);
+      // `blocks` is counted as true when it is left out, so only an explicit false can go with detail.
+      if (g.impact === 'detail' && g.blocks !== false) throw new Error(`gaps[${i}]: a blocking gap cannot have impact detail; a blocking gap is the owner's (set blocks to false, or impact to owner)`);
+    }
   });
 }
 

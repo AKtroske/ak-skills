@@ -160,6 +160,7 @@ status: locked
     { id: 'G-3', perspective: 'data', about: 'R-3', missing: 'page size', default: '20', blocks: false, state: 'closed', closed_by: 'default', reason: '' },
     { id: 'G-4', perspective: 'data', about: 'R-4', missing: 'export format', default: 'csv', blocks: false, state: 'closed', closed_by: 'out-of-scope', reason: 'later' },
     { id: 'G-5', perspective: 'data', about: 'R-5', missing: 'locale', default: 'en', blocks: false, state: 'closed', closed_by: 'spec-changed', reason: 'R-5 now says' },
+    { id: 'G-6', perspective: 'data', about: 'S-1', missing: 'error code for a bad id', default: 'use 404 like the other lookups', blocks: false, impact: 'detail', state: 'closed', closed_by: 'default', reason: 'settled without asking: use 404 like the other lookups', settled: true },
   ];
   const task = (id, after = []) => ({ id, title: `Task ${id}`, cites: ['R-1'], touches: [`src/${id}/`], checks: ['S-1'], after, start: 1, role: 'build', repairs: null, round: null });
   const tasks = { checks: [], tasks: [task('T-001'), task('T-002', ['T-001']), task('T-003', ['T-001'])], not_built: [] };

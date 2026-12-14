@@ -578,6 +578,11 @@ export function validateSpec(runDir, profile) {
 // ---- Gaps ----
 
 export const GAP_CLOSERS = ['spec-changed', 'default', 'out-of-scope'];
+// Whose answer a gap is. A gap with no impact (recorded before the field existed, or by a
+// reviewer that left it out) is the owner's: the safe side is to ask.
+export const GAP_IMPACTS = ['owner', 'detail'];
+export const impactOf = (g) => (g?.impact === 'detail' ? 'detail' : 'owner');
+export const SETTLED_PREFIX = 'settled without asking: ';
 
 export function loadGaps(runDir) {
   return readJson(join(runDir, 'gaps.json')) ?? [];
@@ -590,9 +595,12 @@ export function addGaps(runDir, perspective, gaps) {
   const ids = [];
   for (const g of gaps) {
     const blocks = g.blocks !== false;
+    const impact = g.impact === undefined || g.impact === null ? 'owner' : g.impact;
+    if (!GAP_IMPACTS.includes(impact)) throw new Error(`impact must be one of ${GAP_IMPACTS.join(', ')}; got ${JSON.stringify(g.impact)}`);
+    if (blocks && impact === 'detail') throw new Error('a blocking gap cannot have impact detail: a blocking gap is the owner\'s');
     const id = `G-${++n}`;
     all.push({
-      id, perspective, about: g.about ?? null, missing: g.missing ?? '', default: g.default ?? '', blocks,
+      id, perspective, about: g.about ?? null, missing: g.missing ?? '', default: g.default ?? '', blocks, impact,
       state: 'open',
       closed_by: null,
       reason: null,
@@ -614,6 +622,30 @@ export function closeGap(runDir, id, by, reason) {
   gap.closed_by = by;
   gap.reason = reason;
   writeJsonAtomic(join(runDir, 'gaps.json'), all);
+}
+
+// Closes every open gap whose impact is detail with its own default, and says so on the gap
+// (`settled: true`), so the page and later tools need not read the reason. A detail gap with
+// no default has nothing to settle with and stays open.
+export function settleGaps(runDir) {
+  const all = loadGaps(runDir);
+  const settled = [];
+  const leftOpen = [];
+  for (const g of all) {
+    if (g.state !== 'open' || impactOf(g) !== 'detail') continue;
+    if (typeof g.default !== 'string' || !g.default.trim()) {
+      leftOpen.push({ id: g.id, why: 'its default is empty, so there is nothing to settle it with; put it to the owner or close it by hand' });
+      continue;
+    }
+    g.state = 'closed';
+    g.closed_by = 'default';
+    g.reason = `${SETTLED_PREFIX}${g.default}`;
+    g.settled = true;
+    settled.push({ id: g.id, about: g.about ?? null, default: g.default });
+  }
+  if (settled.length) writeJsonAtomic(join(runDir, 'gaps.json'), all);
+  const ownerOpen = all.filter((g) => g.state === 'open' && impactOf(g) === 'owner').map((g) => g.id);
+  return { settled, left_open: leftOpen, owner_open: ownerOpen };
 }
 
 export function openBlocking(runDir) {
