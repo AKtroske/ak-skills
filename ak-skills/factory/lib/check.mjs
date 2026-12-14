@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { devNull } from 'node:os';
 import { join, dirname } from 'node:path';
-import { loadRun, approvedHead } from './runs.mjs';
+import { loadRun, approvedHead, isLenient } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { loadTasks, normalizeTouch } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
@@ -165,7 +165,9 @@ export function runChecker(profile, check, ctx) {
 
 // ---- Task and final passes ----
 
-const unwanted = (r) => (r.result === 'fail' && r.reason !== 'red') || r.result === 'blocked' || r.reason === 'passes-before-build';
+// A red-first test that passes before its build exists is unwanted in a strict run and a note in
+// a lenient one: the result keeps its reason so reviewers and the end report can see it.
+const unwanted = (r, lenient = false) => (r.result === 'fail' && r.reason !== 'red') || r.result === 'blocked' || (!lenient && r.reason === 'passes-before-build');
 
 // The last lines of a check's log, cut to a size that fits a pull-request body.
 export function questionText(logPath) {
@@ -178,14 +180,16 @@ function questionsOf(results) {
   return results.filter((r) => r.result === 'question').map((r) => ({ id: r.id, output: questionText(r.log) }));
 }
 
-function verdictOf(results, audit) {
+function verdictOf(results, audit, lenient = false) {
   if (results.some((r) => r.result === 'blocked')) return 'blocked';
-  if (results.some(unwanted) || (audit && !audit.ok)) return 'fail';
+  if (results.some((r) => unwanted(r, lenient)) || (audit && !audit.ok)) return 'fail';
   return 'pass';
 }
 
-function fileFingerprint(results, audit) {
-  const fps = results.filter(unwanted).map((r) => r.fingerprint).sort();
+function fileFingerprint(results, audit, lenient = false) {
+  const fps = results.filter((r) => unwanted(r, lenient)).map((r) => r.fingerprint).sort();
+  // A lenient audit lists files outside `touches` without failing on them; only owned tests count.
+  if (audit?.outside_ok) return sha1(JSON.stringify([fps, [...(audit.owned_tests ?? [])].sort(), 'lenient']));
   return sha1(JSON.stringify([fps, [...(audit?.outside ?? [])].sort()]));
 }
 
@@ -359,9 +363,9 @@ export function judgeCheck(runDir, where, checkId) {
   const all = [...out.results, ...out.standing];
   out.questions = questionsOf(all);
   if (where.taskId) {
-    out.verdict = verdictOf(all, out.audit);
-    out.fingerprint = fileFingerprint(all, out.audit);
-  } else out.verdict = verdictOf(all, null);
+    out.verdict = verdictOf(all, out.audit, isLenient(run));
+    out.fingerprint = fileFingerprint(all, out.audit, isLenient(run));
+  } else out.verdict = verdictOf(all, null, isLenient(run));
   writeJsonAtomic(path, out);
   if (check.scenario) {
     const state = where.taskId ? { commit: file.commit, dirty: file.dirty, final: false } : { commit: head(worktree), dirty: changedFiles(auditCtx(run)).length > 0, final: true };
@@ -430,9 +434,11 @@ export function checkTask(runDir, taskId, attempt) {
     : runList(runDir, profile, worktree, relevant.map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' })), logDir, envs, state);
 
   const all = [...results, ...standing];
+  const lenient = isLenient(run);
   const out = {
     task: taskId, attempt, approved_head: approvedHead(run), tree, commit: state.commit, dirty: state.dirty, results, standing, audit,
-    questions: questionsOf(all), verdict: verdictOf(all, audit), fingerprint: fileFingerprint(all, audit),
+    questions: questionsOf(all), verdict: verdictOf(all, audit, lenient), fingerprint: fileFingerprint(all, audit, lenient),
+    ...(lenient ? { build_mode: 'lenient' } : {}),
   };
   writeJsonAtomic(join(runDir, 'tasks', taskId, `checks-${attempt}.json`), out);
   return out;
@@ -453,7 +459,7 @@ export function checkFinal(runDir, round) {
   const results = runList(runDir, profile, worktree, items, logDir, envs, state);
   const standingItems = (profile.standing ?? []).map((s) => ({ check: { id: s.id, checker: s.checker, ref: s.ref }, expect: 'pass' }));
   const standing = runList(runDir, profile, worktree, standingItems, logDir, envs, state);
-  const out = { round, commit: state.commit, approved_head: approvedHead(run), results, standing, questions: questionsOf([...results, ...standing]), verdict: verdictOf([...results, ...standing], null) };
+  const out = { round, commit: state.commit, approved_head: approvedHead(run), results, standing, questions: questionsOf([...results, ...standing]), verdict: verdictOf([...results, ...standing], null, isLenient(run)) };
   writeJsonAtomic(join(runDir, 'final', `round-${round}.json`), out);
   return out;
 }
@@ -465,14 +471,20 @@ export function nextFinalRound(runDir) {
 }
 
 // For each non-passing check: its id and the last 20 lines of its output.
+export const OWNED_TESTS_WORDS = 'owned_tests: the task changed tests that an approved check task owns, and a build may not change the tests it is judged by';
+
 export function summarize(file) {
   const out = [];
+  const lenient = file.build_mode === 'lenient';
   for (const r of [...file.results, ...file.standing]) {
-    if (!unwanted(r)) continue;
+    if (!unwanted(r, lenient)) continue;
     out.push({ id: r.id, result: r.result, reason: r.reason, output: tailLines(r.log, 20) });
   }
   if (file.audit && !file.audit.ok) {
-    out.push({ id: 'audit', result: 'fail', reason: null, output: JSON.stringify({ outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok, head_moved: file.audit.head_moved, hidden: file.audit.hidden, tampered: file.audit.tampered }) });
+    const owned = file.audit.owned_tests ?? [];
+    const shown = { outside: file.audit.outside, protected: file.audit.protected, lock_ok: file.audit.lock_ok, head_moved: file.audit.head_moved, hidden: file.audit.hidden, tampered: file.audit.tampered };
+    if (file.audit.outside_ok) shown.owned_tests = owned;
+    out.push({ id: 'audit', result: 'fail', reason: owned.length ? OWNED_TESTS_WORDS : null, output: JSON.stringify(shown) });
   }
   return out;
 }

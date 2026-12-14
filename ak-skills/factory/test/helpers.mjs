@@ -17,7 +17,10 @@ export function tmpHome() {
 }
 tmpHome();
 
+// Pinned strict: the tests built on this profile describe strict behaviour. A lenient profile is
+// `LENIENT_PROFILE`, below.
 export const BASE_PROFILE = {
+  build: { mode: 'strict' },
   branch: { pattern: 'factory/{run}', never_commit: ['main'] },
   ladder: ['haiku', 'sonnet', 'opus'],
   models: { strong: 'opus', small: 'haiku' },
@@ -31,6 +34,12 @@ export const BASE_PROFILE = {
   context: null,
   pull_request: 'git push -u origin {branch} && gh pr create --base {base} --head {branch} --title {title} --body-file {body} {draft_flag}',
 };
+
+// The same profile for a lenient run: no limit on rulings unless a test sets one.
+export const LENIENT_PROFILE = (() => {
+  const { limits: { decisions: _unset, ...limits }, ...rest } = BASE_PROFILE;
+  return { ...rest, build: { mode: 'lenient' }, limits };
+})();
 
 function sh(cwd, ...args) {
   execFileSync('git', args, { cwd, stdio: 'ignore' });

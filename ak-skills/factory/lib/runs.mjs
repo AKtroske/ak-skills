@@ -28,6 +28,13 @@ export function specFormat(run) {
   return Number.isInteger(f) && f >= 1 ? f : 1;
 }
 
+// How a run builds. A run that never recorded a mode started before there was one: strict.
+export function buildMode(run) {
+  return run?.build_mode ?? 'strict';
+}
+
+export const isLenient = (run) => buildMode(run) === 'lenient';
+
 export function createRun({ cwd, request, now = new Date() }) {
   const repoRoot = git(cwd, 'rev-parse', '--show-toplevel');
   const repo = basename(repoRoot);
@@ -168,7 +175,9 @@ export function startRun(runDir) {
     pinned.git_dir = git(worktree, 'rev-parse', '--absolute-git-dir');
     pinned.git_config_hash = gitConfigHash({ worktree, git_dir: pinned.git_dir }, pinned.git_dir);
   }
-  const next = { ...run, stage: 'run', branch, worktree, approved_head: approved, pr_base: prBase, ...pinned };
+  // The mode is written once, at the first start, from the frozen profile; a resume leaves it.
+  const mode = run.stage === 'locked' && run.build_mode === undefined ? { build_mode: profile.build.mode } : {};
+  const next = { ...run, stage: 'run', branch, worktree, approved_head: approved, pr_base: prBase, ...pinned, ...mode };
   if (JSON.stringify(next) !== JSON.stringify(run)) saveRun(runDir, next);
   return { branch, worktree };
 }

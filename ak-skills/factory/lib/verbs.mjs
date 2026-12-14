@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { git } from './git.mjs';
 import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
-import { validateSpec, closeGap, addGaps } from './spec.mjs';
+import { validateSpec, closeGap, addGaps, settleGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
 import { validateAndAdopt, checkTaskId } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
-import { approveTask, parkTask, unparkTask } from './commit.mjs';
+import { approveTask, parkTask, unparkTask, landTask } from './commit.mjs';
 import { checkTask, checkFinal, judgeCheck, nextFinalRound, summarize } from './check.mjs';
 import { nextAction, resumeRun } from './next.mjs';
 import { appendLine } from './fsx.mjs';
@@ -174,7 +174,8 @@ export const verbs = {
     return out;
   },
   gap({ flags, positionals }) {
-    if (positionals[0] !== 'close' || !positionals[1]) throw new Error('usage: gap close <G-id> --by <how> --reason <text> --run <run>');
+    if (positionals[0] === 'settle' && !positionals[1]) return settleGaps(runContext(flags).runDir);
+    if (positionals[0] !== 'close' || !positionals[1]) throw new Error('usage: gap close <G-id> --by <how> --reason <text> --run <run>, or gap settle --run <run>');
     const { runDir } = runContext(flags);
     closeGap(runDir, positionals[1], flags.by, flags.reason);
     return { id: positionals[1], state: 'closed', closed_by: flags.by };
@@ -237,10 +238,17 @@ export const verbs = {
     return withNext(out, runDir);
   },
   commit({ flags, positionals }) {
-    if (!positionals[0]) throw new Error('usage: commit <T-id> [--park --reason <text> [--waits-for <T-id>] | --unpark] --run <run>');
+    if (!positionals[0]) throw new Error('usage: commit <T-id> [--with-findings [--reason <text>] | --land --reason <text> | --park --reason <text> [--waits-for <T-id>] | --unpark] --run <run>');
     const runDir = resolveRun(flags.run);
     checkTaskId(positionals[0]);
     if (flags.park === true && flags.unpark === true) throw new Error('--park and --unpark cannot go together');
+    const modes = ['park', 'unpark', 'land', 'with-findings'].filter((f) => flags[f] === true);
+    if (modes.length > 1) throw new Error(`--${modes.join(' and --')} cannot go together`);
+    if (flags.land === true) {
+      if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--land needs --reason <text>');
+      return withNext(landTask(runDir, positionals[0], flags.reason), runDir);
+    }
+    if (flags['with-findings'] === true) return withNext(approveTask(runDir, positionals[0], { withFindings: true, reason: typeof flags.reason === 'string' ? flags.reason : null }), runDir);
     if (flags.unpark === true) return withNext(unparkTask(runDir, positionals[0]), runDir);
     if (flags.park === true) {
       if (typeof flags.reason !== 'string' || !flags.reason.trim()) throw new Error('--park needs --reason <text>');

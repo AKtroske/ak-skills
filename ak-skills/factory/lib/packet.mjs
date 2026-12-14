@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { markdownTokens, readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
-import { loadRun, approvedHead } from './runs.mjs';
+import { loadRun, approvedHead, isLenient } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
-import { loadTasks, matchesTouches, normalizeTouch, VALIDATED_TASKS } from './tasks.mjs';
+import { loadTasks, matchesTouches, normalizeTouch, dependsOn, VALIDATED_TASKS } from './tasks.mjs';
 import { designFiles, loadScenarios, parseSections } from './spec.mjs';
 import { auditCtx, changedFiles, diffOf, git } from './git.mjs';
 import { ENV_COMMAND_LIMIT_S, answersPathOf, artifactsDirOf, execShell, judgedCheck, resolveCommand, summarize, tailLines, taskCheckCommands } from './check.mjs';
@@ -16,8 +16,15 @@ const REPORT_WRITE_RULE = 'The guard refuses a shell write (a redirect, a heredo
 const WORKER_REPORT =`{"changed": [path], "could_not_do": [string], "context_missing": [string], "facts": [string], "question": null|string, "status": "done"|"blocked"}
 
 Facts are short statements later tasks need, such as a migration number taken, an exported name, a route or a flag key.`;
+// In a lenient run `touches` is a guide, and a file outside it is named in the report with a reason.
+const WORKER_REPORT_LENIENT = `{"changed": [path], "outside": [{"path": path, "why": string}], "could_not_do": [string], "context_missing": [string], "facts": [string], "question": null|string, "status": "done"|"blocked"}
+
+Facts are short statements later tasks need, such as a migration number taken, an exported name, a route or a flag key. \`outside\` names each file you changed that is not under \`touches\`, with one line on why the task needed it.`;
+const TOUCHES_STRICT = 'Confirm the branch and base commit before editing. Write only under the paths in touches.';
+const TOUCHES_LENIENT = 'Confirm the branch and base commit before editing. `touches` lists where the planner expects the change; other files may be edited when the task needs it. Name each file outside `touches` in the report, with one line on why. Tests written by another task may not be edited: a change to one fails the attempt.';
 const REVIEW = `{"verdict": "approve"|"request-changes"|"open-question", "findings": [{"cites": id, "change": string, "repeats": boolean}], "question": null|string}`;
 const DECISION = `{"cause": "code"|"check"|"environment"|"spec-gap"|"plan", "action": "decide"|"replan"|"fix-first"|"park"|"halt", "text": string, "rejected": [string], "where": [path]}`;
+const DECISION_LENIENT = `{"cause": "code"|"check"|"environment"|"spec-gap"|"plan", "action": "decide"|"replan"|"fix-first"|"land"|"park"|"halt", "text": string, "rejected": [string], "where": [path]}`;
 const TRIAGE = `{"items": [{"scenario": id, "cause": "code"|"check"|"environment"|"spec-gap", "action": "repair"|"decide"|"park"|"halt", "where": [string], "text": string}]}`;
 const PLANNER = `{"questions": [string], "needs": [string], "status": "done"|"needs-input"}`;
 const TASKS_SHAPE = `{ "checks": [ { "id": "C-1", "checker": string, "ref": string } ],
@@ -117,9 +124,24 @@ function factsFor(runDir, task) {
 }
 
 // What follows a failed attempt, as `taskAction` in next.mjs decides it.
-function afterFailure(n, top) {
+function afterFailure(n, top, lenient) {
+  if (n >= top && lenient) return 'This is the top rung. If this attempt fails, the task goes to a decider, who may give one more attempt, correct the plan, keep the work as it is for later tasks to build on, set the task aside, or halt the run. The build keeps going either way.';
   if (n < top) return 'If this attempt fails, another attempt follows on a higher rung, the top rung at once if it fails the same way twice running.';
   return 'This is the top rung. If this attempt fails, the task goes to a decider, who may give one more attempt, correct the plan, park the task, or halt the run.';
+}
+
+// The tasks this one comes after, directly or not, that were set aside, with why. The code the
+// task expected from them may be missing. Reasons come from agents and are shown as data.
+function setAsideBefore(runDir, task) {
+  const { tasks } = loadTasks(runDir);
+  const out = [];
+  for (const t of tasks) {
+    if (t.id === task.id || !dependsOn(tasks, task.id, t.id)) continue;
+    const done = readJson(join(runDir, 'tasks', t.id, 'done.json'));
+    if (done?.state !== 'parked') continue;
+    out.push(`- ${t.id} "${String(t.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)}" was set aside: ${String(done.reason ?? 'parked').replace(/\s+/g, ' ').trim().slice(0, 200)}. The code this task expected from it may be missing: check what is in the tree, and do what you can without it.`);
+  }
+  return out;
 }
 
 export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) {
@@ -132,7 +154,7 @@ export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) 
   const rungLines = [
     model, '',
     `Attempt ${attempt}. Rung ${n} of ${top} on the ladder (${profile.ladder.join(', ')}).`,
-    afterFailure(n, top),
+    afterFailure(n, top, isLenient(run)),
   ];
   if (retry) rungLines.push('', 'Uncommitted work from the previous attempt is in the tree. Build on it.');
   if (note) rungLines.push('', note);
@@ -144,16 +166,18 @@ export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) 
     `<!-- rung: ${n} -->\n`,
     `${DATA_NOTE}\n`,
     section('Task', json(task)),
-    workingTree(run, ['Confirm the branch and base commit before editing. Write only under the paths in touches.']),
+    workingTree(run, [isLenient(run) ? TOUCHES_LENIENT : TOUCHES_STRICT]),
     section('Rung', rungLines.join('\n')),
     specSection(runDir, task),
     checksSection(runDir, taskId, attempt),
     section('Facts', facts.length ? facts.join('\n\n') : 'None.'),
   ];
+  const setAside = isLenient(run) ? setAsideBefore(runDir, task) : [];
+  if (setAside.length) parts.push(section('Tasks set aside before this one', setAside.join('\n')));
   if (retry) parts.push(section('Earlier attempts', earlier.length ? earlier.join('\n\n') : 'None recorded.'));
   parts.push(
     section('Decisions', decisions.length ? decisions.join('\n\n') : 'None.'),
-    section('Report', `Write your report as JSON to ${reportPath} with the Write tool, in this shape:\n\n${fence(WORKER_REPORT)}\n\n${REPORT_WRITE_RULE}`),
+    section('Report', `Write your report as JSON to ${reportPath} with the Write tool, in this shape:\n\n${fence(isLenient(run) ? WORKER_REPORT_LENIENT : WORKER_REPORT)}\n\n${REPORT_WRITE_RULE}`),
   );
   const path = join(runDir, 'tasks', taskId, `packet-${attempt}.md`);
   writeTextAtomic(path, assemble(parts));
@@ -191,7 +215,10 @@ export function buildReviewPacket(runDir, taskId, attempt) {
     specSection(runDir, task),
     checksSection(runDir, taskId, attempt),
     section('Diff', diff.trim() ? fence(diff, 'diff') : 'No changes under touches.'),
-    section('Changed outside touches', outside.length ? outside.map((f) => `- ${JSON.stringify(f)}`).join('\n') : 'None.'),
+    section('Changed outside touches', [
+      ...(isLenient(run) ? ['In this run `touches` is a guide: a file outside it is not a finding on its own. For each file listed, judge whether the task needed it, and report as a finding any existing test that was deleted, skipped or made weaker.', ''] : []),
+      outside.length ? outside.map((f) => `- ${JSON.stringify(f)}`).join('\n') : 'None.',
+    ].join('\n')),
     section('Check results', checks ? json(checks) : `No checks file for attempt ${attempt}.`),
     section('Findings from earlier attempts', earlier.length ? earlier.join('\n\n') : 'None.'),
     section('Return', `Return JSON in this shape:\n\n${fence(REVIEW)}`),
@@ -555,6 +582,21 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
 
 // ---- Decider ----
 
+const STRICT_DECIDE = (id) => `Task ${id} is stuck. Decide the cause and what to do next.\n\nThe action \`fix-first\` means something outside this task's \`touches\`, such as a test file or a shared module the task may not change, has to change before the task can pass. It needs \`where\`: a non-empty array of repository-relative paths, none of them inside the task's \`touches\`, and \`text\` says what must change there. It does not go with the cause \`plan\` or \`spec-gap\`. The planner then adds one task that makes the change, the stuck task is set aside until that task lands, and it gets one more attempt.`;
+
+const LENIENT_DECIDE = (id) => [
+  `Task ${id} is stuck. Decide the cause and what to do next. In this run the build must keep moving: the final round judges what was built, so choose the action that lets the later tasks run.`,
+  '',
+  'The actions, and when to use each:',
+  '',
+  '- `decide`: the spec is silent. Rule on it and the task goes on. There is no limit on rulings unless the profile sets one.',
+  '- `replan`: the plan gave the task the wrong paths in a way that matters. Rare here, because `touches` is a guide: a worker may change other files when the task needs them.',
+  '- `fix-first`: a test written by another task is wrong, and a build may not change it. It needs `where`: the test paths, none inside the task\'s `touches`. The planner adds one task that fixes them, the stuck task waits for it and gets one more attempt.',
+  '- `land`: the work is mostly right and later tasks need it, although its checks fail. It is kept as it is, and its failing scenarios are judged in the final round. Use it by default over `park` when later tasks build on this one.',
+  '- `park`: the work would break the build for later tasks. It is set aside and the rest of the run goes on; the tasks after it are still attempted.',
+  '- `halt`: only when going on would do damage, such as an environment that every task needs being down.',
+].join('\n');
+
 export function buildDeciderPacket(runDir, what) {
   const run = loadRun(runDir);
   let name;
@@ -566,8 +608,8 @@ export function buildDeciderPacket(runDir, what) {
         `The task folder: ${join(runDir, 'tasks', what.taskId)} (packets, reports, reviews, checks, earlier decisions).`,
         bullets([join(runDir, 'spec.md'), join(runDir, VALIDATED_TASKS)]),
       ].join('\n')),
-      section('Decide', `Task ${what.taskId} is stuck. Decide the cause and what to do next.\n\nThe action \`fix-first\` means something outside this task's \`touches\`, such as a test file or a shared module the task may not change, has to change before the task can pass. It needs \`where\`: a non-empty array of repository-relative paths, none of them inside the task's \`touches\`, and \`text\` says what must change there. It does not go with the cause \`plan\` or \`spec-gap\`. The planner then adds one task that makes the change, the stuck task is set aside until that task lands, and it gets one more attempt.`),
-      section('Return', `Return JSON in this shape:\n\n${fence(DECISION, 'json')}`),
+      section('Decide', isLenient(run) ? LENIENT_DECIDE(what.taskId) : STRICT_DECIDE(what.taskId)),
+      section('Return', `Return JSON in this shape:\n\n${fence(isLenient(run) ? DECISION_LENIENT : DECISION, 'json')}`),
     ];
   } else if (what.kind === 'triage') {
     name = `decider-triage-${what.round}`;

@@ -23,6 +23,7 @@ The path of a decider packet. Its heading names the kind: `stuck` for one task t
 - Choose `park` when this task or scenario should be set aside for a person while the rest of the run goes on. `text` says what a person needs to know to pick it up.
 - Choose `halt` when going on would waste the rest of the run, such as an environment that every task needs being down.
 - In triage, give one item per failing scenario. Choose `repair` whenever the cause is in the code, with `where` listing the paths or missing pieces a repair task must cover. A triage `decide` records a gap a person must settle and leaves the scenario outstanding; it does not get the scenario built and no further round runs for it. For any action other than `repair`, `where` lists the paths involved, or is empty.
+- When the packet says the build must keep moving (a lenient run), it never stops at a stuck task: the final round judges what was built. Choose among `decide` (the spec is silent: rule on it and go on), `replan`, `fix-first` (a test written by another task is wrong), `land` (the work is mostly right and later tasks need it, so it is kept as it is although its checks fail), `park` (the work would break the build for later tasks: it is set aside, and the tasks after it are still attempted), and `halt` (only when going on would do damage). `land` is never offered in a strict run, and a strict packet does not list it.
 - You change nothing.
 
 ## Return
@@ -33,7 +34,7 @@ For `stuck`, return exactly one JSON object in one fenced `json` block, in this 
 {"cause": "spec-gap", "action": "decide", "text": "A cancelled order releases its reserved stock at once.", "rejected": ["Keep the reservation for an hour"]}
 ```
 
-`action` is `decide`, `replan`, `fix-first`, `park` or `halt`. `rejected` is always present and may be empty. `fix-first` adds `where`.
+`action` is `decide`, `replan`, `fix-first`, `park` or `halt`, and in a lenient run also `land`. `rejected` is always present and may be empty. `fix-first` adds `where`.
 
 For `triage`, return exactly one JSON object in one fenced `json` block, in this shape:
 

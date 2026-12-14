@@ -74,7 +74,7 @@ per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protecte
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
 run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
 else the branch checked out when the run started), and optionally
-`models`, `plan`, `review` and `context`. This repository's own profile is at
+`models`, `plan`, `review`, `build`, `verify` and `context`. This repository's own profile is at
 [`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
 `~/.factory` (or `$FACTORY_HOME`).
 
@@ -95,7 +95,8 @@ check's log. Unless the checker has a judge (see below), nothing in Factory answ
 resumes the run afterwards: a person rules, and re-runs the check or starts a new run. A red-first
 test that exits 76 before its build exists fails the task, because a question is not a red test.
 
-Each task lists the paths it may change (`touches`), and a change outside them fails the attempt.
+Each task lists the paths it may change (`touches`), and in a strict run (see Build mode below) a
+change outside them fails the attempt.
 When the plan gave a task the wrong paths, the worker says which ones it needs, the decider
 confirms it (`replan`), and the planner corrects that one task: only its `touches` and `after`
 may change, under the same validation as the first plan. A task gets `limits.replans`
@@ -208,6 +209,29 @@ to format 2 and later; the sketch requirement for `ui` surfaces applies to forma
   close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
   while any gap is open.
 
+#### Two kinds of gap
+
+A reviewer marks each gap with an `impact`. An `owner` gap changes what a user sees or pays, what
+data is kept or deleted, what is in or out of scope, a promise to another system or team, or
+something costly to undo; the owner is asked. A `detail` gap is a default a competent builder
+would pick without asking (internal naming, an edge case with one sensible answer, how strongly a
+test proves something); a detail gap cannot block. A gap with no `impact`, including any recorded
+before the field existed and any made from a source document's open questions, counts as `owner`.
+
+`factory gap settle --run <run>` closes every open detail gap with its own default, marks it
+`settled: true` and gives the reason `settled without asking: <default>`. It prints `settled`,
+`left_open` (a detail gap with an empty default stays open) and `owner_open`, and is safe to run
+twice. The spec agent writes each settled default into the spec, then asks the owner only the
+`owner_open` gaps.
+
+The approval page has one "Decisions" section near the top: "Waiting on you (N)" (owner gaps
+first, tagged "your decision"; open detail gaps muted underneath), then "Decided with you (N)",
+the other closed gaps and how each closed, open on the page, then one line linking to the
+settled gaps. "Settled for you (N)" stays in the Reference part, a folded list grouped by
+requirement, scenario and design section under one sentence saying how many were settled. When a
+spec needed more than 10 owner decisions the Decisions section opens with one advisory line;
+that never blocks the lock.
+
 ### Starting from a document
 
 `factory init --from <file or folder>` starts a run from any text document: a PRD, a design doc, a ticket or meeting notes. Nothing is turned away for its format, because the spec agent reads it, tells the owner what it answers and what is missing, and asks for the rest. The run keeps a frozen copy as `source.md`, so later edits to the original change nothing; other documents and mock files in a folder are kept in `source-files/`. A document written by the `prd` skill adds more: each row of its open questions becomes an open gap that `factory lock` refuses to pass, and the spec agent writes `prd-trace.json`, which says for each behaviour which spec requirements it became or why it was left out. The approval page then shows the trace in a "From the PRD" section. `source.md` and `prd-trace.json` are locked with the spec.
@@ -262,6 +286,62 @@ Two cautions for the author of a profile. Protect the files the judge reads as i
 them under `protected.paths`): a worker could otherwise edit what it is judged against. And make
 the judge command exit 76 when it cannot use the answers, so that an unusable answer goes to a
 person and is not counted against the worker.
+
+### Build mode and the end score
+
+`build.mode` in the profile is `"lenient"` (the default) or `"strict"`; any other value is a profile
+error. `factory start` writes the mode into `run.json` once, from the run's frozen profile, and a
+resume never changes it. A run whose `run.json` has no mode started before the setting existed and
+is strict. A strict run behaves as described in the rest of this file. A lenient run keeps going and
+is judged at the end:
+
+- `touches` is a guide. A file outside it does not fail the audit; the audit lists it as `outside`
+  (with `outside_ok: true`), the commit includes it, and `done.json` records it. One exception: a
+  file that is in the `touches` of an approved `check` task and not in the task's own is listed as
+  `owned_tests` and fails the audit, so a build cannot loosen its own tests. The route for that case
+  is the decider's `fix-first`. Protected paths, the lock, hidden index entries, a moved head and
+  tampering fail the audit as in a strict run. The worker packet says all this, and asks the worker
+  to name each outside file in its report with one line on why.
+- A red-first test that passes before its build is a note, not a failure.
+- Work whose checks pass and whose audit is clean always lands. When the review asks for changes
+  and no rung is left, `factory commit <task> --with-findings` commits it with the review's
+  findings kept in `done.json`. A review that asks a question still goes to the decider. When the
+  decision allowance, the path corrections or the planner's correction run out, a task whose checks
+  pass is landed with the reason as a note; one whose checks fail is parked.
+- The decider has one more action, `land`: keep the task's work as it is although its checks fail,
+  so later tasks can build on it (`factory commit <task> --land --reason <text>`, which writes
+  `landed: { reason, failing }`). It needs a clean audit and falls back to `park` without one. It
+  is refused in a strict run. No passing evidence is written for a scenario that failed; the final
+  round judges it.
+- `park` sets only that task's work aside (its patch is saved and the retry after a repair still
+  works). The tasks after it are still attempted, and their worker packet says which task was set
+  aside and why. A task whose `after` names a task that waits for a fix that has not landed waits
+  too.
+- `limits.decisions` defaults to no limit; a number in the profile is still enforced. A strict run
+  keeps the default 3.
+- A command that cannot start is caught at the lock: each scenario's command and each standing
+  check's command is parsed (never run) with `sh -n`, and a command that does not parse is a
+  `check-command-syntax` finding.
+
+At the end every run computes a score over the scenarios: `passed` is the scenarios whose evidence
+the gate counts, and it is met when `passed / total` is at least `verify.pass_mark` (a number above 0
+and at most 1; 0.9 by default; with no scenarios it is met). The end state is still **verified**,
+**needs-human** or **blocked**. In a lenient run the score is the first line of `outstanding.md` and
+of the pull request body ("151 of 159 scenarios pass (95%), above the 90% pass mark."), and rulings
+made during the run no longer stop **verified**: **verified** needs nothing outstanding, nothing
+parked and no halt. The rulings, landed tasks, review findings kept, files outside the plan and
+tests that passed before the build are listed as notes, one line each and grouped by kind, under
+"Notes from the run" in the pull request body. `factory status` prints the score once a final round
+has run, and the counts of notes by kind.
+
+When a lenient run ends or halts, `factory next` (with its `done` or `open_pr` action) and
+`factory status` return `summary`, plain sentences in this order: the end state in words, the score,
+the notes by kind, then each outstanding item as one line (at most 12, then "and N more"), and
+`ask`, one question with a recommended answer when the run needs a person, or null. `/factory-run`
+relays them as they are.
+
+What still stops a lenient run: a broken environment (blocked checks), tampering, a protected path,
+a changed locked file, and a `halt` by the decider.
 
 ### When tasks are reviewed
 

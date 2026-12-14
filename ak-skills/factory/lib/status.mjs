@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadRun } from './runs.mjs';
+import { loadRun, isLenient } from './runs.mjs';
+import { computeGate, buildSummary, scoreSentence, notesCounts, NOTE_PLURAL_FOR } from './gate.mjs';
 import { verifyLock } from './lock.mjs';
 import { readJson } from './fsx.mjs';
 import { loadTasks, hasValidatedPlan } from './tasks.mjs';
@@ -32,7 +33,18 @@ export function statusInfo(runDir) {
   const locked = existsSync(join(runDir, 'lock.json'));
   let lockError = null;
   if (locked) { try { lockChanged = verifyLock(runDir).changed; } catch (e) { lockError = oneLine(e.message); } }
+  // A lenient run reports its score once a final round has run, the notes it holds, and the
+  // plain-words summary a person is handed at the end.
+  let lenientPart = {};
+  if (isLenient(run) && hasValidatedPlan(runDir) && existsSync(join(runDir, 'lock.json'))) {
+    try {
+      const g = computeGate(runDir);
+      const rounds = existsSync(join(runDir, 'final')) && readdirSync(join(runDir, 'final')).some((f) => /^round-\d+\.json$/.test(f));
+      lenientPart = { score: rounds ? g.score : null, notes: notesCounts(g.notes), ...(buildSummary(runDir) ?? {}) };
+    } catch (e) { lenientPart = { summary_error: oneLine(e.message) }; }
+  }
   return {
+    ...lenientPart,
     run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
     in_progress: inProgress, parked, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError, base_moved: run.base_moved ?? null,
   };
@@ -43,6 +55,8 @@ export function statusText(runDir) {
   const lines = [`run ${s.run_id}`, `stage: ${s.stage}${s.end_state ? ` (${s.end_state})` : ''}`];
   lines.push(`tasks: ${s.total_tasks} total, ${s.tasks.approved} approved, ${s.tasks.parked} parked, ${s.tasks.pending} pending`);
   for (const p of s.parked) lines.push(`parked: ${p.task}, ${p.retried ? `retried ${p.retried === 1 ? 'once' : `${p.retried} times`}` : 'not retried'}${p.shown ? ` (${oneLine(p.shown, 160)})` : ''}`);
+  if (s.score) lines.push(`score: ${scoreSentence(s.score)}`);
+  if (s.notes?.length) lines.push(`notes: ${s.notes.map(NOTE_PLURAL_FOR).join(', ')}`);
   if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
   if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
   if (s.last_halt) lines.push(`last halt: ${s.last_halt.reason}${s.last_halt.detail == null ? '' : ` (${oneLine(s.last_halt.detail)})`}, before --resume`);

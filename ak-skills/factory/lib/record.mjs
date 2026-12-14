@@ -1,10 +1,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.mjs';
-import { loadRun, approvedHead } from './runs.mjs';
+import { loadRun, approvedHead, isLenient } from './runs.mjs';
 import { FINAL_REVIEW } from './gate.mjs';
 import { checkTaskId, loadTasks, normalizeTouch, pathsOverlap } from './tasks.mjs';
-import { addGaps } from './spec.mjs';
+import { addGaps, GAP_IMPACTS } from './spec.mjs';
 import { answersPathOf, openJudgment } from './check.mjs';
 import { loadRunProfile } from './profile.mjs';
 
@@ -41,7 +41,7 @@ const REVIEW_VERDICTS = ['approve', 'request-changes', 'open-question'];
 const CAUSES = ['code', 'check', 'environment', 'spec-gap'];
 // A stuck task has one cause triage does not: the plan gave it the wrong paths.
 const DECISION_CAUSES = [...CAUSES, 'plan'];
-const DECISION_ACTIONS = ['decide', 'replan', 'fix-first', 'park', 'halt'];
+const DECISION_ACTIONS = ['decide', 'replan', 'fix-first', 'land', 'park', 'halt'];
 const TRIAGE_ACTIONS = ['repair', 'decide', 'park', 'halt'];
 const PLANNER_STATUS = ['done', 'needs-input'];
 const PLANNER_MODES = ['design', 'tasks', 'repair'];
@@ -71,9 +71,14 @@ function validateReview(r) {
   if (r.question !== undefined && r.question !== null && typeof r.question !== 'string') throw new Error('question must be a string or null');
 }
 
-function validateDecision(r, task) {
+function validateDecision(r, task, lenient) {
   oneOf('cause', r.cause, DECISION_CAUSES);
   oneOf('action', r.action, DECISION_ACTIONS);
+  // `land` keeps work whose checks fail so later tasks can build on it; only a lenient run does.
+  if (r.action === 'land') {
+    if (!lenient) throw new Error('action land is only for lenient runs; this run is strict, so choose park, fix-first, replan, decide or halt');
+    if (r.cause === 'plan') throw new Error('action land does not go with cause plan; use replan, park or halt');
+  }
   // `replan` corrects the plan and nothing else does; any other pairing is a mistake in the reply.
   if (r.action === 'replan' && r.cause !== 'plan') throw new Error('action replan goes only with cause plan');
   if (r.cause === 'plan' && r.action === 'decide') throw new Error('cause plan takes replan, park or halt; decide is for a spec-gap');
@@ -112,6 +117,11 @@ function validateGaps(r) {
     if (g.about !== undefined && g.about !== null && typeof g.about !== 'string') throw new Error(`gaps[${i}].about must be a string`);
     if (g.default !== undefined && typeof g.default !== 'string') throw new Error(`gaps[${i}].default must be a string`);
     if (g.blocks !== undefined && typeof g.blocks !== 'boolean') throw new Error(`gaps[${i}].blocks must be true or false`);
+    if (g.impact !== undefined) {
+      oneOf(`gaps[${i}].impact`, g.impact, GAP_IMPACTS);
+      // `blocks` is counted as true when it is left out, so only an explicit false can go with detail.
+      if (g.impact === 'detail' && g.blocks !== false) throw new Error(`gaps[${i}]: a blocking gap cannot have impact detail; a blocking gap is the owner's (set blocks to false, or impact to owner)`);
+    }
   });
 }
 
@@ -166,7 +176,7 @@ export function recordResult(runDir, kind, opts, text) {
   }
   if (kind === 'decision') {
     requireTask(runDir, opts.task);
-    validateDecision(result, loadTasks(runDir).tasks.find((t) => t.id === opts.task));
+    validateDecision(result, loadTasks(runDir).tasks.find((t) => t.id === opts.task), isLenient(loadRun(runDir)));
     const dir = join(runDir, 'tasks', opts.task);
     const j = (existsSync(dir) ? readdirSync(dir).filter((f) => /^decision-\d+\.json$/.test(f)).length : 0) + 1;
     const file = join(dir, `decision-${j}.json`);

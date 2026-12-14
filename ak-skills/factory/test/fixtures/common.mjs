@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { BASE_PROFILE, task } from '../helpers.mjs';
+import { BASE_PROFILE, LENIENT_PROFILE, task } from '../helpers.mjs';
 
 // Pieces shared by the whole-run fixtures. Everything here is invented content.
 
@@ -12,6 +12,15 @@ export const profile = (over = {}) => ({
   pull_request: 'echo pr {branch} {base} {title} {body} {draft_flag}',
   ...over,
 });
+
+// The same profile for a lenient run, and a strict twin of it, for fixtures that run both ways.
+export const lenientProfile = (over = {}) => ({
+  ...LENIENT_PROFILE,
+  standing: [],
+  pull_request: 'echo pr {branch} {base} {title} {body} {draft_flag}',
+  ...over,
+});
+export const strictProfile = (over = {}) => profile(over);
 
 export const SPEC = `# Spec
 

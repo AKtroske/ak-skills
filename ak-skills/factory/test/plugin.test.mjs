@@ -117,7 +117,7 @@ test('each agent body is at most 60 lines and names its return shape', () => {
   const g = blocks['spec-reviewer'][0];
   assert.deepEqual(keys(g), ['gaps']);
   for (const gap of g.gaps) {
-    assert.deepEqual(keys(gap), ['about', 'blocks', 'default', 'missing']);
+    assert.deepEqual(keys(gap), ['about', 'blocks', 'default', 'impact', 'missing']);
     assert.match(gap.about, /^[RSA]-\d+$/);
   }
   recordable('gaps', ['--perspective', 'experience'], g);
@@ -307,13 +307,13 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.6.0', () => {
+test('plugin.json and marketplace.json agree on version 1.7.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.6.0');
-  assert.equal(market.metadata.version, '1.6.0');
-  assert.equal(entry.version, '1.6.0');
+  assert.equal(plugin.version, '1.7.0');
+  assert.equal(market.metadata.version, '1.7.0');
+  assert.equal(entry.version, '1.7.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);
@@ -399,4 +399,11 @@ test('the planner and reviewer agents ask for the two-layer design and for where
   assert.match(planner, /`flow` diagram/);
   assert.match(planner, /`sequence` diagram/);
   assert.match(readFileSync(join(AGENTS_DIR, 'spec-reviewer.md'), 'utf8'), /Goes in: acceptance bullet/);
+});
+
+test('factory-run relays the summary as it is and asks only the ask question', () => {
+  const { body } = readSkill('factory-run');
+  assert.match(body, /relay it as it is/);
+  assert.match(body, /ask only its `ask` question/);
+  assert.match(body, /no task id without its title/);
 });
