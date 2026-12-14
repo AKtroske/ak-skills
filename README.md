@@ -208,6 +208,29 @@ to format 2 and later; the sketch requirement for `ui` surfaces applies to forma
   close` closes it (`--by default`, `spec-changed` or `out-of-scope`), and `factory lock` refuses
   while any gap is open.
 
+#### Two kinds of gap
+
+A reviewer marks each gap with an `impact`. An `owner` gap changes what a user sees or pays, what
+data is kept or deleted, what is in or out of scope, a promise to another system or team, or
+something costly to undo; the owner is asked. A `detail` gap is a default a competent builder
+would pick without asking (internal naming, an edge case with one sensible answer, how strongly a
+test proves something); a detail gap cannot block. A gap with no `impact`, including any recorded
+before the field existed and any made from a source document's open questions, counts as `owner`.
+
+`factory gap settle --run <run>` closes every open detail gap with its own default, marks it
+`settled: true` and gives the reason `settled without asking: <default>`. It prints `settled`,
+`left_open` (a detail gap with an empty default stays open) and `owner_open`, and is safe to run
+twice. The spec agent writes each settled default into the spec, then asks the owner only the
+`owner_open` gaps.
+
+The approval page has one "Decisions" section near the top: "Waiting on you (N)" (owner gaps
+first, tagged "your decision"; open detail gaps muted underneath), then "Decided with you (N)",
+the other closed gaps and how each closed, open on the page, then one line linking to the
+settled gaps. "Settled for you (N)" stays in the Reference part, a folded list grouped by
+requirement, scenario and design section under one sentence saying how many were settled. When a
+spec needed more than 10 owner decisions the Decisions section opens with one advisory line;
+that never blocks the lock.
+
 ### Starting from a document
 
 `factory init --from <file or folder>` starts a run from any text document: a PRD, a design doc, a ticket or meeting notes. Nothing is turned away for its format, because the spec agent reads it, tells the owner what it answers and what is missing, and asks for the rest. The run keeps a frozen copy as `source.md`, so later edits to the original change nothing; other documents and mock files in a folder are kept in `source-files/`. A document written by the `prd` skill adds more: each row of its open questions becomes an open gap that `factory lock` refuses to pass, and the spec agent writes `prd-trace.json`, which says for each behaviour which spec requirements it became or why it was left out. The approval page then shows the trace in a "From the PRD" section. `source.md` and `prd-trace.json` are locked with the spec.

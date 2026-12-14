@@ -117,7 +117,7 @@ test('each agent body is at most 60 lines and names its return shape', () => {
   const g = blocks['spec-reviewer'][0];
   assert.deepEqual(keys(g), ['gaps']);
   for (const gap of g.gaps) {
-    assert.deepEqual(keys(gap), ['about', 'blocks', 'default', 'missing']);
+    assert.deepEqual(keys(gap), ['about', 'blocks', 'default', 'impact', 'missing']);
     assert.match(gap.about, /^[RSA]-\d+$/);
   }
   recordable('gaps', ['--perspective', 'experience'], g);

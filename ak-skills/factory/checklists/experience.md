@@ -18,5 +18,9 @@
 ## Return shape
 
 ```json
-{"gaps": [{"about": "S-1", "missing": "One sentence on what the spec does not say.", "default": "The answer to take if nobody replies.", "blocks": false}]}
+{"gaps": [{"about": "S-1", "missing": "One sentence on what the spec does not say.", "default": "The answer to take if nobody replies.", "blocks": false, "impact": "detail"}]}
 ```
+
+## Impact
+
+Set `impact` on each gap as the reviewer rules say. Wording a user reads and states a user sees are `owner` only when no existing pattern in the product decides them; otherwise they are `detail`.

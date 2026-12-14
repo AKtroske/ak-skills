@@ -47,7 +47,7 @@ test('sections come in the brief order', () => {
   assert.ok(at.every((n) => n > 0), JSON.stringify(at));
   assert.deepEqual([...at].sort((a, b) => a - b), at);
   const ref = block(html, 'reference');
-  const refOrder = ['id="design"', 'id="assumptions"', 'id="gaps"', 'id="tasks"', 'id="decisions"'].map((o) => ref.indexOf(o));
+  const refOrder = ['id="design"', 'id="settled-for-you"', 'id="tasks"', 'id="decisions"'].map((o) => ref.indexOf(o));
   assert.ok(refOrder.every((n) => n > 0));
   assert.deepEqual([...refOrder].sort((a, b) => a - b), refOrder);
 });
@@ -56,22 +56,51 @@ test('decisions block: blocking first and marked, with the default; counts line 
   const html = page(writeRun({ spec: SPEC, scenarios: [sc({ covers: ['R-1'] })], gaps: [
     gap({ id: 'G-1', missing: 'soft one', default: 'soft default' }),
     gap({ id: 'G-2', missing: 'hard one', default: 'hard default', blocks: true }),
-    gap({ id: 'G-3', state: 'closed', closed_by: 'default' }),
+    gap({ id: 'G-3', state: 'closed', closed_by: 'default', impact: 'detail', settled: true }),
   ] }));
   const b = block(html, 'needs-you');
   assert.ok(b.indexOf('G-2') < b.indexOf('G-1'));
   assert.equal(count(b, /blocks approval/g), 1);
   assert.match(b, /Proposed default: hard default/);
   assert.match(b, /Proposed default: soft default/);
-  assert.match(b, /<a href="#requirements">2 requirements<\/a> · <a href="#glance">1 scenario<\/a> · <a href="#assumptions">1 settled assumption<\/a>/);
+  assert.match(b, /<a href="#requirements">2 requirements<\/a> · <a href="#glance">1 scenario<\/a><\/p><\/section>/);
+  assert.doesNotMatch(b, /settled for you/);
+  assert.match(b, /<strong class="k">G-2<\/strong>/);
 });
 
-test('decisions block with no open gaps says nothing is waiting', () => {
-  for (const gaps of [undefined, [], [gap({ state: 'closed', closed_by: 'default' })]]) {
-    const b = block(page(writeRun({ spec: SPEC, gaps })), 'needs-you');
-    assert.match(b, /Nothing is waiting on you\./);
-    assert.doesNotMatch(b, /blocks approval/);
+test('decisions block: nothing waiting says so when something was decided, and one line when nothing was', () => {
+  const decided = gap({ state: 'closed', closed_by: 'default' });
+  const b = block(page(writeRun({ spec: SPEC, gaps: [decided] })), 'needs-you');
+  assert.match(b, /Waiting on you \(0\)/);
+  assert.match(b, /Nothing is waiting on you\./);
+  assert.match(b, /Decided with you \(1\)/);
+  assert.doesNotMatch(b, /blocks approval|no decisions from you/);
+  for (const gaps of [undefined, []]) {
+    const e = block(page(writeRun({ spec: SPEC, gaps })), 'needs-you');
+    assert.match(e, /<h2>Decisions<\/h2>/);
+    assert.match(e, /This spec needed no decisions from you\./);
+    assert.doesNotMatch(e, /Waiting on you|Decided with you/);
   }
+});
+
+test('Decided with you comes before the first requirement and Settled for you after the last', () => {
+  const html = page(writeRun({ spec: SPEC, scenarios: [sc({ covers: ['R-1'] })], gaps: [
+    gap({ id: 'G-1', state: 'closed', closed_by: 'default' }),
+    gap({ id: 'G-2', state: 'closed', closed_by: 'default', impact: 'detail', settled: true }),
+  ] }));
+  const decidedAt = html.indexOf('Decided with you (1)');
+  const firstReq = html.indexOf('id="R-1"');
+  const lastReq = html.lastIndexOf('id="R-2"');
+  const settledAt = html.indexOf('Settled for you (1)');
+  assert.ok(decidedAt > 0 && decidedAt < firstReq, 'decided before the first requirement');
+  assert.ok(settledAt > lastReq, 'settled after the last requirement');
+  const b = block(html, 'needs-you');
+  assert.match(b, /<a href="#settled">1 smaller question was settled with its proposed default\.<\/a>/);
+  assert.ok(b.indexOf('Waiting on you') < b.indexOf('Decided with you'));
+  assert.equal(block(block(html, 'reference'), 'decided'), null);
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(ids.includes('decided') && ids.includes('settled'));
+  assert.deepEqual(ids.filter((x, i) => ids.indexOf(x) !== i && !/^A-\d+$/.test(x)), []);
 });
 
 test('the at-a-glance table links to cards and scenarios, with summary and empty summary', () => {
@@ -141,7 +170,7 @@ test('old format: no covers, free-form requirements, no Detail marker, gaps clos
   assert.match(o, /S-1/);
   assert.match(o, /S-2/);
   assert.match(block(html, 'R-1'), /A buyer can do it\./);
-  assert.match(block(html, 'assumptions'), /Settled assumptions \(1\)/);
+  assert.match(block(html, 'decided'), /Decided with you \(1\)/);
   assert.doesNotMatch(html, /status: locked/);
 });
 
@@ -167,11 +196,11 @@ test('design: sentences and files above the fold, full text inside; with and wit
   assert.doesNotMatch(o2, /lots of detail|detail only/);
 });
 
-test('settled assumptions are folded with a count; the folds are closed by default', () => {
+test('settled gaps are folded with a count; the folds are closed by default', () => {
   const html = page(sampleRun());
-  assert.match(block(html, 'assumptions'), /Settled assumptions \(1\)/);
+  assert.match(block(html, 'settled'), /Settled for you \(1\)/);
   assert.equal(count(html, /<details[^>]*\sopen/g), 0);
-  for (const id of ['assumptions', 'gaps', 'tasks', 'decisions', 'design-full', 'other-scenarios']) assert.match(html, new RegExp(`<details id="${id}">`), id);
+  for (const id of ['settled', 'tasks', 'decisions', 'design-full', 'other-scenarios']) assert.match(html, new RegExp(`<details id="${id}">`), id);
   assert.match(html, /@media print\{[^}]*details/);
 });
 
@@ -190,9 +219,9 @@ test('every details and section the sample page opens is closed', () => {
 test('navigation lists only the sections that exist', () => {
   const full = page(sampleRun());
   const nav = /<nav>(.*?)<\/nav>/.exec(full)[1];
-  for (const h of ['#needs-you', '#glance', '#requirements', '#other-scenarios', '#design', '#assumptions', '#gaps', '#tasks', '#decisions']) assert.ok(nav.includes(`href="${h}"`), h);
+  for (const h of ['#needs-you', '#glance', '#requirements', '#other-scenarios', '#design', '#settled', '#tasks', '#decisions']) assert.ok(nav.includes(`href="${h}"`), h);
   const bare = /<nav>(.*?)<\/nav>/.exec(page(writeRun({ spec: SPEC })))[1];
-  assert.doesNotMatch(bare, /#design|#tasks|#assumptions/);
+  assert.doesNotMatch(bare, /#design|#tasks|#decided|#settled/);
 });
 
 test('untrusted text is escaped in every new place', () => {
