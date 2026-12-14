@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { resolveCommand } from './check.mjs';
 import { readJson, writeJsonAtomic, proseComplete } from './fsx.mjs';
 import { specFormat } from './runs.mjs';
 import { checkerLevel } from './profile.mjs';
@@ -494,6 +496,36 @@ function runFormat(runDir) {
   return run ? specFormat(run) : 1;
 }
 
+// ---- A check command that cannot start ----
+
+// The shell's own complaint about `command`, found by parsing it with `sh -n` and never running
+// it; null when it parses, or when there is no `sh` to ask.
+function shellSyntaxError(command) {
+  const r = spawnSync('sh', ['-n', '-c', command], { encoding: 'utf8', timeout: 10000 });
+  if (r.error || r.status === null || r.status === 0) return null;
+  return String(r.stderr || `sh exited ${r.status}`).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+// A command that does not parse would fail every time it runs, for no reason the build can fix.
+// Each scenario's command is composed as a check run composes it, and so is each standing check's.
+function commandFindings(scenarios, profile) {
+  const findings = [];
+  const where = { worktree: '/factory-syntax-check/worktree', artifactsDir: '/factory-syntax-check/artifacts' };
+  const test = (kind, id, check) => {
+    const command = resolveCommand(profile, check, where);
+    if (command === null) return;
+    const problem = shellSyntaxError(command);
+    if (problem) findings.push({ code: 'check-command-syntax', id, message: `${kind} ${id}: the check command does not parse, so it could never run (${problem}). Command: ${command.replace(/\s+/g, ' ').slice(0, 200)}` });
+  };
+  for (const s of scenarios) {
+    if (s?.id && typeof s.check?.checker === 'string') test('scenario', s.id, { id: s.id, checker: s.check.checker, ref: s.check.ref });
+  }
+  for (const c of profile.standing ?? []) {
+    if (c?.id && typeof c.checker === 'string') test('standing check', c.id, { id: c.id, checker: c.checker, ref: c.ref });
+  }
+  return findings;
+}
+
 export function validateSpec(runDir, profile) {
   const findings = [];
   const scenarios = loadScenarios(runDir);
@@ -517,6 +549,8 @@ export function validateSpec(runDir, profile) {
   for (const [id, n] of seen) {
     if (n > 1) findings.push({ code: 'duplicate-id', id, message: `${id} appears ${n} times` });
   }
+  // A command that cannot parse is caught here, not after a whole build, in any build mode.
+  findings.push(...commandFindings(scenarios, profile));
   if (format >= 2) findings.push(...specFindings(runDir, scenarios), ...surfaceFindings(runDir, scenarios, format), ...prdFindings(runDir));
   const designPath = join(runDir, 'design.md');
   if (existsSync(designPath)) {

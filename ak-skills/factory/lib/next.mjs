@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
-import { loadRun, saveRun, approvedHead } from './runs.mjs';
+import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
+import { auditTask } from './audit.mjs';
 import { loadRunProfile } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
@@ -233,13 +234,44 @@ function parkAction(runDir, id, reason) {
   return execAction(factoryCmd(runDir, 'commit', id, '--park', '--reason', quote(oneLine(reason) || 'parked by the decider')));
 }
 
+// What a lenient run does with a task it would otherwise set aside, when it must not stop the
+// build: work whose latest checks pass on the tree in the worktree, with a clean audit, is kept
+// with the reason as a note. A review that asked for changes goes with it as findings. Anything
+// else is set aside. A strict run always sets it aside.
+function landOrPark(runDir, c, task, k, dir, reason) {
+  const text = oneLine(reason) || 'kept as it was';
+  if (!isLenient(loadRun(runDir))) return parkAction(runDir, task.id, text);
+  const checks = readJson(join(dir, `checks-${k}.json`));
+  if (!checks || verdictOf(checks) !== 'pass') return parkAction(runDir, task.id, text);
+  if (stale(loadRun(runDir), checks)) return execAction(factoryCmd(runDir, 'check', task.id, '--attempt', k), 'check');
+  if (!auditTask(runDir, task.id).ok) return parkAction(runDir, task.id, text);
+  // A review of this very tree that asked for changes keeps its findings with the work.
+  const saw = c.profile.review.tasks === 'final' ? null : readJson(join(dir, `review-${k}.json`));
+  if (saw?.verdict === 'request-changes' && saw.tree === checks.tree) {
+    return execAction(factoryCmd(runDir, 'commit', task.id, '--with-findings', '--reason', quote(text)));
+  }
+  return landAction(runDir, task, text);
+}
+
+const landAction = (runDir, task, reason) => execAction(factoryCmd(runDir, 'commit', task.id, '--land', '--reason', quote(oneLine(reason) || 'kept as it was')));
+
+// The `land` ruling: keep the work although its checks fail. It needs a clean audit, and a lenient run.
+function landDecision(runDir, c, task, dir, decision) {
+  const text = oneLine(decision.text) || 'landed by the decider';
+  if (!isLenient(loadRun(runDir)) || !auditTask(runDir, task.id).ok) return parkAction(runDir, task.id, text);
+  return landAction(runDir, task, text);
+}
+
 function actOnDecision(runDir, c, task, k, dir, decision) {
   if (decision.action === 'decide') {
-    if (decisionsUsed(runDir, c.tasks, decision.path) < c.profile.limits.decisions) {
+    const limit = c.profile.limits.decisions;
+    // No limit (null) in a lenient run unless the profile sets one.
+    if (limit == null || decisionsUsed(runDir, c.tasks, decision.path) < limit) {
       return workerAt(runDir, c, task, k + 1, c.profile.ladder.length);
     }
-    return parkAction(runDir, task.id, `decision allowance spent: ${decision.text}`);
+    return landOrPark(runDir, c, task, k, dir, `decision allowance spent: ${decision.text}`);
   }
+  if (decision.action === 'land') return landDecision(runDir, c, task, dir, decision);
   if (decision.action === 'replan') return replanAction(runDir, c, task, k, dir, decision);
   if (decision.action === 'fix-first') return fixFirstAction(runDir, c, task, dir, decision);
   if (decision.action === 'halt') return halt(runDir, 'decider', task.id);
@@ -253,11 +285,11 @@ function replanAction(runDir, c, task, k, dir, decision) {
   const j = Number(/decision-(\d+)\.json$/.exec(decision.path)[1]);
   const amend = readJson(join(dir, `amend-${j}.json`));
   if (amend) {
-    if (!amend.changed) return parkAction(runDir, task.id, `the planner made no path correction: ${decision.text}`);
+    if (!amend.changed) return landOrPark(runDir, c, task, k, dir, `the planner made no path correction: ${decision.text}`);
     return workerAt(runDir, c, task, k + 1, rungOfAttempt(dir, k, task), 'The plan for this task was corrected after the last attempt. Its `touches` in the Task section are the new ones.');
   }
   const replans = numbered(dir, /^decision-(\d+)\.json$/).filter(({ f }) => readJson(join(dir, f))?.action === 'replan').length;
-  if (replans > c.profile.limits.replans) return parkAction(runDir, task.id, `path corrections spent: ${decision.text}`);
+  if (replans > c.profile.limits.replans) return landOrPark(runDir, c, task, k, dir, `path corrections spent: ${decision.text}`);
   const ref = { task: task.id, decision: j };
   if (dispatchedFor(runDir, 'amend', ref) && draftDiffers(runDir)) return draftAction(runDir, c, 'amend', ref);
   return plannerAction(runDir, c, 'amend', null, ref);
@@ -343,10 +375,18 @@ function taskAction(runDir, c, task) {
     }
     if (review.verdict === 'open-question') return stuck();
   }
+  // Checks pass and the audit is clean, but the review asked for changes. A lenient run keeps the
+  // work when no rung is left (or on the retry of a revived task), with the findings as notes.
+  const keepFindings = () => {
+    if (!isLenient(loadRun(runDir)) || verdict !== 'pass' || c.profile.review.tasks === 'final') return null;
+    const saw = readJson(join(dir, `review-${k}.json`));
+    if (saw?.verdict !== 'request-changes' || saw.tree !== checks.tree) return null;
+    return stale(loadRun(runDir), checks) ? recheck() : execAction(factoryCmd(runDir, 'commit', task.id, '--with-findings'));
+  };
   // The attempt failed: its checks failed, or the review asked for changes.
-  if (retrying) return stuck();
+  if (retrying) return keepFindings() ?? stuck();
   const next = nextRung(dir, k, rung, top);
-  if (next === null) return deciderStuck(runDir, c, task, k);
+  if (next === null) return keepFindings() ?? deciderStuck(runDir, c, task, k);
   return workerAt(runDir, c, task, k + 1, next);
 }
 
@@ -546,7 +586,17 @@ function decide(runDir) {
   if (landed) return execAction(factoryCmd(runDir, 'commit', landed, '--unpark'));
   const pending = tasks.filter((t) => !doneOf(runDir, t.id));
   if (pending.length) {
-    const ready = pending.find((t) => (t.after ?? []).every((id) => doneOf(runDir, id)?.state === 'approved'));
+    // A lenient run goes on past a parked task: a task after it is still attempted. One exception:
+    // a task waiting for a fix that is still to come holds the tasks after it back, as they would
+    // otherwise be built on work that the fix is about to change.
+    const lenient = isLenient(run);
+    const open = (id) => {
+      const d = doneOf(runDir, id);
+      if (d?.state === 'approved') return true;
+      if (!lenient || d?.state !== 'parked') return false;
+      return !(d.waits_for && !doneOf(runDir, d.waits_for));
+    };
+    const ready = pending.find((t) => (t.after ?? []).every(open));
     if (ready) return taskAction(runDir, c, ready);
     return parkAction(runDir, pending[0].id, 'depends on parked task');
   }

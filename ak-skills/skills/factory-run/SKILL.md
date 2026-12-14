@@ -18,9 +18,9 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 5. When the agent returns and the action has a `reply_file`, write the agent's final message, unchanged, to `reply_file` with the Write tool.
 6. Run the `after` command.
 7. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
-8. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. Then stop.
+8. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. When the action has a `summary`, relay it as it is, one line each, then ask only its `ask` question when that is not null. Say no task id without its title, print no JSON, and show no command line unless the person has to run one. Then stop.
 9. If the `open_pr` command fails, show its error and the path in `body`, and stop.
-10. `done` or `refuse`: run `factory status --run <run-id>`, show its output and any `reason`, and stop.
+10. `done` or `refuse`: run `factory status --run <run-id>`, show its output and any `reason`, and stop. When the action or the status has a `summary`, relay it as in step 8 and ask only its `ask` question.
 
 ## When a command fails
 

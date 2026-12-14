@@ -6,7 +6,16 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 
 // `replans` is how many times the planner may correct one task's paths during the run.
 // `revivals` is how many times a parked task is retried after other work lands; 0 turns it off.
+// `decisions` is the number of `decide` rulings a run may make without its owner. Its default
+// depends on the build mode: 3 in strict mode, none (null, no limit) in lenient mode.
 const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
+
+// How a run builds. `lenient` keeps the build going and judges it at the end; `strict` stops
+// or sets work aside at the first sign of trouble. Lenient is the default.
+export const BUILD_MODES = ['lenient', 'strict'];
+export const DEFAULT_BUILD_MODE = 'lenient';
+// The share of scenarios that must pass for the end score to count as met.
+export const DEFAULT_PASS_MARK = 0.9;
 
 // When tasks are reviewed: `every` has the reviewer judge each attempt whose checks pass;
 // `final` commits such an attempt at once and has the reviewer judge the whole change once.
@@ -86,14 +95,15 @@ export function loadRunProfile(runDir, run) {
   const path = join(runDir, RUN_PROFILE);
   if (!existsSync(path)) throw new ProfileError(`the run's profile snapshot ${path} is missing`, []);
   if (sha256File(path) !== run.profile_digest) throw new ProfileError(`the run's profile snapshot ${path} does not match the profile_digest recorded at lock`, []);
-  return readProfileFile(path);
+  // A run that started without a recorded mode is strict; before it starts, the profile decides.
+  return readProfileFile(path, run.build_mode ?? (run.stage === 'locked' ? null : 'strict'));
 }
 
 export function loadProfile(repoRoot) {
   return readProfileFile(profilePath(repoRoot));
 }
 
-function readProfileFile(path) {
+function readProfileFile(path, forceMode = null) {
   if (!existsSync(path)) {
     throw new ProfileError(`no profile at ${path}; required sections: ${REQUIRED_SECTIONS.join(', ')}`, [...REQUIRED_SECTIONS]);
   }
@@ -124,10 +134,27 @@ function readProfileFile(path) {
   if (reviewTasks !== undefined && !REVIEW_TASKS.includes(reviewTasks)) {
     throw new ProfileError(`profile review.tasks must be ${REVIEW_TASKS.map((v) => JSON.stringify(v)).join(' or ')}; got ${JSON.stringify(reviewTasks)}`, []);
   }
+  if (raw.build !== undefined && (raw.build === null || typeof raw.build !== 'object' || Array.isArray(raw.build))) {
+    throw new ProfileError(`profile build must be an object such as { "mode": "lenient" }; modes are ${BUILD_MODES.map((v) => JSON.stringify(v)).join(' and ')}`, []);
+  }
+  const mode = raw.build?.mode;
+  if (mode !== undefined && !BUILD_MODES.includes(mode)) {
+    throw new ProfileError(`profile build.mode must be ${BUILD_MODES.map((v) => JSON.stringify(v)).join(' or ')}; got ${JSON.stringify(mode)}`, []);
+  }
+  if (raw.verify !== undefined && (raw.verify === null || typeof raw.verify !== 'object' || Array.isArray(raw.verify))) {
+    throw new ProfileError('profile verify must be an object such as { "pass_mark": 0.9 }', []);
+  }
+  const passMark = raw.verify?.pass_mark;
+  if (passMark !== undefined && !(typeof passMark === 'number' && Number.isFinite(passMark) && passMark > 0 && passMark <= 1)) {
+    throw new ProfileError(`profile verify.pass_mark must be a number greater than 0 and at most 1; got ${JSON.stringify(passMark)}`, []);
+  }
   const pullRequest = pullRequestOf(raw.pull_request);
+  const buildMode = forceMode ?? mode ?? DEFAULT_BUILD_MODE;
   return {
     ...raw,
-    limits: { ...DEFAULT_LIMITS, ...raw.limits },
+    build: { ...(raw.build || {}), mode: buildMode },
+    verify: { ...(raw.verify || {}), pass_mark: passMark ?? DEFAULT_PASS_MARK },
+    limits: { ...DEFAULT_LIMITS, decisions: buildMode === 'lenient' ? null : DEFAULT_LIMITS.decisions, ...raw.limits },
     models: { strong: 'opus', small: 'haiku', ...(raw.models || {}) },
     plan: { design: true, ...(raw.plan || {}) },
     review: { perspectives: [], tasks: 'every', ...(raw.review || {}) },

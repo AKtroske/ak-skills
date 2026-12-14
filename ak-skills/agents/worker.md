@@ -20,6 +20,7 @@ The path of a worker packet. It holds the task, the working tree, the cited spec
 - Before any edit, confirm with read-only git commands that the worktree exists, that its branch is the one named, and that the base commit is an ancestor of `HEAD`. If any of these is wrong, edit nothing, write a report whose `question` says what you found and whose `status` is `blocked`, and stop. `question` is the field that sends the task to the decider.
 - Work only in the worktree the packet names.
 - Change files only under the paths in `touches`. After you finish, the audit compares the tree with the approved commit and fails the attempt on any change outside `touches`, on a change to a path the repository protects, on a moved branch, or on hidden index flags, so a stray edit costs the whole attempt. That includes a file a formatter or a build step rewrites for you.
+- When the packet says `touches` is a guide (a lenient run), you may change a file outside `touches` that the task needs. Name each such file in `outside` in your report, with one line on why. You may still not edit a test another task wrote, and a protected path still fails the attempt.
 - When the task cannot be done without changing a file outside `touches`, do not change that file. Do what you can inside `touches`, then put the paths you need and the reason in `question` and set `status` to `blocked`. The planner can correct the task's paths; an edit outside them only fails the attempt.
 - In a `build` task, never edit a check or a test.
 - Never run `git commit`, `git checkout`, `git config`, `git reset`, `git stash` or `git push`, or any other command that moves the branch, changes the index or acts outside the worktree. The factory CLI commits approved work itself, and the guard refuses the commands the repository protects.
@@ -40,6 +41,7 @@ Write the report as JSON to the path in the packet's Report section, in this sha
 ```
 
 - `changed`: the paths you changed.
+- `outside` (lenient runs only): each file you changed outside `touches`, as `{"path": ..., "why": ...}`.
 - `could_not_do`: each part of the task you did not do, and why.
 - `context_missing`: each thing you had to look for that the packet should have given you.
 - `facts`: short statements later tasks need, such as a migration number taken, an exported name, a route or a flag key.

@@ -1,13 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
-import { loadRun, saveRun, approvedHead } from './runs.mjs';
+import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { loadRunProfile, PR_PLACEHOLDERS } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks } from './tasks.mjs';
 import { loadScenarios } from './spec.mjs';
 import { auditCtx, onBranchAt } from './git.mjs';
-import { execShell, questionText } from './check.mjs';
+import { execShell, questionText, OWNED_TESTS_WORDS } from './check.mjs';
 import { renderPage } from './render.mjs';
 
 const STOP_TIMEOUT_S = 120;
@@ -94,6 +94,139 @@ function finalReviewItems(runDir, head) {
   return [{ id: 'review', text: 'the whole-change review has not run at the head commit' }];
 }
 
+// ---- Notes, score and the hand-back ----
+
+// The kinds of note a lenient run returns, in the order they are shown, with their headings.
+export const NOTE_KINDS = [
+  ['decision', 'Rulings made without you'],
+  ['landed', 'Tasks kept as they were, with failing checks'],
+  ['findings', 'Review findings kept as notes'],
+  ['outside', 'Files changed outside the plan'],
+  ['early', 'Tests that passed before the build'],
+];
+const NOTE_PLURAL = { decision: ['ruling', 'rulings'], landed: ['landed task', 'landed tasks'], findings: ['review finding kept', 'review findings kept'], outside: ['file outside the plan', 'files outside the plan'], early: ['test that passed early', 'tests that passed early'] };
+
+// One line per decision in decisions.md: its id, what it was about and its first line.
+function decisionNotes(runDir) {
+  return decisionsOf(runDir).map((d) => {
+    const lines = d.split('\n');
+    const head = /^## (D-\d+) (.*)$/.exec(lines[0]);
+    const body = lines.slice(1).find((l) => l.trim()) ?? '';
+    return { kind: 'decision', id: head?.[1] ?? 'D', text: `${head ? `${head[1]} ${head[2]}` : 'decision'}: ${oneLine(body, 200)}` };
+  });
+}
+
+// What the tasks leave as notes in a lenient run: work kept as it was, review findings kept,
+// files changed outside the plan and red-first tests that passed before their build.
+function taskNotes(runDir, tasks) {
+  const out = [];
+  for (const t of tasks) {
+    const dir = join(runDir, 'tasks', t.id);
+    const done = readJson(join(dir, 'done.json'));
+    if (done?.state !== 'approved') continue;
+    const name = `${t.id} ${oneLine(t.title, 60)}`;
+    if (done.landed) {
+      const failing = Array.isArray(done.landed.failing) && done.landed.failing.length ? `; failing: ${done.landed.failing.join(', ')}` : '';
+      out.push({ kind: 'landed', id: t.id, text: `${name}: ${oneLine(done.landed.reason, 200)}${failing}` });
+    }
+    for (const f of Array.isArray(done.findings) ? done.findings : []) {
+      out.push({ kind: 'findings', id: t.id, text: `${name}: ${oneLine(f?.change, 200)}${f?.cites ? ` (${oneLine(f.cites, 40)})` : ''}` });
+    }
+    if (Array.isArray(done.outside) && done.outside.length) out.push({ kind: 'outside', id: t.id, text: `${name}: ${done.outside.map((p) => oneLine(p, 100)).join(', ')}` });
+    const latest = numbered(dir, /^checks-(\d+)\.json$/).at(-1);
+    const checks = latest ? readJson(join(dir, latest.f)) : null;
+    for (const r of checks?.results ?? []) {
+      if (r?.reason === 'passes-before-build') out.push({ kind: 'early', id: r.id, text: `${r.id} passed before its build existed (task ${name})` });
+    }
+  }
+  return out;
+}
+
+// The share of scenarios whose evidence counts, against the profile's pass mark.
+function scoreOf(evidence, passMark) {
+  const total = evidence.length;
+  const passed = evidence.filter((e) => e.counted).length;
+  const met = total === 0 || passed >= passMark * total - 1e-9;
+  return { passed, total, pass_mark: passMark, met };
+}
+
+export function scoreSentence(score) {
+  if (!score.total) return 'The spec has no scenarios to score.';
+  const pct = Math.round((score.passed / score.total) * 100);
+  const mark = Math.round(score.pass_mark * 100);
+  const base = `${score.passed} of ${score.total} scenarios pass (${pct}%)`;
+  if (!score.met) return `${base}, below the ${mark}% pass mark: this needs a person before review.`;
+  return `${base}, ${pct === mark ? 'at' : 'above'} the ${mark}% pass mark.`;
+}
+
+export function notesCounts(notes) {
+  return NOTE_KINDS.map(([kind]) => ({ kind, count: notes.filter((n) => n.kind === kind).length })).filter((c) => c.count);
+}
+
+export const NOTE_PLURAL_FOR = ({ kind, count }) => `${count} ${NOTE_PLURAL[kind][count === 1 ? 0 : 1]}`;
+const countWords = NOTE_PLURAL_FOR;
+
+function notesSection(notes) {
+  const out = ['## Notes from the run', ''];
+  for (const [kind, heading] of NOTE_KINDS) {
+    const mine = notes.filter((n) => n.kind === kind);
+    if (!mine.length) continue;
+    out.push(`### ${heading}`, '', ...mine.map((n) => `- ${oneLine(n.text, 300)}`), '');
+  }
+  return out;
+}
+
+const MAX_SUMMARY_ITEMS = 12;
+
+// Short words for why an outstanding item is outstanding.
+function causeOf(o, title) {
+  let text = oneLine(String(o.text ?? '').split('\n')[0], 110);
+  if (title && text.startsWith(`${title}: `)) text = text.slice(title.length + 2);
+  const byKind = { halt: 'the run was stopped', lock: 'locked files changed', branch: 'the branch moved', task: 'not finished', final: 'the final checks have not run' };
+  return text || byKind[o.kind] || o.kind;
+}
+
+// What a person is told when a run ends or halts, and the one question to ask, in plain
+// sentences. One function, so `next` and `status` cannot drift apart. A strict run has none.
+export function buildSummary(runDir) {
+  const run = loadRun(runDir);
+  if (!isLenient(run)) return null;
+  const g = computeGate(runDir);
+  const ended = run.end_state ?? null;
+  const halted = run.halt ?? null;
+  const finished = ended || halted;
+  const state = ended ?? g.state;
+  const lines = [];
+  const why = halted ? ` (${oneLine(halted.detail == null ? halted.reason : `${halted.reason}: ${halted.detail}`, 120)})` : '';
+  if (!finished) lines.push('The run is still going.');
+  else if (state === 'verified') lines.push('The run finished and is verified: every scenario passes and nothing is outstanding.');
+  else if (state === 'blocked') lines.push(`The run is blocked: no work could be approved, or the environment is broken${why}.`);
+  else lines.push(`The run finished and needs a person${halted ? `: it was stopped early${why}` : ''}. It built what it could, and some items are left.`);
+  const rounds = numbered(join(runDir, 'final'), /^round-(\d+)\.json$/).length;
+  if (rounds || finished) lines.push(scoreSentence(g.score));
+  const counts = notesCounts(g.notes);
+  lines.push(counts.length ? `Notes from the run: ${counts.map(countWords).join(', ')}.` : 'There are no notes from the run.');
+  if (finished) {
+    const titles = new Map([...loadTasks(runDir).tasks.map((t) => [t.id, t.title]), ...g.evidence.map((e) => [e.scenario, e.title])]);
+    const items = g.outstanding.map((o) => {
+      const title = titles.get(o.id) ?? '';
+      return `${o.id ? `${o.id} ` : ''}${title ? `"${oneLine(title, 70)}" ` : ''}${o.id || title ? '- ' : ''}${causeOf(o, title)}`.trim();
+    });
+    lines.push(...items.slice(0, MAX_SUMMARY_ITEMS));
+    if (items.length > MAX_SUMMARY_ITEMS) lines.push(`and ${items.length - MAX_SUMMARY_ITEMS} more`);
+  }
+  let ask = null;
+  if (finished && state !== 'verified') {
+    if (state === 'blocked' || halted) {
+      ask = `Shall I resume the run once the cause is fixed? I recommend yes: fix the cause first${halted ? ` (${oneLine(halted.reason, 60)})` : ''}, and the run carries on where it stopped.`;
+    } else {
+      const n = g.outstanding.length;
+      ask = `Shall I fix the ${n === 1 ? 'outstanding item' : `${n} outstanding items`} in a new run before you review the draft pull request? I recommend ${g.score.met ? 'no: the score is above the pass mark and the draft lists what is left' : 'yes: the score is below the pass mark'}.`;
+    }
+  }
+  return { summary: lines, ask };
+}
+
 export function computeGate(runDir) {
   const run = loadRun(runDir);
   const lock = lockState(runDir);
@@ -117,7 +250,7 @@ export function computeGate(runDir) {
       approved++;
       const latest = numbered(join(runDir, 'tasks', t.id), /^checks-(\d+)\.json$/).at(-1);
       const checks = latest ? readJson(join(runDir, 'tasks', t.id, latest.f)) : null;
-      if (checks?.audit && checks.audit.ok !== true) add('audit', t.id, `the audit failed on ${latest.f}`);
+      if (checks?.audit && checks.audit.ok !== true) add('audit', t.id, `the audit failed on ${latest.f}${checks.audit.owned_tests?.length ? `: ${OWNED_TESTS_WORDS}: ${checks.audit.owned_tests.join(', ')}` : ''}`);
     } else if (done?.state === 'parked') {
       parked++;
       const skipped = Array.isArray(done.skipped) && done.skipped.length ? `\nFiles that could not be deleted:\n${done.skipped.map((p) => `- ${oneLine(p, 200)}`).join('\n')}` : '';
@@ -164,12 +297,24 @@ export function computeGate(runDir) {
   const decisions = decisionsOf(runDir);
   const corrections = tasks.flatMap((t) => correctionsOf(runDir, t.id));
   const hr = run.halt?.reason;
+  const lenient = isLenient(run);
+  // A task kept with failing checks that no scenario's evidence will judge stays outstanding.
+  if (lenient) {
+    for (const t of tasks) {
+      const landed = state(t)?.landed;
+      const loose = (Array.isArray(landed?.failing) ? landed.failing : []).filter((id) => !scenarios.some((s) => s.id === id));
+      if (loose.length) add('landed', t.id, `kept as it was with failing checks: ${loose.join(', ')}`);
+    }
+  }
+  const notes = lenient ? [...decisionNotes(runDir), ...taskNotes(runDir, tasks)] : [];
+  const score = scoreOf(evidence, loadRunProfile(runDir, run).verify.pass_mark);
   let result;
   // A plan halt with approved work is handed to a person; with none there is nothing to hand over.
+  // In a lenient run a ruling made during the build does not stop `verified`; it is a note.
   if (hr === 'blocked' || approved === 0) result = 'blocked';
-  else if (outstanding.length === 0 && decisions.length === 0 && parked === 0 && !run.halt) result = 'verified';
+  else if (outstanding.length === 0 && (lenient || decisions.length === 0) && parked === 0 && !run.halt) result = 'verified';
   else result = 'needs-human';
-  return { state: result, evidence, decisions, corrections, outstanding, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
+  return { state: result, evidence, decisions, corrections, outstanding, notes, score, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
 }
 
 // ---- Files ----
@@ -178,15 +323,19 @@ function outstandingList(g) {
   return g.outstanding.map((o) => `- **${o.kind}** \`${oneLine(o.id, 80).replaceAll('`', "'")}\`\n${quoted(o.text).split('\n').map((l) => `  ${l}`).join('\n')}`).join('\n');
 }
 
-function outstandingMd(g) {
+function outstandingMd(g, lenient) {
   const body = g.outstanding.length ? outstandingList(g) : 'Nothing is outstanding.';
-  return `# Outstanding\n\nEnd state: **${g.state}**\n\n${body}\n`;
+  const score = lenient ? `${scoreSentence(g.score)}\n\n` : '';
+  return `# Outstanding\n\nEnd state: **${g.state}**\n\n${score}${body}\n`;
 }
 
-function prBody(g) {
+function prBody(g, lenient) {
   const out = [];
-  if (g.decisions.length) out.push('## Decisions made without you', '', ...g.decisions.flatMap((d) => [quoted(d), '']));
+  if (lenient) out.push(scoreSentence(g.score), '');
+  // In a lenient run the rulings are notes, one line each, with the other notes.
+  if (g.decisions.length && !lenient) out.push('## Decisions made without you', '', ...g.decisions.flatMap((d) => [quoted(d), '']));
   if (g.outstanding.length) out.push('## Outstanding', '', outstandingList(g), '');
+  if (lenient && g.notes.length) out.push(...notesSection(g.notes));
   if (g.corrections.length) {
     const code = (p) => `\`${oneLine(p, 200).replaceAll('`', "'")}\``;
     const line = (c) => [
@@ -214,7 +363,8 @@ function prTitle(runDir, run) {
 // gives the same answer.
 export function finishedAction(runDir) {
   const run = loadRun(runDir);
-  if (run.end_state === 'blocked') return { action: 'done', state: 'blocked' };
+  const hand = buildSummary(runDir) ?? {};
+  if (run.end_state === 'blocked') return { action: 'done', state: 'blocked', ...hand };
   const draft = run.end_state === 'needs-human';
   const body = join(runDir, 'pr-body.md');
   // One pass, so a value that contains `{body}` is never substituted again. Each placeholder is
@@ -224,7 +374,7 @@ export function finishedAction(runDir) {
   const filled = pr.command.replace(PR_PLACEHOLDERS, (_, k) => values[k]).trim();
   // The command runs in the run's worktree, whatever folder the caller is in.
   const command = run.worktree ? `cd ${shellQuote(run.worktree)} && ${filled}` : filled;
-  return { action: 'open_pr', draft, body, command };
+  return { action: 'open_pr', draft, body, command, ...hand };
 }
 
 function stopEnvironments(run, profile) {
@@ -243,8 +393,9 @@ export function writeGate(runDir, report = {}) {
   const run = loadRun(runDir);
   if (run.end_state) return finishedAction(runDir);
   const g = computeGate(runDir);
-  writeTextAtomic(join(runDir, 'outstanding.md'), outstandingMd(g));
-  if (g.state !== 'blocked') writeTextAtomic(join(runDir, 'pr-body.md'), prBody(g));
+  const lenient = isLenient(run);
+  writeTextAtomic(join(runDir, 'outstanding.md'), outstandingMd(g, lenient));
+  if (g.state !== 'blocked') writeTextAtomic(join(runDir, 'pr-body.md'), prBody(g, lenient));
   stopEnvironments(run, loadRunProfile(runDir, run));
   saveRun(runDir, { ...loadRun(runDir), end_state: g.state, stage: 'done' });
   try { renderPage(runDir); } catch (e) {
