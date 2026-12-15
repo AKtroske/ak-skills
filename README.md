@@ -73,8 +73,8 @@ Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` 
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
 run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
-else the branch checked out when the run started), and optionally
-`models`, `plan`, `review`, `build`, `verify` and `context`. This repository's own profile is at
+else the branch checked out when the run started), and optionally `models`, `plan`, `review`,
+`build`, `verify`, `start` and `context`. This repository's own profile is at
 [`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
 `~/.factory` (or `$FACTORY_HOME`).
 
@@ -163,6 +163,11 @@ A repository whose tests all run through one test runner can define a second che
 same command, for its end-to-end tests. A standing check with no `paths` runs only in the final
 round, never after a single task, so a command that runs the built product once on a fixture (a
 smoke run) belongs there.
+
+`"start"` is optional and gives the rung of the ladder a task of a role starts on, for example
+`"start": { "check": 2 }` to have the tasks that write tests begin on the second model. The roles
+are `build` and `check`, the default is 1 for both, and a rung outside the ladder is a profile
+error. It is a floor: the planner may start one task higher, never lower.
 
 ### The spec format
 

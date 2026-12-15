@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { auditTask } from './audit.mjs';
-import { loadRunProfile } from './profile.mjs';
+import { loadRunProfile, startRung } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
 import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, buildJudgePacket } from './packet.mjs';
@@ -320,8 +320,7 @@ function taskAction(runDir, c, task) {
   const top = c.profile.ladder.length;
   const k = highestPacket(dir);
   if (k === 0) {
-    const start = Number.isInteger(task.start) && task.start >= 1 ? Math.min(task.start, top) : 1;
-    return workerAt(runDir, c, task, 1, start);
+    return workerAt(runDir, c, task, 1, startRung(c.profile, task));
   }
   const rung = rungOfAttempt(dir, k, task);
   // A task brought back after something landed: no attempt has been made since, so the next one

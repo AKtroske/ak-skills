@@ -146,7 +146,8 @@ function setAsideBefore(runDir, task) {
 
 export function buildWorkerPacket(runDir, taskId, attempt, { rung, note } = {}) {
   const { run, profile, task } = context(runDir, taskId);
-  const n = rung ?? task.start ?? 1;
+  // Not capped: a start beyond the ladder is an error, as it always was.
+  const n = rung ?? Math.max(task.start ?? 1, profile.start?.[task.role ?? 'build'] ?? 1);
   const model = Number.isInteger(n) ? profile.ladder[n - 1] : undefined;
   if (!model) throw new Error(`rung ${n} is not on the ladder (${profile.ladder.join(', ')})`);
   const retry = attempt > 1;
@@ -479,6 +480,8 @@ const E2E_RULE = 'When an end-to-end checker\'s command runs a script or harness
 
 const CHECKS_RULE = 'A rule about the whole product belongs in the `checks` of the one task that completes it, not of every task: the final round checks every scenario anyway.';
 
+const START_RULE = '`start` is the rung of the model ladder a task begins on, counted from 1. Leave it at 1 unless a small model is likely to fail the task on its first try. The repository\'s profile may start a role higher, and `start` never lowers that.';
+
 // The tasks that are parked, for the planner of a repair round and the decider of a triage.
 // Reasons come from agents and are shown as data.
 function parkedSection(runDir) {
@@ -530,7 +533,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     parts.push(
       section('Read', bullets([at('spec.md'), ...design, at('scenarios.json')])),
       section('Write', `Write ${at('tasks.json')} in this shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
-      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}`),
+      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}\n\n${START_RULE}`),
     );
     const moved = run.base_moved?.grounded_changed ?? [];
     if (moved.length) {
@@ -597,7 +600,7 @@ export function buildPlannerPacket(runDir, mode, extra = {}) {
     parts.push(
       section('Read', bullets([at('spec.md'), ...design, at('scenarios.json'), at('tasks.json'), at(`final/triage-${round}.json`)])),
       section('Write', `Append tasks to ${at('tasks.json')} with \`repairs\` set to the scenario and \`round\` set to ${round}. Do not change existing tasks. Task shape:\n\n${fence(TASKS_SHAPE, 'json')}`),
-      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}`),
+      section('Rules', `${SIZE_RULE(profile.limits.files_per_task)}\n\n${CHECKS_FIRST}\n\n${CHECKS_RULE}\n\n${E2E_RULE}\n\n${START_RULE}`),
       parkedSection(runDir),
     );
   }
