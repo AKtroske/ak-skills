@@ -94,6 +94,9 @@ ends **needs-human**, and the pull request body shows the question with the last
 check's log. Unless the checker has a judge (see below), nothing in Factory answers the question or
 resumes the run afterwards: a person rules, and re-runs the check or starts a new run. A red-first
 test that exits 76 before its build exists fails the task, because a question is not a red test.
+For a task that writes a red-first test, the review packet shows the last lines each such test
+printed, so the reviewer can tell a test that fails because the behaviour is missing from one that
+fails on an import error or a typo.
 
 Each task lists the paths it may change (`touches`), and in a strict run (see Build mode below) a
 change outside them fails the attempt.
