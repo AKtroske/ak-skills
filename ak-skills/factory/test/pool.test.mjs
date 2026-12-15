@@ -1,7 +1,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { drive, cleanup } from './drive.mjs';
 import { factory, tmpRepo, BASE_PROFILE } from './helpers.mjs';
 import { poolFixture, doTask } from './fixtures/pool.mjs';
@@ -611,4 +613,96 @@ test('a file under one member\'s touches that another member reports changing is
   assert.match(json(taskFile(r, 'T-002', 'solo.json')).reason, /another task/);
   assert.equal(existsSync(taskFile(r, 'T-001', 'solo.json')), false);
   assert.equal(status(r), '');
+});
+
+// ---- Two real processes at the same time ----
+
+const CLI_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs');
+const PARALLEL_FILES = 40;
+
+// A worker as its own process. It writes its files one by one under its own folder and, before
+// each next file, waits for the other worker's file of the same number, so the two processes are
+// forced to write in the same window. It prints how many times it found the other's file while
+// it still had files to write, then writes its report.
+const PARALLEL_WORKER = `
+const { existsSync, mkdirSync, writeFileSync } = require('node:fs');
+const { join, dirname } = require('node:path');
+const [worktree, mine, other, count, reportPath] = process.argv.slice(1);
+const n = Number(count);
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+(async () => {
+  const changed = [];
+  let met = 0;
+  mkdirSync(join(worktree, mine), { recursive: true });
+  for (let i = 0; i < n; i++) {
+    const rel = mine + '/f-' + i + '.txt';
+    writeFileSync(join(worktree, rel), mine + ' ' + i + '\\n');
+    changed.push(rel);
+    const theirs = join(worktree, other, 'f-' + i + '.txt');
+    for (let tries = 0; tries < 2000 && !existsSync(theirs); tries++) await wait(5);
+    if (existsSync(theirs) && i < n - 1) met++;
+  }
+  mkdirSync(dirname(reportPath), { recursive: true });
+  writeFileSync(reportPath, JSON.stringify({ changed, could_not_do: [], context_missing: [], facts: [], question: null, status: 'done' }));
+  process.stdout.write(String(met));
+})();
+`;
+
+// Starts a process and resolves with its exit code and output when it ends.
+function start(args, opts) {
+  return new Promise((done, fail) => {
+    const child = spawn('node', args, opts);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', fail);
+    child.on('close', (code) => done({ code, stdout, stderr }));
+  });
+}
+
+test('two worker processes writing at the same moment are lifted apart file for file', async () => {
+  const fx = poolFixture();
+  const first = drive(fx, { killAfter: 3 });
+  assert.equal(label(first.actions.at(-1)), 'factory pool open');
+  const batch = JSON.parse(cli(first, ['next']).stdout.trim().split('\n').at(-1));
+  assert.deepEqual(batch.dispatches.map((d) => d.task), ['T-001', 'T-002']);
+  const folder = { 'T-001': 'test/a', 'T-002': 'test/b' };
+  const reportOf = (id) => taskFile(first, id, 'report-1.json');
+  // Both workers at once, as two agents started in one message are.
+  const [a, b] = await Promise.all([
+    start(['-e', PARALLEL_WORKER, first.worktree, folder['T-001'], folder['T-002'], String(PARALLEL_FILES), reportOf('T-001')], {}),
+    start(['-e', PARALLEL_WORKER, first.worktree, folder['T-002'], folder['T-001'], String(PARALLEL_FILES), reportOf('T-002')], {}),
+  ]);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(b.code, 0, b.stderr);
+  // Each found the other's files while it was still writing its own: the writes overlapped.
+  assert.equal(Number(a.stdout), PARALLEL_FILES - 1);
+  assert.equal(Number(b.stdout), PARALLEL_FILES - 1);
+  // Both `after` commands at once too: two marker files, and two lines in the one usage file.
+  const env = { ...process.env, FACTORY_HOME: first.home };
+  const returned = await Promise.all(['T-001', 'T-002'].map((id, i) => start(
+    [CLI_PATH, 'pool', 'returned', id, '--attempt', '1', '--tokens', String(1000 + i), '--run', first.runDir], { cwd: first.repo, env },
+  )));
+  for (const r of returned) assert.equal(r.code, 0, r.stderr);
+  for (const id of ['T-001', 'T-002']) assert.ok(existsSync(taskFile(first, id, 'returned-1.json')), id);
+  const usage = readFileSync(join(first.runDir, 'usage.jsonl'), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x));
+  assert.deepEqual(usage.map((u) => [u.task, u.tokens]).sort(), [['T-001', 1000], ['T-002', 1001]]);
+  // The barrier: each task's patch holds its own files, all of them, and none of the other's.
+  const settle = cli(first, ['pool', 'settle']);
+  assert.equal(settle.code, 0, settle.stderr);
+  assert.deepEqual(settle.json.strays, []);
+  assert.equal(status(first), '');
+  const filesIn = (id) => [...readFileSync(taskFile(first, id, 'held.patch'), 'utf8').matchAll(/^diff --git a\/(\S+) /gm)].map((m) => m[1]).sort();
+  const expected = (id) => Array.from({ length: PARALLEL_FILES }, (_, i) => `${folder[id]}/f-${i}.txt`).sort();
+  assert.deepEqual(filesIn('T-001'), expected('T-001'));
+  assert.deepEqual(filesIn('T-002'), expected('T-002'));
+  // The rest of the run: each task is checked and committed alone, with exactly its own files.
+  const r = drive(fx, { resume: first });
+  assert.equal(run(r).end_state, 'verified');
+  const by = commits(r);
+  assert.deepEqual([...by['T-001']].sort(), expected('T-001'));
+  assert.deepEqual([...by['T-002']].sort(), expected('T-002'));
+  assert.deepEqual(by['T-003'], ['a.txt']);
+  assert.deepEqual(by['T-004'], ['b.txt']);
 });
