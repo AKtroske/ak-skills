@@ -8,7 +8,7 @@
 export const OWNED_RUN_FILES = [
   'run.json', 'lock.json', 'actions.jsonl', 'log.jsonl', 'guard.log', 'plan-attempts.jsonl',
   'decisions.md', 'outstanding.md', 'pr-body.md', 'facts.json', 'gaps.json', 'spec.html',
-  'tasks-validated.json', 'plan-dispatch.json', 'profile.json',
+  'tasks-validated.json', 'plan-dispatch.json', 'profile.json', 'usage.jsonl',
 ];
 
 // Packets the CLI assembles at the top of the run folder for the planner and the decider, and

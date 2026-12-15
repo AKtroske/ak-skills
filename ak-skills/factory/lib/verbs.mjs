@@ -6,12 +6,13 @@ import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap, addGaps, settleGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
-import { validateAndAdopt, checkTaskId } from './tasks.mjs';
+import { validateAndAdopt, checkTaskId, openPlanDispatch } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
-import { approveTask, parkTask, unparkTask, landTask } from './commit.mjs';
-import { checkTask, checkFinal, judgeCheck, nextFinalRound, summarize } from './check.mjs';
+import { approveTask, parkTask, unparkTask, landTask, rungOf } from './commit.mjs';
+import { checkTask, checkFinal, judgeCheck, judgedCheck, nextFinalRound, summarize } from './check.mjs';
+import { usageFromFlags, recordUsage, usageTotals } from './usage.mjs';
 import { nextAction, resumeRun } from './next.mjs';
 import { appendLine } from './fsx.mjs';
 import { writeGate } from './gate.mjs';
@@ -102,12 +103,57 @@ function withNext(out, runDir) {
   }
 }
 
+// Records the usage the session reported on the command that follows an agent, before the verb
+// does its own work: the tokens were spent whether or not the verb then succeeds. `whoFn` says
+// whom the usage belongs to. Usage never breaks a run: a problem becomes a line on stderr.
+function noteUsage(runDir, flags, whoFn) {
+  try {
+    const { usage, notes } = usageFromFlags(flags);
+    for (const n of notes) process.stderr.write(`usage: ${n}\n`);
+    if (usage) recordUsage(runDir, whoFn(), usage);
+  } catch (e) {
+    process.stderr.write(`usage: not recorded: ${e.message}\n`);
+  }
+}
+
+const hasUsageFlags = (flags) => ['tokens', 'tool-uses', 'duration-ms'].some((f) => flags[f] !== undefined);
+
+// For a command that follows no agent: usage flags on it are noted and dropped.
+function noAgentUsage(flags) {
+  if (hasUsageFlags(flags)) process.stderr.write('usage: not recorded: this command follows no agent\n');
+}
+
+// The model of the judge of a check, or the strong model when the profile names none.
+function judgeModel(runDir, profile, where, checkId) {
+  try { return judgedCheck(runDir, profile, where, checkId).judge.model ?? profile.models.strong; } catch { return profile.models.strong; }
+}
+
 // A flag that must be a positive integer; absent gives the fallback.
 function positive(flags, name, fallback) {
   const v = flags[name];
   if (v === undefined) return fallback;
   if (typeof v !== 'string' || !/^[1-9]\d*$/.test(v)) throw new Error(`--${name} must be a positive integer`);
   return Number(v);
+}
+
+// Whom the usage reported on a `record` command belongs to.
+function recordWho(runDir, kind, opts) {
+  const profile = loadRunProfile(runDir, loadRun(runDir));
+  const strong = profile.models.strong;
+  const task = opts.final ? null : opts.task ?? null;
+  const attempt = opts.final ? null : opts.attempt ?? null;
+  switch (kind) {
+    case 'review': return { kind: 'review', role: 'reviewer', model: strong, task, attempt };
+    case 'decision': return { kind: 'decision', role: 'decider', model: strong, task: opts.task ?? null, attempt: null };
+    case 'triage': return { kind: 'triage', role: 'decider', model: strong, task: null, attempt: null };
+    case 'judgment': {
+      const where = opts.final ? { round: opts.round } : { taskId: opts.task, attempt: opts.attempt };
+      return { kind: 'judgment', role: 'judge', model: judgeModel(runDir, profile, where, opts.check), task, attempt };
+    }
+    case 'planner': return { kind: 'planner', role: 'planner', model: strong, task: null, attempt: null };
+    case 'gaps': return { kind: 'gaps', role: 'spec-reviewer', model: null, task: null, attempt: null };
+    default: throw new Error(`no agent follows record ${kind}`);
+  }
 }
 
 export const verbs = {
@@ -155,6 +201,7 @@ export const verbs = {
     if (positionals[0] !== 'spec' && positionals[0] !== 'tasks') throw new Error('validate needs a target: spec or tasks');
     const { runDir, profile } = runContext(flags);
     if (positionals[0] === 'tasks') {
+      noteUsage(runDir, flags, () => ({ kind: 'validate', role: 'planner', model: profile.models.strong, task: openPlanDispatch(runDir)?.task ?? null, attempt: null }));
       // On success this also writes the validated copy the rest of the run reads the plan from.
       const { errors, warnings } = validateAndAdopt(runDir, profile);
       // `next` reads these lines: three failures in a row stop the planning loop.
@@ -194,6 +241,17 @@ export const verbs = {
     const runDir = resolveRun(flags.run);
     const judge = flags.judge;
     if (judge !== undefined && (typeof judge !== 'string' || !judge)) throw new Error('--judge needs a check id');
+    if (flags.final === true || judge !== undefined) noAgentUsage(flags);
+    else if (positionals[0] && hasUsageFlags(flags)) {
+      noteUsage(runDir, flags, () => {
+        const profile = loadRunProfile(runDir, loadRun(runDir));
+        const attempt = positive(flags, 'attempt', 1);
+        const task = checkTaskId(positionals[0]);
+        let rung = null;
+        try { rung = rungOf(join(runDir, 'tasks', task, `packet-${attempt}.md`)); } catch { rung = null; }
+        return { kind: 'check', role: 'worker', model: (rung && profile.ladder[rung - 1]) || null, task, attempt };
+      });
+    }
     let file;
     if (flags.final === true) {
       const round = nextFinalRound(runDir);
@@ -231,6 +289,7 @@ export const verbs = {
       task: flags.task, attempt: positive(flags, 'attempt'), round: positive(flags, 'round'),
       perspective: flags.perspective, mode: flags.mode, final: flags.final === true, check: flags.check,
     };
+    noteUsage(runDir, flags, () => recordWho(runDir, kind, opts));
     const text = typeof flags.from === 'string' ? readFileSync(flags.from, 'utf8') : readFileSync(0, 'utf8');
     const out = recordResult(runDir, kind, opts, text);
     // Recorded: the reply file has done its job. A failed record leaves it for the retry.
@@ -273,7 +332,8 @@ export const verbs = {
     if (!existsSync(join(runDir, 'lock.json'))) throw new Error('run is not locked');
     const report = {};
     const next = writeGate(runDir, report);
-    return { state: loadRun(runDir).end_state, next, ...report };
+    const usage = usageTotals(runDir);
+    return { state: loadRun(runDir).end_state, next, ...report, ...(usage ? { usage } : {}) };
   },
   status({ flags }) {
     const runDir = resolveRun(flags.run);

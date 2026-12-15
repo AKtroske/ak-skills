@@ -126,7 +126,10 @@ function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null, re
         mkdirSync(dirname(action.reply_file), { recursive: true });
         writeFileSync(action.reply_file, result === undefined ? '' : typeof result === 'string' ? result : JSON.stringify(result));
       }
-      r = shell(action.after, { cwd: repo, home });
+      // A fixture may report usage as a session does: flags on the end of `after`.
+      const used = fixture.usage ? fixture.usage(action) : null;
+      const flagsOf = (u) => [` --tokens ${u.tokens}`, Number.isFinite(u.tool_uses) ? ` --tool-uses ${u.tool_uses}` : '', Number.isFinite(u.duration_ms) ? ` --duration-ms ${u.duration_ms}` : ''].join('');
+      r = shell(used ? `${action.after}${flagsOf(used)}` : action.after, { cwd: repo, home });
     } else if (action.action === 'exec') {
       r = shell(action.command, { cwd: repo, home, timeoutS: action.timeout_s });
     } else throw new Error(`unknown action ${JSON.stringify(action)}`);

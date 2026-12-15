@@ -363,6 +363,15 @@ finding is not sent back to a worker: a request for changes or a question ends t
 only with an approving review of the head commit. A run that stops at a halt goes to the gate
 without the review.
 
+### Token use
+
+The session that carries a run adds the token count its harness reports for each agent to the
+command it runs after that agent (`--tokens`, and `--tool-uses` and `--duration-ms` when known).
+Factory records each report in `usage.jsonl` in the run folder. Each line of `log.jsonl` carries the
+tokens reported for its task so far, and `factory status` and the pull-request body show totals by
+role and by model. These are tokens, not money. A harness that reports nothing leaves `tokens` null
+and no total is shown; nothing is ever estimated. The spec stage does not report usage yet.
+
 ### Limits
 
 - A path correction can widen one unfinished task. It cannot change a task's checks, add a task,

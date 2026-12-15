@@ -6,6 +6,7 @@ import { verifyLock } from './lock.mjs';
 import { readJson } from './fsx.mjs';
 import { loadTasks, hasValidatedPlan } from './tasks.mjs';
 import { taskState } from './next.mjs';
+import { usageTotals, usageSentences } from './usage.mjs';
 
 const oneLine = (s, max = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -46,7 +47,7 @@ export function statusInfo(runDir) {
   return {
     ...lenientPart,
     run_id: run.run_id, stage: run.stage, end_state: run.end_state ?? null, tasks: counts, total_tasks: tasks.length,
-    in_progress: inProgress, parked, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError, base_moved: run.base_moved ?? null,
+    usage: usageTotals(runDir), in_progress: inProgress, parked, halt: run.halt ?? null, last_halt: run.last_halt ?? null, locked, lock_changed: lockChanged, lock_error: lockError, base_moved: run.base_moved ?? null,
   };
 }
 
@@ -57,6 +58,7 @@ export function statusText(runDir) {
   for (const p of s.parked) lines.push(`parked: ${p.task}, ${p.retried ? `retried ${p.retried === 1 ? 'once' : `${p.retried} times`}` : 'not retried'}${p.shown ? ` (${oneLine(p.shown, 160)})` : ''}`);
   if (s.score) lines.push(`score: ${scoreSentence(s.score)}`);
   if (s.notes?.length) lines.push(`notes: ${s.notes.map(NOTE_PLURAL_FOR).join(', ')}`);
+  if (s.usage) lines.push(`tokens: ${usageSentences(s.usage).join(' ')}`);
   if (s.in_progress) lines.push(`in progress: ${s.in_progress.task}, attempt ${s.in_progress.attempt}, rung ${s.in_progress.rung}`);
   if (s.halt) lines.push(`halt: ${s.halt.reason}${s.halt.detail == null ? '' : ` (${oneLine(s.halt.detail)})`}`);
   if (s.last_halt) lines.push(`last halt: ${s.last_halt.reason}${s.last_halt.detail == null ? '' : ` (${oneLine(s.last_halt.detail)})`}, before --resume`);
