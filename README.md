@@ -377,6 +377,32 @@ tokens reported for its task so far, and `factory status` and the pull-request b
 role and by model. These are tokens, not money. A harness that reports nothing leaves `tokens` null
 and no total is shown; nothing is ever estimated. The spec stage does not report usage yet.
 
+### Tasks at once
+
+`limits.tasks_at_once` in the profile says how many tasks are written at the same time in the one
+worktree. It is off at 1, the default, and capped at 2. At 1 nothing below happens and a run is
+exactly as it was.
+
+With 2, a round has two phases. In the write phase the first two ready tasks that do not share a
+path in their `touches` each get a worker, and the session starts both together. A worker changes
+only files under its own task's `touches` and runs no test, lint, build or check command, since
+the other task's files may be half written. When every worker has returned, Factory lifts each
+task's changed files out of the tree into a patch and restores the tree to the approved head. In
+the verify phase the tasks go one at a time, in plan order: Factory puts one task's patch back, and
+the usual path runs for it, which is the check, the review and the commit. Each commit is still
+exactly the tree that was checked.
+
+Workers in a round run no tests, so more first attempts may fail their check. A task whose check
+fails, or whose review asks for changes, with a rung left, is lifted out of the tree again and kept.
+It joins a later round on the next rung beside whatever else is ready, or runs alone when nothing
+else is. A task that needed or changed a file outside its `touches` is never pooled again.
+
+A stray file is a changed file that no task of the round owns and no report names. It is not
+committed. It is kept in `pool/stray-<round>.patch` in the run folder and is gone from the tree.
+`factory status` shows the pool while one is open.
+
+No speed-up has been measured yet.
+
 ### Limits
 
 - A path correction can widen one unfinished task. It cannot change a task's checks, add a task,

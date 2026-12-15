@@ -15,14 +15,19 @@ export const OWNED_RUN_FILES = [
 // the cached output of the profile's context command.
 export const OWNED_RUN_PATTERNS = [/^(planner|decider)-[\w.-]+\.md$/, /^context-[0-9a-f]{16}\.md$/];
 
-// Folders the CLI fills: final-round results and logs, and the evidence the checkers record.
-export const OWNED_RUN_DIRS = ['final', 'evidence'];
+// Folders the CLI fills: final-round results and logs, the evidence the checkers record, and the
+// state and stray patches of a pool of tasks written at the same time.
+export const OWNED_RUN_DIRS = ['final', 'evidence', 'pool'];
 
 // Names inside tasks/<T>/. `checks-<n>` is both the result file and the folder of its logs.
-// `amend-<n>` records a correction of the task's paths, made for decision <n>.
+// `amend-<n>` records a correction of the task's paths, made for decision <n>. The pool's own:
+// `held.patch` is the task's work while it is out of the tree, `returned-<n>` marks that the
+// worker of pool attempt <n> returned, `solo.json` keeps the task out of later pools, and
+// `unapplied-<n>.patch` is held work that could not be put back.
 export const OWNED_TASK_FILES = [
   /^checks-\d+(\.json)?$/, /^review-\d+\.json$/, /^review-packet-\d+\.md$/, /^decision-\d+\.json$/,
   /^done\.json$/, /^packet-\d+\.md$/, /^judge-\d+-[\w.-]+\.md$/, /^parked\.patch$/, /^amend-\d+\.json$/, /^revived-\d+\.json$/,
+  /^held\.patch$/, /^unapplied-\d+\.patch$/, /^returned-\d+\.json$/, /^solo\.json$/,
 ];
 
 // `rel` is a path relative to the run folder, with `/` or the platform separator.

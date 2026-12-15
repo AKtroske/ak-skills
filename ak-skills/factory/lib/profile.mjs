@@ -10,6 +10,10 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 // depends on the build mode: 3 in strict mode, none (null, no limit) in lenient mode.
 const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
 
+// The most tasks a pool may write at the same time. `limits.tasks_at_once` is capped here: the
+// setting is a measured step, and a larger pool is for a later change.
+export const POOL_MAX = 2;
+
 // How a run builds. `lenient` keeps the build going and judges it at the end; `strict` stops
 // or sets work aside at the first sign of trouble. Lenient is the default.
 export const BUILD_MODES = ['lenient', 'strict'];
@@ -176,6 +180,10 @@ function readProfileFile(path, forceMode = null) {
   const passMark = raw.verify?.pass_mark;
   if (passMark !== undefined && !(typeof passMark === 'number' && Number.isFinite(passMark) && passMark > 0 && passMark <= 1)) {
     throw new ProfileError(`profile verify.pass_mark must be a number greater than 0 and at most 1; got ${JSON.stringify(passMark)}`, []);
+  }
+  const atOnce = raw.limits?.tasks_at_once;
+  if (atOnce !== undefined && !(Number.isInteger(atOnce) && atOnce >= 1 && atOnce <= POOL_MAX)) {
+    throw new ProfileError(`profile limits.tasks_at_once must be a whole number from 1 to ${POOL_MAX}: how many tasks are written at the same time in one worktree (1 writes one task at a time); got ${JSON.stringify(atOnce)}`, []);
   }
   checkStart(raw.start, raw.ladder);
   const pullRequest = pullRequestOf(raw.pull_request);

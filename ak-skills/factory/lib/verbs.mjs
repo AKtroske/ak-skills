@@ -18,6 +18,7 @@ import { appendLine } from './fsx.mjs';
 import { writeGate } from './gate.mjs';
 import { statusInfo, statusText } from './status.mjs';
 import { renderPage } from './render.mjs';
+import { poolOpen, poolReturned, poolSettle, poolTake, poolHold, poolModel } from './pool.mjs';
 
 import { allowRules } from './permissions.mjs';
 
@@ -266,6 +267,26 @@ export const verbs = {
       file = judge !== undefined ? judgeCheck(runDir, { taskId, attempt }, judge) : checkTask(runDir, taskId, attempt);
     }
     return withNext({ verdict: file.verdict, summary: summarize(file) }, runDir);
+  },
+  // A pool of tasks written at the same time in one worktree. `returned` follows a worker and
+  // prints no next action: the session does it for every worker, one at a time, and then asks.
+  pool({ flags, positionals }) {
+    const sub = positionals[0];
+    const usage = 'usage: pool open --run <run>, pool returned <T-id> --attempt <n> --run <run>, or pool settle|take|hold [<T-id>] --run <run>';
+    if (!['open', 'returned', 'settle', 'take', 'hold'].includes(sub)) throw new Error(usage);
+    const runDir = resolveRun(flags.run);
+    if (sub === 'open' || sub === 'settle') {
+      if (positionals[1]) throw new Error(usage);
+      return withNext(sub === 'open' ? poolOpen(runDir) : poolSettle(runDir), runDir);
+    }
+    if (!positionals[1]) throw new Error(usage);
+    const taskId = checkTaskId(positionals[1]);
+    if (sub === 'returned') {
+      const attempt = positive(flags, 'attempt', 1);
+      if (hasUsageFlags(flags)) noteUsage(runDir, flags, () => ({ kind: 'pool', role: 'worker', model: poolModel(runDir, taskId, attempt), task: taskId, attempt }));
+      return poolReturned(runDir, taskId, attempt);
+    }
+    return withNext(sub === 'take' ? poolTake(runDir, taskId) : poolHold(runDir, taskId), runDir);
   },
   packet({ flags, positionals }) {
     const runDir = resolveRun(flags.run);

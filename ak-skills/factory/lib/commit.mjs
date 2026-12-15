@@ -48,7 +48,9 @@ function logLine(runDir, task, state, files) {
   const { lastReport, ...stats } = taskStats(runDir, task.id);
   // The sum of what the session reported for the task's agents so far, null when it reported
   // nothing; never an estimate.
-  return { task: task.id, role: task.role ?? 'build', state, ...stats, files, tokens: taskTokens(runDir, task.id) };
+  // Attempts the task made in a pool of tasks written at the same time; the key is absent for a task that made none.
+  const pooled = numbered(join(runDir, 'tasks', task.id), /^returned-(\d+)\.json$/).length;
+  return { task: task.id, role: task.role ?? 'build', state, ...stats, files, tokens: taskTokens(runDir, task.id), ...(pooled ? { pool_attempts: pooled } : {}) };
 }
 
 // One line per task and state: a recovery that repeats the step must not repeat the line.

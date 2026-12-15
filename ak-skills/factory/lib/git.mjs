@@ -284,12 +284,30 @@ export function parkPatch(run) {
   return gitAudit(ctx, ['diff', ...NO_EXTERNAL_DIFF, '--binary', since, treeOf(run), '--']);
 }
 
+// The changes to the given paths only, as one binary patch: the approved head against `tree` (by
+// default the tree `treeOf` builds from the worktree). Empty for no paths. A pool lifts each
+// task's files out of the shared tree with this, so a path never means a pattern.
+export function patchOf(run, paths, tree = treeOf(run)) {
+  if (!paths.length) return '';
+  const since = run.approved_head ?? run.base_commit;
+  return gitAudit(auditCtx(run), ['--literal-pathspecs', 'diff', ...NO_EXTERNAL_DIFF, '--binary', '--no-renames', since, tree, '--', ...paths]);
+}
+
 // Puts a patch made by `parkPatch` back into the worktree: tracked changes and new files, all or
 // nothing, with no hooks and none of the user's config. Returns false, with the worktree as it
 // was, when the patch does not apply cleanly.
 export function applyPatch(run, patch) {
   try {
     gitAudit(auditCtx(run), ['apply', '--whitespace=nowarn'], [0], patch);
+    return true;
+  } catch { return false; }
+}
+
+// True when the worktree already holds every change of the patch: taking it back out would apply
+// cleanly. A repeat after a crash uses this to tell work that is in the tree from work that is not.
+export function patchIsIn(run, patch) {
+  try {
+    gitAudit(auditCtx(run), ['apply', '--reverse', '--check', '--whitespace=nowarn'], [0], patch);
     return true;
   } catch { return false; }
 }
