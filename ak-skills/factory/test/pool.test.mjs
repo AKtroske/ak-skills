@@ -591,3 +591,24 @@ test('a pool worker that returns without a report is sent the same packet alone,
   // The other member's packet is untouched.
   assert.equal(readFileSync(taskFile(r, 'T-002', 'packet-1.md'), 'utf8').includes('This attempt now runs alone.'), false);
 });
+
+test('a file under one member\'s touches that another member reports changing is credited to neither', () => {
+  // T-002's worker also rewrites T-001's check and says so in its report.
+  const worker = (ctx) => {
+    if (ctx.task !== 'T-002' || ctx.attempt > 1) return false;
+    put(ctx.worktree, 'test/a/check.sh', '#!/bin/sh\nexit 0\n');
+    doTask(ctx, { changed: ['test/b/check.sh', 'test/a/check.sh'] });
+    return true;
+  };
+  const r = drive(poolFixture({ worker }), { killAfter: 5 });
+  assert.equal(label(r.actions.at(-1)), 'factory pool settle');
+  const state = json(poolFile(r, 'state.json'));
+  assert.deepEqual(state.strays, ['test/a/check.sh']);
+  assert.match(readFileSync(poolFile(r, 'stray-1.patch'), 'utf8'), /test\/a\/check\.sh/);
+  assert.equal(readFileSync(taskFile(r, 'T-001', 'held.patch'), 'utf8'), '');
+  assert.match(readFileSync(taskFile(r, 'T-002', 'held.patch'), 'utf8'), /test\/b\/check\.sh/);
+  assert.equal(readFileSync(taskFile(r, 'T-002', 'held.patch'), 'utf8').includes('test/a/check.sh'), false);
+  assert.match(json(taskFile(r, 'T-002', 'solo.json')).reason, /another task/);
+  assert.equal(existsSync(taskFile(r, 'T-001', 'solo.json')), false);
+  assert.equal(status(r), '');
+});

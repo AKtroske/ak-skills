@@ -397,8 +397,11 @@ fails, or whose review asks for changes, with a rung left, is lifted out of the 
 It joins a later round on the next rung beside whatever else is ready, or runs alone when nothing
 else is. A task that needed or changed a file outside its `touches` is never pooled again.
 
-A stray file is a changed file that no task of the round owns and no report names. It is not
-committed. It is kept in `pool/stray-<round>.patch` in the run folder and is gone from the tree.
+A stray file is a changed file that no task of the round owns and no report names, or a file
+under one task's `touches` that another task's report says it changed. It is not committed. It is
+kept in `pool/stray-<round>.patch` in the run folder and is gone from the tree. Files are credited
+by path: a worker that changes another task's file and does not report it is not detected, and
+that file is judged by its owner's check and review.
 `factory status` shows the pool while one is open.
 
 No speed-up has been measured yet.

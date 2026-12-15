@@ -101,6 +101,8 @@ const namesFile = (report, file) => Array.isArray(report?.changed) && report.cha
 // `stray-<round>.patch`, then restores the tree to the approved head. A file outside every
 // member's `touches` goes with the one member whose report names it, and that member is never
 // pooled again; a member whose report asks for a file outside `touches` is never pooled again.
+// Files are credited by path. A worker that changes another member's file and does not report it
+// is not seen here: the owner's check and review are what judge that file.
 export function poolSettle(runDir) {
   const { run, ctx, since } = contextOf(runDir);
   const pool = openPool(runDir);
@@ -120,7 +122,14 @@ export function poolSettle(runDir) {
   for (const f of changed) {
     const own = members.find((m) => matchesTouches(f, touches.get(m.task)));
     const named = members.filter((m) => namesFile(reports.get(m.task), f));
-    if (own) files.get(own.task).push(f);
+    // A file under one member's `touches` that another member's report names was written across
+    // tasks. Nobody can say whose lines are whose, so it is credited to neither: it goes to the
+    // stray patch, and the member that wrote outside its own paths is never pooled again.
+    const crossed = own ? named.filter((m) => m.task !== own.task) : [];
+    if (crossed.length) {
+      strays.push(f);
+      for (const m of crossed) markSolo(runDir, m.task, pool.round, "changed a file under another task's touches");
+    } else if (own) files.get(own.task).push(f);
     else if (named.length === 1) {
       files.get(named[0].task).push(f);
       markSolo(runDir, named[0].task, pool.round, 'changed a file outside touches');
