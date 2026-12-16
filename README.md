@@ -73,8 +73,8 @@ Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` 
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
 run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
-else the branch checked out when the run started), and optionally
-`models`, `plan`, `review`, `build`, `verify` and `context`. This repository's own profile is at
+else the branch checked out when the run started), and optionally `models`, `plan`, `review`,
+`build`, `verify`, `start` and `context`. This repository's own profile is at
 [`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under
 `~/.factory` (or `$FACTORY_HOME`).
 
@@ -94,6 +94,9 @@ ends **needs-human**, and the pull request body shows the question with the last
 check's log. Unless the checker has a judge (see below), nothing in Factory answers the question or
 resumes the run afterwards: a person rules, and re-runs the check or starts a new run. A red-first
 test that exits 76 before its build exists fails the task, because a question is not a red test.
+For a task that writes a red-first test, the review packet shows the last lines each such test
+printed, so the reviewer can tell a test that fails because the behaviour is missing from one that
+fails on an import error or a typo.
 
 Each task lists the paths it may change (`touches`), and in a strict run (see Build mode below) a
 change outside them fails the attempt.
@@ -160,6 +163,11 @@ A repository whose tests all run through one test runner can define a second che
 same command, for its end-to-end tests. A standing check with no `paths` runs only in the final
 round, never after a single task, so a command that runs the built product once on a fixture (a
 smoke run) belongs there.
+
+`"start"` is optional and gives the rung of the ladder a task of a role starts on, for example
+`"start": { "check": 2 }` to have the tasks that write tests begin on the second model. The roles
+are `build` and `check`, the default is 1 for both, and a rung outside the ladder is a profile
+error. It is a floor: the planner may start one task higher, never lower.
 
 ### The spec format
 
@@ -359,6 +367,44 @@ finding is not sent back to a worker: a request for changes or a question ends t
 **needs-human**, with the findings in the pull request body. A run is **verified** in this mode
 only with an approving review of the head commit. A run that stops at a halt goes to the gate
 without the review.
+
+### Token use
+
+The session that carries a run adds the token count its harness reports for each agent to the
+command it runs after that agent (`--tokens`, and `--tool-uses` and `--duration-ms` when known).
+Factory records each report in `usage.jsonl` in the run folder. Each line of `log.jsonl` carries the
+tokens reported for its task so far, and `factory status` and the pull-request body show totals by
+role and by model. These are tokens, not money. A harness that reports nothing leaves `tokens` null
+and no total is shown; nothing is ever estimated. The spec stage does not report usage yet.
+
+### Tasks at once
+
+`limits.tasks_at_once` in the profile says how many tasks are written at the same time in the one
+worktree. It is off at 1, the default, and capped at 2. At 1 nothing below happens and a run is
+exactly as it was.
+
+With 2, a round has two phases. In the write phase the first two ready tasks that do not share a
+path in their `touches` each get a worker, and the session starts both together. A worker changes
+only files under its own task's `touches` and runs no test, lint, build or check command, since
+the other task's files may be half written. When every worker has returned, Factory lifts each
+task's changed files out of the tree into a patch and restores the tree to the approved head. In
+the verify phase the tasks go one at a time, in plan order: Factory puts one task's patch back, and
+the usual path runs for it, which is the check, the review and the commit. Each commit is still
+exactly the tree that was checked.
+
+Workers in a round run no tests, so more first attempts may fail their check. A task whose check
+fails, or whose review asks for changes, with a rung left, is lifted out of the tree again and kept.
+It joins a later round on the next rung beside whatever else is ready, or runs alone when nothing
+else is. A task that needed or changed a file outside its `touches` is never pooled again.
+
+A stray file is a changed file that no task of the round owns and no report names, or a file
+under one task's `touches` that another task's report says it changed. It is not committed. It is
+kept in `pool/stray-<round>.patch` in the run folder and is gone from the tree. Files are credited
+by path: a worker that changes another task's file and does not report it is not detected, and
+that file is judged by its owner's check and review.
+`factory status` shows the pool while one is open.
+
+No speed-up has been measured yet.
 
 ### Limits
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, BASE_PROFILE } from './helpers.mjs';
-import { runChecker, fingerprint, checkTask, checkFinal, taskChecks, taskCheckCommands } from '../lib/check.mjs';
+import { cleanOutput, runChecker, fingerprint, checkTask, checkFinal, taskChecks, taskCheckCommands } from '../lib/check.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const put = (root, rel, body = 'x') => {
@@ -401,4 +401,12 @@ test('a final round with a question has verdict pass and writes evidence result 
   const out = checkFinal(runDir, 1);
   assert.equal(out.verdict, 'pass');
   assert.equal(readJson(join(runDir, 'evidence', 'S-1.json')).result, 'question');
+});
+
+test('cleanOutput keeps text, newlines and tabs and drops escapes, control and bidi characters', () => {
+  assert.equal(cleanOutput('line one\n\tcafé naïve 日本\nend'), 'line one\n\tcafé naïve 日本\nend');
+  assert.equal(cleanOutput('\u001b[31;1mred\u001b[0m'), 'red');
+  assert.equal(cleanOutput('a\u001b]0;title\u0007b\u001b]8;;x\u001b\\c'), 'abc');
+  assert.equal(cleanOutput('a\u0000b\u0007c\u0008d\u000be\u001ff\u007fg\u0085h\u009fi'), 'abcdefghi');
+  assert.equal(cleanOutput('a\u202ab\u202ec\u2066d\u2069e'), 'abcde');
 });

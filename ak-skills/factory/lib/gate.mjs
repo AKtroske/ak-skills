@@ -9,6 +9,7 @@ import { loadScenarios } from './spec.mjs';
 import { auditCtx, onBranchAt } from './git.mjs';
 import { execShell, questionText, OWNED_TESTS_WORDS } from './check.mjs';
 import { renderPage } from './render.mjs';
+import { usageTotals, usageSentences } from './usage.mjs';
 
 const STOP_TIMEOUT_S = 120;
 const COUNTED = new Set(['pass', 'flaky']);
@@ -314,7 +315,7 @@ export function computeGate(runDir) {
   if (hr === 'blocked' || approved === 0) result = 'blocked';
   else if (outstanding.length === 0 && (lenient || decisions.length === 0) && parked === 0 && !run.halt) result = 'verified';
   else result = 'needs-human';
-  return { state: result, evidence, decisions, corrections, outstanding, notes, score, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
+  return { state: result, usage: usageTotals(runDir), evidence, decisions, corrections, outstanding, notes, score, flaky: [...evidence.filter((e) => e.result === 'flaky').map((e) => ({ id: e.scenario, title: e.title })), ...flakyStanding.map((id) => ({ id, title: 'standing check' }))] };
 }
 
 // ---- Files ----
@@ -348,6 +349,7 @@ function prBody(g, lenient) {
   for (const e of g.evidence) out.push(`| ${cell(e.scenario)} | ${cell(e.title)} | ${cell(e.result)}${e.counted ? '' : ' (not counted)'} | ${e.commit ? cell(e.commit.slice(0, 10)) : '-'} |`);
   out.push('');
   if (g.flaky.length) out.push('## Flaky checks', '', ...g.flaky.map((f) => `- \`${oneLine(f.id, 60).replaceAll('`', "'")}\` ${cell(f.title)}`), '');
+  if (g.usage) out.push('## Tokens', '', ...usageSentences(g.usage).map((l) => `- ${l}`), '', 'An agent return that reported no usage is not counted, and nothing is estimated.', '');
   return out.join('\n');
 }
 

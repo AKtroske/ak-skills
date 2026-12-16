@@ -7,6 +7,7 @@ import { loadTasks, dependsOn, checkTaskId } from './tasks.mjs';
 import { auditCtx, auditHead, onBranchAt, treeOf, changedFiles, commitShape, filesInCommit, gitHookless, parkPatch, restoreWorktree, applyPatch } from './git.mjs';
 import { auditTask } from './audit.mjs';
 import { OWNED_TESTS_WORDS } from './check.mjs';
+import { taskTokens } from './usage.mjs';
 
 const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
   .map((f) => ({ f, n: Number(re.exec(f)?.[1]) })).filter((x) => Number.isInteger(x.n)).sort((a, b) => a.n - b.n);
@@ -45,7 +46,11 @@ function taskStats(runDir, taskId) {
 
 function logLine(runDir, task, state, files) {
   const { lastReport, ...stats } = taskStats(runDir, task.id);
-  return { task: task.id, role: task.role ?? 'build', state, ...stats, files, tokens: null };
+  // The sum of what the session reported for the task's agents so far, null when it reported
+  // nothing; never an estimate.
+  // Attempts the task made in a pool of tasks written at the same time; the key is absent for a task that made none.
+  const pooled = numbered(join(runDir, 'tasks', task.id), /^returned-(\d+)\.json$/).length;
+  return { task: task.id, role: task.role ?? 'build', state, ...stats, files, tokens: taskTokens(runDir, task.id), ...(pooled ? { pool_attempts: pooled } : {}) };
 }
 
 // One line per task and state: a recovery that repeats the step must not repeat the line.

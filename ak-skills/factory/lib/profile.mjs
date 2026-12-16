@@ -10,6 +10,10 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 // depends on the build mode: 3 in strict mode, none (null, no limit) in lenient mode.
 const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
 
+// The most tasks a pool may write at the same time. `limits.tasks_at_once` is capped here: the
+// setting is a measured step, and a larger pool is for a later change.
+export const POOL_MAX = 2;
+
 // How a run builds. `lenient` keeps the build going and judges it at the end; `strict` stops
 // or sets work aside at the first sign of trouble. Lenient is the default.
 export const BUILD_MODES = ['lenient', 'strict'];
@@ -20,6 +24,9 @@ export const DEFAULT_PASS_MARK = 0.9;
 // When tasks are reviewed: `every` has the reviewer judge each attempt whose checks pass;
 // `final` commits such an attempt at once and has the reviewer judge the whole change once.
 export const REVIEW_TASKS = ['every', 'final'];
+
+// The roles a task can have, and so the keys of the profile's `start` section.
+export const TASK_ROLES = ['build', 'check'];
 
 export class ProfileError extends Error {
   constructor(message, missing) {
@@ -56,6 +63,32 @@ export const CHECKER_LEVELS = ['e2e', 'unit'];
 export function checkerLevel(profile, name) {
   const def = profile?.checkers && Object.hasOwn(profile.checkers, name) ? profile.checkers[name] : null;
   return def && CHECKER_LEVELS.includes(def.level) ? def.level : 'unstated';
+}
+
+// The rung a task's first attempt runs on. The profile gives a floor for a role; the planner may
+// start one task higher, never lower. The rung never goes above the top of the ladder.
+export function startRung(profile, task) {
+  const own = Number.isInteger(task?.start) && task.start >= 1 ? task.start : 1;
+  const floor = profile?.start?.[task?.role ?? 'build'];
+  const wanted = Math.max(own, Number.isInteger(floor) && floor >= 1 ? floor : 1);
+  return Math.min(wanted, profile?.ladder?.length ?? wanted);
+}
+
+// `start` maps a task role to the rung of the ladder its tasks start on.
+function checkStart(start, ladder) {
+  if (start === undefined) return;
+  if (start === null || typeof start !== 'object' || Array.isArray(start)) {
+    throw new ProfileError('profile start must be an object such as { "check": 2 }: the rung of the ladder a task of that role starts on', []);
+  }
+  const top = Array.isArray(ladder) ? ladder.length : null;
+  for (const [role, rung] of Object.entries(start)) {
+    if (!TASK_ROLES.includes(role)) {
+      throw new ProfileError(`profile start has an unknown role ${JSON.stringify(role)}; roles are "build" and "check"`, []);
+    }
+    if (!Number.isInteger(rung) || rung < 1 || (top !== null && rung > top)) {
+      throw new ProfileError(`profile start.${role} must be a rung from 1 to ${top ?? 'n'}, the length of the ladder; got ${JSON.stringify(rung)}`, []);
+    }
+  }
 }
 
 export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
@@ -148,6 +181,11 @@ function readProfileFile(path, forceMode = null) {
   if (passMark !== undefined && !(typeof passMark === 'number' && Number.isFinite(passMark) && passMark > 0 && passMark <= 1)) {
     throw new ProfileError(`profile verify.pass_mark must be a number greater than 0 and at most 1; got ${JSON.stringify(passMark)}`, []);
   }
+  const atOnce = raw.limits?.tasks_at_once;
+  if (atOnce !== undefined && !(Number.isInteger(atOnce) && atOnce >= 1 && atOnce <= POOL_MAX)) {
+    throw new ProfileError(`profile limits.tasks_at_once must be a whole number from 1 to ${POOL_MAX}: how many tasks are written at the same time in one worktree (1 writes one task at a time); got ${JSON.stringify(atOnce)}`, []);
+  }
+  checkStart(raw.start, raw.ladder);
   const pullRequest = pullRequestOf(raw.pull_request);
   const buildMode = forceMode ?? mode ?? DEFAULT_BUILD_MODE;
   return {
@@ -158,6 +196,7 @@ function readProfileFile(path, forceMode = null) {
     models: { strong: 'opus', small: 'haiku', ...(raw.models || {}) },
     plan: { design: true, ...(raw.plan || {}) },
     review: { perspectives: [], tasks: 'every', ...(raw.review || {}) },
+    start: { build: 1, check: 1, ...(raw.start || {}) },
     context: raw.context ?? null,
     pull_request: pullRequest,
   };

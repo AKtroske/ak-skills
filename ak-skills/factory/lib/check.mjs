@@ -59,6 +59,16 @@ export function tailLines(path, n = 20) {
   }
 }
 
+// Check output is untrusted and goes into an agent's packet. Strip escape sequences whole, then
+// every control character but newline and tab, then the characters that reorder text.
+export function cleanOutput(text) {
+  return String(text)
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
+}
+
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 
 export function fingerprint(id, exit, output, worktree = null) {

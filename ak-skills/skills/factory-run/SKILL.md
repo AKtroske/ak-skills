@@ -16,7 +16,8 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 3. Do the action its `action` field names, as in steps 4 to 10. Every command an action gives you prints the action after it as the `next` field of the JSON object on its last line. Do that one next.
 4. `dispatch`: call the Agent tool with `subagent_type` set to `agent_type` when the action has one, otherwise `ak-skills:` followed by `agent`, `model` set to `model`, and the prompt `Your packet is <packet>. Read it and do exactly what it says.`, with `<packet>` replaced by the `packet` path.
 5. When the agent returns and the action has a `reply_file`, write the agent's final message, unchanged, to `reply_file` with the Write tool.
-6. Run the `after` command.
+6. Run the `after` command. When your harness reported the agent's token count, add it to the end of the command first: ` --tokens <n>`, and ` --tool-uses <n>` and ` --duration-ms <n>` when it reported those. Add nothing when it reported no token count. Never estimate a number.
+   - `dispatch_all`: do steps 4 to 6 for each entry of `dispatches`. Call the Agent tool for all of them in one message, so they run at the same time. When every agent has returned, run each entry's `after`, one at a time. Then run `factory next --run <run-id>` and do the action it prints.
 7. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
 8. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. When the action has a `summary`, relay it as it is, one line each, then ask only its `ask` question when that is not null. Say no task id without its title, print no JSON, and show no command line unless the person has to run one. Then stop.
 9. If the `open_pr` command fails, show its error and the path in `body`, and stop.
@@ -36,7 +37,7 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 - Never edit, create or delete a file yourself, with one exception: the agent's reply you write to `reply_file`. The agents and the CLI write every other file.
 - Never read a packet, a log or a diff. Pass paths, not contents.
 - Never ask the user anything. The spec stage was the time for questions.
-- Never skip, reorder or change an action.
+- Never skip, reorder or change an action, other than adding the usage flags of step 6.
 - Never retry a tool call the guard refused, and never work around it.
 - Never run a command that an action did not give you, other than `factory handoff`, `factory next` and `factory status` as above.
 - When the owner asks to resume a run that ended blocked, start with `factory next --run <run-id> --resume` in place of step 2; with `--here` the first step is skipped as usual. A run that ended verified or needs-human is not resumed: report the refusal and stop.

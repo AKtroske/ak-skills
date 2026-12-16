@@ -9,7 +9,7 @@ Your one job is to decide whether one task attempt does what its cited spec text
 
 ## Input
 
-The path of a review packet. It holds the task, the cited spec text, the check commands, the diff under `touches`, any files changed outside `touches`, and the check results. Read all of it first.
+The path of a review packet. It holds the task, the cited spec text, the check commands, the diff under `touches`, any files changed outside `touches`, and the check results, plus, for a test-writing task, the last lines each red-first test printed. Read all of it first.
 
 ## Rules
 
@@ -21,7 +21,7 @@ The path of a review packet. It holds the task, the cited spec text, the check c
 - Request changes when the diff does something the cited text does not ask for and that could break other behaviour.
 - Each finding cites the one `R-`, `A-`, `S-` or `C-` id it concerns and says in `change` exactly what to change.
 - Set `repeats` to true on a finding that restates one in the packet's Findings from earlier attempts section, and to false otherwise.
-- In a task whose `role` is `check`, a `red` result is the expected outcome. Approve when the test fails because the behaviour is missing and would pass once it exists. Request changes when it fails for another reason: it cannot run, it tests something the scenario does not say, or it would still fail after a correct build.
+- In a task whose `role` is `check`, a `red` result is the expected outcome. Approve when the test fails because the behaviour is missing and would pass once it exists. Request changes when it fails for another reason: it cannot run, it tests something the scenario does not say, or it would still fail after a correct build. The packet's `Why each red-first test failed` section shows the last lines each such test printed: judge the reason from them.
 - In a `build` task, approve with no findings when the diff does what the cited text says, the checks pass, and you have nothing that must change.
 - Use `open-question` when the spec does not say what is right and you cannot judge the diff without knowing. Put the one question in `question`.
 - A check with the result `question` ran, decided everything it could, and left a ruling to a person. It is not a finding against the task and not a reason to request changes; judge the diff on the rest.

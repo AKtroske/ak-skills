@@ -113,6 +113,25 @@ function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null, re
     if (actions.length >= maxSteps) throw new Error(`no end after ${maxSteps} actions; last: ${JSON.stringify(action)}`);
     actions.push(action);
     let r;
+    if (action.action === 'dispatch_all') {
+      // Every worker stand-in runs first, as agents started together do, and only then each
+      // entry's `after`, one at a time. The last `after` prints no next action, so `ask` follows.
+      const each = action.dispatches;
+      for (const d of each) {
+        const stand = fixture.agents[d.agent];
+        if (!stand) throw new Error(`fixture has no stand-in for ${d.agent}`);
+        stand({ task: d.task, attempt: d.attempt, packet: d.packet, worktree: worktreeOf(), runDir, ...describe(d, d.packet) });
+      }
+      for (const d of each) {
+        const used = fixture.usage ? fixture.usage(d) : null;
+        const flags = used ? [` --tokens ${used.tokens}`, Number.isFinite(used.tool_uses) ? ` --tool-uses ${used.tool_uses}` : '', Number.isFinite(used.duration_ms) ? ` --duration-ms ${used.duration_ms}` : ''].join('') : '';
+        r = shell(`${d.after}${flags}`, { cwd: repo, home });
+        checkExit(d.after, r);
+        if (!r.json) throw new Error(`dispatch_all entry printed no JSON (exit ${r.code}): ${r.stderr}`);
+      }
+      action = r.json.next ?? ask();
+      continue;
+    }
     if (action.action === 'dispatch') {
       const stand = fixture.agents[action.agent];
       if (!stand) throw new Error(`fixture has no stand-in for ${action.agent}`);
@@ -126,7 +145,10 @@ function driveRun(fixture, { maxSteps = 200, killAfter = null, resume = null, re
         mkdirSync(dirname(action.reply_file), { recursive: true });
         writeFileSync(action.reply_file, result === undefined ? '' : typeof result === 'string' ? result : JSON.stringify(result));
       }
-      r = shell(action.after, { cwd: repo, home });
+      // A fixture may report usage as a session does: flags on the end of `after`.
+      const used = fixture.usage ? fixture.usage(action) : null;
+      const flagsOf = (u) => [` --tokens ${u.tokens}`, Number.isFinite(u.tool_uses) ? ` --tool-uses ${u.tool_uses}` : '', Number.isFinite(u.duration_ms) ? ` --duration-ms ${u.duration_ms}` : ''].join('');
+      r = shell(used ? `${action.after}${flagsOf(used)}` : action.after, { cwd: repo, home });
     } else if (action.action === 'exec') {
       r = shell(action.command, { cwd: repo, home, timeoutS: action.timeout_s });
     } else throw new Error(`unknown action ${JSON.stringify(action)}`);

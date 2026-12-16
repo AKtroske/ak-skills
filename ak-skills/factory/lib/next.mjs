@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { appendLine, readJson, readJsonLines, writeJsonAtomic, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { auditTask } from './audit.mjs';
-import { loadRunProfile } from './profile.mjs';
+import { loadRunProfile, startRung, POOL_MAX } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS } from './tasks.mjs';
+import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS, pathsOverlap, matchesTouches } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, buildJudgePacket } from './packet.mjs';
 import { answersPathOf, openJudgments } from './check.mjs';
 import { rungOf } from './commit.mjs';
-import { treeOf } from './git.mjs';
+import { treeOf, auditCtx, changedFiles, onBranchAt } from './git.mjs';
 import { finishedAction, finalReviewAt } from './gate.mjs';
 
 // Seconds an `exec` action may take. A check can run many commands; the rest are short.
@@ -52,12 +52,12 @@ const oneLine = (s, max = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().sl
 
 // ---- Reading a task folder ----
 
-const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
+export const numbered = (dir, re) => (existsSync(dir) ? readdirSync(dir) : [])
   .map((f) => ({ f, n: Number(re.exec(f)?.[1]) })).filter((x) => Number.isInteger(x.n)).sort((a, b) => a.n - b.n);
 
-const taskDir = (runDir, id) => join(runDir, 'tasks', checkTaskId(id));
-const doneOf = (runDir, id) => readJson(join(taskDir(runDir, id), 'done.json'));
-const highestPacket = (dir) => numbered(dir, /^packet-(\d+)\.md$/).at(-1)?.n ?? 0;
+export const taskDir = (runDir, id) => join(runDir, 'tasks', checkTaskId(id));
+export const doneOf = (runDir, id) => readJson(join(taskDir(runDir, id), 'done.json'));
+export const highestPacket = (dir) => numbered(dir, /^packet-(\d+)\.md$/).at(-1)?.n ?? 0;
 
 // A checks file whose audit is not ok is a failed check, whatever verdict it carries.
 function verdictOf(checks) {
@@ -320,8 +320,7 @@ function taskAction(runDir, c, task) {
   const top = c.profile.ladder.length;
   const k = highestPacket(dir);
   if (k === 0) {
-    const start = Number.isInteger(task.start) && task.start >= 1 ? Math.min(task.start, top) : 1;
-    return workerAt(runDir, c, task, 1, start);
+    return workerAt(runDir, c, task, 1, startRung(c.profile, task));
   }
   const rung = rungOfAttempt(dir, k, task);
   // A task brought back after something landed: no attempt has been made since, so the next one
@@ -340,7 +339,9 @@ function taskAction(runDir, c, task) {
     // most often a shell write the guard refused. Without one, the attempt was interrupted.
     const returned = existsSync(join(dir, `checks-${k}.json`));
     const note = returned ? missingReportNote(join(dir, `report-${k}.json`)) : PARTIAL_WORK_NOTE;
-    if (!text.includes(note)) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}\n${note}\n`);
+    // A packet written for a pool attempt forbids the checks; sent again here it runs alone.
+    const alone = text.includes(POOL_NOTE[0]) && !text.includes(POOL_OVER_NOTE) ? `\n${POOL_OVER_NOTE}\n` : '';
+    if (!text.includes(note) || alone) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}${text.includes(note) ? '' : `\n${note}\n`}${alone}`);
     return dispatch('worker', c.profile.ladder[rung - 1], packet, task.id, k, factoryCmd(runDir, 'check', task.id, '--attempt', k));
   }
   const decision = newerDecision(dir, k);
@@ -387,7 +388,163 @@ function taskAction(runDir, c, task) {
   if (retrying) return keepFindings() ?? stuck();
   const next = nextRung(dir, k, rung, top);
   if (next === null) return keepFindings() ?? deciderStuck(runDir, c, task, k);
-  return workerAt(runDir, c, task, k + 1, next);
+  // Held work of this attempt that could not be put back is saved for the worker to read.
+  const unapplied = join(dir, `unapplied-${k}.patch`);
+  return workerAt(runDir, c, task, k + 1, next, existsSync(unapplied) ? unappliedNote(unapplied) : undefined);
+}
+
+// ---- A pool of tasks written at the same time ----
+
+// The note a pool attempt's packet carries. The workers of a round share one worktree, so none of
+// them may run a check: another task's files may be half written, and Factory runs each task's
+// checks alone afterwards. The last sentence depends on how the run treats `touches`.
+const POOL_NOTE = [
+  'This attempt runs at the same time as other tasks in this worktree. Other tasks\' files may be half written.',
+  'For this attempt, do not run a test, a linter, a type check, a build or the check commands. Factory runs your checks alone when every task of this round has returned. A failure comes back to you in the next attempt.',
+  'Change files only under `touches`, even when this packet calls `touches` a guide.',
+];
+const POOL_OUTSIDE_LENIENT = 'When the task needs a file outside `touches`, do not change it. Name it in `outside` in your report with one line on why, although you did not change it. The next attempt runs alone and may change it.';
+const POOL_OUTSIDE_STRICT = 'When the task needs a file outside `touches`, do not change it. The rule about `question` and `blocked` stands.';
+const poolNote = (lenient) => [...POOL_NOTE, lenient ? POOL_OUTSIDE_LENIENT : POOL_OUTSIDE_STRICT].join(' ');
+const POOL_OVER_NOTE = 'This attempt now runs alone. The rule above about running at the same time as other tasks no longer applies: run the check commands before you report.';
+const unappliedNote = (path) => `Your earlier work could not be put back; it is saved at ${path} to read.`;
+
+// The pool of the run's `pool/state.json`, or null when none was ever opened.
+export const readPool = (runDir) => readJson(join(runDir, 'pool', 'state.json'));
+
+const POOL_ACTIVE = new Set(['writing', 'held', 'live']);
+
+// The pool when it is open: a member is being written, waits to be checked, or is being checked,
+// and its task is not finished. Members that failed or finished do not keep it open.
+export function openPool(runDir) {
+  const pool = readPool(runDir);
+  return pool && (pool.members ?? []).some((m) => POOL_ACTIVE.has(m.state) && !doneOf(runDir, m.task)) ? pool : null;
+}
+
+// The pending tasks whose `after` tasks are all open, in plan order. A lenient run goes on past a
+// parked task: a task after it is still attempted. One exception: a task waiting for a fix that
+// is still to come holds the tasks after it back, as they would otherwise be built on work that
+// the fix is about to change.
+export function readyTasks(runDir, run, pending) {
+  const lenient = isLenient(run);
+  const open = (id) => {
+    const d = doneOf(runDir, id);
+    if (d?.state === 'approved') return true;
+    if (!lenient || d?.state !== 'parked') return false;
+    return !(d.waits_for && !doneOf(runDir, d.waits_for));
+  };
+  return pending.filter((t) => (t.after ?? []).every(open));
+}
+
+// True exactly when `taskAction` would send a failed attempt `k` back to a worker on a higher
+// rung, with nothing else to do first: the report has no question, no decision is newer, the
+// checks failed, or passed with no open question for a judge and a review that asked for changes
+// of the same tree, and a rung is left. A task that was ever brought back is never plain.
+export function plainFailure(runDir, c, task, k) {
+  const dir = taskDir(runDir, task.id);
+  if (numbered(dir, /^revived-(\d+)\.json$/).length) return false;
+  const report = readJson(join(dir, `report-${k}.json`));
+  if (!report || newerDecision(dir, k)) return false;
+  if (typeof report.question === 'string' && report.question.trim()) return false;
+  const checks = readJson(join(dir, `checks-${k}.json`));
+  if (!checks) return false;
+  const verdict = verdictOf(checks);
+  if (verdict === 'pass') {
+    if (openJudgments(runDir, c.profile, checks, task.id).length) return false;
+    if (c.profile.review.tasks === 'final') return false;
+    const review = readJson(join(dir, `review-${k}.json`));
+    if (review?.verdict !== 'request-changes' || review.tree !== checks.tree) return false;
+  } else if (verdict !== 'fail') return false;
+  return nextRung(dir, k, rungOfAttempt(dir, k, task), c.profile.ladder.length) !== null;
+}
+
+// The attempt and rung a task would get in a pool, or null when it must run alone: a task never
+// pooled again, one that was brought back, or one whose last attempt is not a plain failure.
+export function plainNext(runDir, c, task) {
+  const dir = taskDir(runDir, task.id);
+  if (existsSync(join(dir, 'solo.json')) || numbered(dir, /^revived-(\d+)\.json$/).length) return null;
+  const k = highestPacket(dir);
+  if (k === 0) return { attempt: 1, rung: startRung(c.profile, task) };
+  if (!plainFailure(runDir, c, task, k)) return null;
+  return { attempt: k + 1, rung: nextRung(dir, k, rungOfAttempt(dir, k, task), c.profile.ladder.length) };
+}
+
+const touchesOverlap = (a, b) => (a.touches ?? []).some((x) => (b.touches ?? []).some((y) => pathsOverlap(x, y)));
+
+// What a new round would be: `{ members: [{ task, attempt, rung }] }`, or `{ why }` in plain words
+// when there is none. The first ready task must be a member, so a task that has to run alone is
+// never starved by the others. The cost is nil when the profile writes one task at a time.
+export function poolPlanWhy(runDir, c, ready, run) {
+  const cap = Math.min(c.profile.limits.tasks_at_once, POOL_MAX);
+  if (!(cap >= 2)) return { why: 'limits.tasks_at_once is 1' };
+  if (openPool(runDir)) return { why: 'a pool is already open' };
+  if (run.pending_unpark || run.pending_commit) return { why: 'a bringing-back or a commit was cut short; finish it first' };
+  const chosen = [];
+  for (const t of ready) {
+    if (chosen.length >= cap) break;
+    const next = plainNext(runDir, c, t);
+    if (!next) {
+      if (t === ready[0]) return { why: `${t.id} has to run alone` };
+      continue;
+    }
+    if (chosen.some((m) => touchesOverlap(m.task, t))) continue;
+    chosen.push({ task: t, ...next });
+  }
+  if (chosen.length < 2) return { why: 'fewer than 2 tasks can be written together' };
+  const ctx = auditCtx(run);
+  const since = approvedHead(run);
+  if (!onBranchAt(ctx, run.branch, since)) return { why: `HEAD is not on ${run.branch} at the approved head` };
+  const loose = changedFiles(ctx, since).filter((f) => chosen.filter((m) => matchesTouches(f, m.task.touches ?? [])).length !== 1);
+  if (loose.length) return { why: `the worktree holds files that are under no member's touches: ${loose.slice(0, 5).join(', ')}` };
+  return { members: chosen.map(({ task, attempt, rung }) => ({ task: task.id, attempt, rung })) };
+}
+
+// The members a new round would have, or null.
+export function poolPlan(runDir) {
+  const run = loadRun(runDir);
+  if (!hasValidatedPlan(runDir) || !run.worktree) return null;
+  const tasks = loadTasks(runDir).tasks;
+  const c = { profile: loadRunProfile(runDir, run), tasks };
+  const pending = tasks.filter((t) => !doneOf(runDir, t.id));
+  return poolPlanWhy(runDir, c, readyTasks(runDir, run, pending), run).members ?? null;
+}
+
+// One member's dispatch in the write phase. The packet is built once, with the pool's note; one
+// left by an interrupted dispatch is kept, and says so when the worker may have left partial work.
+function poolDispatch(runDir, c, m) {
+  const dir = taskDir(runDir, m.task);
+  let packet = join(dir, `packet-${m.attempt}.md`);
+  if (!existsSync(packet)) {
+    const unapplied = join(dir, `unapplied-${m.attempt - 1}.patch`);
+    const note = [poolNote(isLenient(loadRun(runDir))), existsSync(unapplied) ? unappliedNote(unapplied) : null].filter(Boolean).join('\n\n');
+    packet = buildWorkerPacket(runDir, m.task, m.attempt, { rung: m.rung, note });
+  } else if (!existsSync(join(dir, `report-${m.attempt}.json`))) {
+    const text = readFileSync(packet, 'utf8');
+    if (!text.includes(PARTIAL_WORK_NOTE)) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}\n${PARTIAL_WORK_NOTE}\n`);
+  }
+  return dispatch('worker', c.profile.ladder[m.rung - 1], packet, m.task, m.attempt, factoryCmd(runDir, 'pool', 'returned', m.task, '--attempt', m.attempt));
+}
+
+// What an open pool does next. Write phase: the workers that have not returned are dispatched
+// together; once all have, the tree is settled. Verify phase: one task at a time, in plan order,
+// goes through the ordinary path in the tree it was written in.
+function poolAction(runDir, c, pool) {
+  const mine = pool.members.filter((m) => !doneOf(runDir, m.task));
+  if (pool.phase === 'write') {
+    const waiting = mine.filter((m) => m.state === 'writing' && !existsSync(join(taskDir(runDir, m.task), `returned-${m.attempt}.json`)));
+    if (!waiting.length) return execAction(factoryCmd(runDir, 'pool', 'settle'));
+    return { action: 'dispatch_all', dispatches: waiting.map((m) => poolDispatch(runDir, c, m)) };
+  }
+  const live = mine.find((m) => m.state === 'live');
+  if (live) {
+    const task = c.tasks.find((t) => t.id === live.task);
+    // A plain failure goes back out of the tree, so the next task can be checked in a clean one.
+    if (highestPacket(taskDir(runDir, live.task)) === live.attempt && plainFailure(runDir, c, task, live.attempt)) return execAction(factoryCmd(runDir, 'pool', 'hold', live.task));
+    return taskAction(runDir, c, task);
+  }
+  const held = mine.find((m) => m.state === 'held');
+  if (held) return execAction(factoryCmd(runDir, 'pool', 'take', held.task));
+  return halt(runDir, 'pool', 'the pool is in a state it cannot go on from');
 }
 
 // ---- The final pass ----
@@ -580,24 +737,23 @@ function decide(runDir) {
   }
   const tasks = loadTasks(runDir).tasks;
   const c = { profile, tasks };
+  // A pool that is open owns the tree: nothing else may touch it until the pool is done.
+  const pool = openPool(runDir);
+  if (pool) return poolAction(runDir, c, pool);
   // A bringing-back that was cut short is finished before anything else needs the tree.
   if (run.pending_unpark) return execAction(factoryCmd(runDir, 'commit', run.pending_unpark.task, '--unpark'));
   const landed = fixLanded(runDir, c);
   if (landed) return execAction(factoryCmd(runDir, 'commit', landed, '--unpark'));
   const pending = tasks.filter((t) => !doneOf(runDir, t.id));
   if (pending.length) {
-    // A lenient run goes on past a parked task: a task after it is still attempted. One exception:
-    // a task waiting for a fix that is still to come holds the tasks after it back, as they would
-    // otherwise be built on work that the fix is about to change.
-    const lenient = isLenient(run);
-    const open = (id) => {
-      const d = doneOf(runDir, id);
-      if (d?.state === 'approved') return true;
-      if (!lenient || d?.state !== 'parked') return false;
-      return !(d.waits_for && !doneOf(runDir, d.waits_for));
-    };
-    const ready = pending.find((t) => (t.after ?? []).every(open));
-    if (ready) return taskAction(runDir, c, ready);
+    const readyList = readyTasks(runDir, run, pending);
+    const ready = readyList[0];
+    if (ready) {
+      if (poolPlanWhy(runDir, c, readyList, run).members) return execAction(factoryCmd(runDir, 'pool', 'open'));
+      // Work held out of the tree by a failed pool attempt goes back in before the task runs alone.
+      if (existsSync(join(taskDir(runDir, ready.id), 'held.patch'))) return execAction(factoryCmd(runDir, 'pool', 'take', ready.id));
+      return taskAction(runDir, c, ready);
+    }
     return parkAction(runDir, pending[0].id, 'depends on parked task');
   }
   // Nothing is pending. A parked task that something has landed since is retried before the
@@ -614,13 +770,14 @@ const withoutTime = ({ at: _at, ...rest }) => JSON.stringify(rest);
 
 // The same dispatch returned three times in a row, with nothing in between, is not progress.
 function guardRepeat(runDir, action) {
-  if (action.action !== 'dispatch' && action.action !== 'exec') return action;
+  if (action.action !== 'dispatch' && action.action !== 'dispatch_all' && action.action !== 'exec') return action;
   if (isGate(action)) return action;
   const path = join(runDir, ACTIONS_LOG);
   const recent = readJsonLines(path).slice(-STUCK_REPEATS);
   const mine = withoutTime(action);
   if (recent.length === STUCK_REPEATS && recent.every((l) => withoutTime(l) === mine)) {
-    const what = action.action === 'dispatch' ? `${action.agent}${action.task ? ` for ${action.task}` : ''}` : action.command;
+    const what = action.action === 'dispatch' ? `${action.agent}${action.task ? ` for ${action.task}` : ''}`
+      : action.action === 'dispatch_all' ? `workers for ${action.dispatches.map((d) => d.task).join(', ')}` : action.command;
     return halt(runDir, 'stuck', `${what} was returned ${STUCK_REPEATS} times with nothing new`);
   }
   appendLine(path, JSON.stringify({ ...action, at: new Date().toISOString() }));
