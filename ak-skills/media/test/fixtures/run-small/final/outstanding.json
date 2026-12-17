@@ -1,0 +1,1 @@
+[{"scenario": "S-3", "text": "The new-match count shows zero until the list is refreshed. See {where} for the failing case.", "where": ["src/search/list.tsx"]}]

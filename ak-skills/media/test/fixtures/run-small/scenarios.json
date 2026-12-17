@@ -1,0 +1,5 @@
+[
+  {"id": "S-1", "title": "Saving a search stores its name", "covers": ["R-1"], "check": {"checker": "playwright: save-search flow"}},
+  {"id": "S-2", "title": "A saved search reopens with its filters", "covers": ["R-1"], "check": {"checker": "unit: saved-search store"}},
+  {"id": "S-3", "title": "The list shows the new-match count", "covers": ["R-2"], "check": {"checker": "playwright: list count"}}
+]

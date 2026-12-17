@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
+import { writeFileSync } from 'node:fs';
+import { prDataFromRun } from './lib/from-run.mjs';
+import { validatePrData } from './lib/prdata.mjs';
 
 // Subcommand table: later tasks register more entries here.
 const commands = {
@@ -31,6 +34,17 @@ const commands = {
         result.video = narrateOver(result, opt.over, JSON.parse(readFileSync(opt.at, 'utf8')), join(outDir, 'over'));
       }
       console.log(JSON.stringify(result, null, 2));
+    },
+  },
+  'from-run': {
+    usage: 'from-run <runDir> <out.json>',
+    run([runDir, outPath]) {
+      if (!runDir || !outPath) throw new Error('usage: media from-run <runDir> <out.json>');
+      const data = prDataFromRun(runDir);
+      const v = validatePrData(data);
+      if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
+      writeFileSync(outPath, JSON.stringify(data, null, 2) + '\n');
+      console.log(outPath);
     },
   },
 };
