@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
-import { escHtml as h, escCell, escMdText, slug, isHttpUrl } from './esc.mjs';
+import { escHtml as h, escCell, escMdText, slug, isHttpUrl, encodeMdUrl } from './esc.mjs';
 
 const INLINE_LIMIT = 8 * 1024 * 1024;
 const LABEL = { pass: 'Pass', fail: 'Fail', partial: 'Partial', 'not tested': 'Not tested' };
@@ -162,7 +162,7 @@ export function reportMd(d) {
   }
   out.push('## Demo', '');
   if (!d.demo) out.push('No recording for this change.');
-  else if (isHttpUrl(d.demo.mp4_url)) out.push(`[Recording (${Math.round(d.demo.seconds || 0)} s)](${d.demo.mp4_url.replace(/[()\[\]\s]/g, (c) => ({ '(': '%28', ')': '%29', '[': '%5B', ']': '%5D' })[c] || '%20')})`);
+  else if (isHttpUrl(d.demo.mp4_url)) out.push(`[Recording (${Math.round(d.demo.seconds || 0)} s)](${encodeMdUrl(d.demo.mp4_url)})`);
   else out.push('The recording is not available.');
   return out.join('\n') + '\n';
 }

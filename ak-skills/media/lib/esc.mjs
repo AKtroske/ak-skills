@@ -25,3 +25,8 @@ export function slug(s) {
 }
 
 export const isHttpUrl = (u) => typeof u === 'string' && /^https?:\/\/[^\s"'<>]+$/i.test(u);
+
+// Percent-encode the characters that would end a Markdown link target early.
+export function encodeMdUrl(u) {
+  return String(u).replace(/[()\[\]\s]/g, (c) => ({ '(': '%28', ')': '%29', '[': '%5B', ']': '%5D' })[c] || '%20');
+}

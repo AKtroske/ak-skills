@@ -5,6 +5,7 @@ import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
 import { prDataFromRun } from './lib/from-run.mjs';
 import { validatePrData } from './lib/prdata.mjs';
+import { renderBody } from './lib/body.mjs';
 import { walkthroughHtml, architectureHtml, reportMd } from './lib/page.mjs';
 
 // Subcommand table: later tasks register more entries here.
@@ -44,6 +45,18 @@ const commands = {
       const v = validatePrData(data);
       if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
       writeFileSync(outPath, JSON.stringify(data, null, 2) + '\n');
+      console.log(outPath);
+    },
+  },
+  body: {
+    usage: 'body <pr-data.json> <out.md>',
+    run([dataPath, outPath]) {
+      if (!dataPath || !outPath) throw new Error('usage: media body <pr-data.json> <out.md>');
+      const d = JSON.parse(readFileSync(dataPath, 'utf8'));
+      const v = validatePrData(d);
+      if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
+      const template = readFileSync(new URL('../skills/open-pr/assets/pr-body.md', import.meta.url), 'utf8');
+      writeFileSync(outPath, renderBody(d, template));
       console.log(outPath);
     },
   },
