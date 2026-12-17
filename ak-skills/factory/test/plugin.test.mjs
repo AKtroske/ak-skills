@@ -320,12 +320,13 @@ test('plugin.json and marketplace.json agree on version 1.9.0', () => {
   assert.match(plugin.description, /mental-model/);
 });
 
-test('factory-run step 7 hands the pull request to the profile skill, with a one-shot command fallback', () => {
+test('factory-run step 8 hands the pull request to the profile skill, with a one-shot command fallback', () => {
   const { text } = readSkill('factory-run');
   assert.match(text, /When the action has a `skill`/);
   assert.match(text, /--run <run_dir>/);
   assert.match(text, /--draft/);
   assert.match(text, /`ok: false`, run `command` once/);
+  assert.match(text, /when `worktree` is not null, `cd` into it first/);
 });
 
 const skillTexts = () => Object.keys(SKILL_LIMITS).map((n) => [n, readSkill(n).text]);
