@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
 import { prDataFromRun } from './lib/from-run.mjs';
 import { validatePrData } from './lib/prdata.mjs';
+import { walkthroughHtml, architectureHtml, reportMd } from './lib/page.mjs';
 
 // Subcommand table: later tasks register more entries here.
 const commands = {
@@ -44,6 +46,31 @@ const commands = {
       if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
       writeFileSync(outPath, JSON.stringify(data, null, 2) + '\n');
       console.log(outPath);
+    },
+  },
+  page: {
+    usage: 'page <pr-data.json> <outDir> [--embed link|inline|markdown-attach] [--mp4 path]',
+    run(argv) {
+      const pos = []; const opt = {};
+      for (let i = 0; i < argv.length; i++) {
+        if (argv[i].startsWith('--')) opt[argv[i].slice(2)] = argv[++i];
+        else pos.push(argv[i]);
+      }
+      const [dataPath, outDir] = pos;
+      const embed = opt.embed || 'link';
+      if (!dataPath || !outDir || !['link', 'inline', 'markdown-attach'].includes(embed)) {
+        throw new Error('usage: media page <pr-data.json> <outDir> [--embed link|inline|markdown-attach] [--mp4 path]');
+      }
+      const d = JSON.parse(readFileSync(dataPath, 'utf8'));
+      const v = validatePrData(d);
+      if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
+      mkdirSync(outDir, { recursive: true });
+      const files = ['walkthrough.html', 'report.md'];
+      writeFileSync(join(outDir, 'walkthrough.html'), walkthroughHtml(d, { embed, mp4Path: opt.mp4 }));
+      const arch = architectureHtml(d);
+      if (arch) { writeFileSync(join(outDir, 'architecture.html'), arch); files.splice(1, 0, 'architecture.html'); }
+      writeFileSync(join(outDir, 'report.md'), reportMd(d));
+      console.log(files.map((f) => join(outDir, f)).join('\n'));
     },
   },
 };
