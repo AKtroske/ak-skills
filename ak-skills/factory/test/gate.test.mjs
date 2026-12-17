@@ -414,6 +414,8 @@ test('the open_pr action carries the profile skill, the run folder and the workt
   assert.equal(a.skill, 'ak-skills:open-pr');
   assert.equal(a.run_dir, withSkill.runDir);
   assert.equal(a.worktree, loadRun(withSkill.runDir).worktree);
+  assert.equal(a.base, loadRun(withSkill.runDir).pr_base);
+  assert.ok(a.base);
   assert.match(a.command, /^cd .* && git push -u origin /);
   const plain = writeGate(setup({ profile: { ...BASE_PROFILE, pull_request: PR_TEMPLATE } }).runDir);
   assert.equal(plain.skill, null);

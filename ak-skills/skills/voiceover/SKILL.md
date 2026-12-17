@@ -12,7 +12,7 @@ Turns a script into narration WAVs in the owner's cloned voice, checks each line
 1. Get the script. Take the owner's text, or write one line per scene from the video or frames. Format: one `id|text` per line, for example `01|Buyers can now find local agents.` Keep each line short and plain. Spell out anything a voice would stumble on.
 2. Run it:
    ```
-   bin/media voiceover <script.txt> <outDir> [--engine qwen-small|qwen-large|say] [--over video.mp4 --at times.json]
+   ${CLAUDE_PLUGIN_ROOT}/bin/media voiceover <script.txt> <outDir> [--engine qwen-small|qwen-large|say] [--over video.mp4 --at times.json]
    ```
    - `--over` narrates a video: `times.json` maps each line id to its start second, like `{"01": 0, "02": 7.5}`. The narrated video lands in `<outDir>/over/`.
    - The first run builds a Python venv in `~/.cache/ak-demo/venv` and installs the speech package. Later runs reuse it.

@@ -5,7 +5,7 @@ description: Use when the owner wants a short recording of what shipped, as in /
 
 # Demo
 
-Makes `demo.mp4` and a short silent `demo.gif` that show what a change delivered, narrated when the voice works. Output goes to `<dir>`: `<run>/demo/` for a Factory run, otherwise `./output/demo/<branch>/`. This is the folder `open-pr` and `open-pr-publish` read from.
+Makes `demo.mp4` and a short silent `demo.gif` that show what a change delivered, narrated when the voice works. Output goes to `<dir>` (voiceover and assemble leave a `.gitignore` of `*` there): `<run>/demo/` for a Factory run, otherwise `./output/demo/<branch>/`. This is the folder `open-pr` and `open-pr-publish` read from.
 
 No screenshots. Never take one, and never view an image. Video is the only visual. The GIF and any poster frame are cut from the video by ffmpeg and nobody looks at them.
 
@@ -17,7 +17,7 @@ No screenshots. Never take one, and never view an image. Video is the only visua
    3. loose inputs (a video, a description)
 2. Write the story yourself, first person, plain and direct, about what was delivered. Pace is about 190 words a minute. Aim for 20 to 40 seconds for a small change and at most 120 seconds for a big one. That is about 65 to 125 words for 20 to 40 seconds, and at most 380 words for 120. Write `script.trace.md` next to it: one line per claim naming what shows it (a scenario, a check result, a commit or a clip). A claim with no trace is cut.
 3. Get visuals, falling to the next when one fails:
-   1. clips the UI checks already recorded: `<run>/evidence/<scenario>/video-<viewport>.webm`
+   1. clips the UI checks already recorded: glob `<run>/evidence/*/*/video-*.webm` (that is `<run>/evidence/<S-n>/<ui-scenario-id>/video-<viewport>.webm`)
    2. a fresh Playwright recording of the story's flow through the repo's adapter (read `.claude/open-pr.md`, section `## Demo`, for starting the app, signing in and seeding)
    3. diagram scenes rendered to video, for backend-only work: an HTML page of boxes and arrows, recorded for a few seconds with the same Playwright recorder (never view it)
    4. none: skip voiceover and assembly entirely; the PR body just has no demo block

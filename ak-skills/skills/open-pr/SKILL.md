@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Use when a change is ready for a pull request, as in /open-pr [--run <run-dir>] [--draft] [--refresh <PR>], or when a Factory run hands over its branch.
+description: Use when a change is ready for a pull request, as in /open-pr [--run <run-dir>] [--draft] [--base <branch>] [--refresh <PR>] [<TICKET-ID>], or when a Factory run hands over its branch.
 ---
 
 # Open PR
@@ -9,7 +9,9 @@ Opens a pull request in one shape: Intent, Requirements, Verification, Needs hum
 
 Nothing blocks the PR. If the demo or any artifact step fails, fall back and open the PR anyway. Never commit to `main`; branches are `ak/<slug>`. No screenshots, and never view an image.
 
-`<dir>` is `<run>/demo/` with `--run`, otherwise `./output/demo/<branch>/`. `pr-data.json`, the pages, `body.md` and the demo media all go there, because `/demo` writes there and `open-pr-publish` reads from it.
+`<dir>` is `<run>/demo/` with `--run`, otherwise `./output/demo/<branch>/`. `pr-data.json`, the pages, `body.md` and the demo media all go there, because `/demo` writes there and `open-pr-publish` reads from it. The media tools write a `.gitignore` of `*` there, since narration WAVs can be in a cloned voice.
+
+`<base>` is the `--base` value when given, otherwise the repo's default branch: `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`.
 
 Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish`. `PrData` is the one JSON file they share.
 
@@ -19,7 +21,7 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
 2. Gather `PrData` into `<dir>/pr-data.json`:
    - With `--run <run-dir>`: `${CLAUDE_PLUGIN_ROOT}/bin/media from-run <run-dir> <dir>/pr-data.json`.
    - Otherwise build it from the session, the spec or plan you worked from, and the commits. Verification comes from the checks you just ran, or says it was not recorded.
-   - Write these yourself: `title`, `intent` (what was asked and why, one or two short paragraphs), `needs_human`, `implementation` and `architecture`.
+   - Write these yourself: `title`, `intent` (what was asked and why, one or two short paragraphs; a ticket id ends it as a last line `Ref <ID>`), `needs_human`, `implementation` and `architecture`.
    - `needs_human`: plain sentences a person can act on. No task ids, JSON or file paths.
    - `implementation`: `architecture` is a few lines of high-level shape; `details` is a short list of notable things (migrations, flags, settings, docs touched).
    - `architecture.parts` and `links`: only when the change has a shape worth drawing. Each part has `id`, `name`, `does`, `files`, `requirements`.
@@ -32,12 +34,12 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
    ${CLAUDE_PLUGIN_ROOT}/bin/media body <dir>/pr-data.json <dir>/body.md
    ```
    The body comes from `assets/pr-body.md` in this skill. Add `--embed link|inline|markdown-attach` to `page` only if the default fails.
-6. Open it: `gh pr create --title <title> --body-file <dir>/body.md`, with `--draft` when any of these holds: `--draft` was given, any verification row is `fail`, `not tested` or `partial`, or `needs_human` is not empty. Then publish:
+6. Open it: `gh pr create --base <base> --title <title> --body-file <dir>/body.md`, with `--draft` when any of these holds: `--draft` was given, any verification row is `fail`, `not tested` or `partial`, or `needs_human` is not empty. Then publish:
    ```
    ${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish <pr-url> <dir> [--lead html|markdown|comment] [--narrated] [--seconds <n>]
    ```
    It pushes `demo.mp4` and `demo.gif` to the `ak/<suffix>-assets` branch, publishes the pages with fallbacks, and puts the demo block in the PR body. It prints one JSON line `{ok, mode, assets, warnings}`. Pass `--narrated` when the voice was used, and `--seconds` with the demo length. Report its warnings; they do not fail the PR.
-7. `--refresh <PR>`: push the branch first, re-run steps 2, 4 and 5 for the new head, then recompute draft status as in step 6 and run `gh pr ready <PR>` or leave it a draft accordingly, then `open-pr-publish` on the existing PR. It does not open a new PR.
+7. `--refresh <PR>`: push the branch first, re-run steps 2, 4 and 5 for the new head, then rewrite the description with `gh pr edit <PR> --body-file <dir>/body.md`. Recompute draft status as in step 6: when it needs a draft and the PR is ready, run `gh pr ready <PR> --undo`; when it does not and the PR is a draft, run `gh pr ready <PR>`. Then run `open-pr-publish` on the existing PR. It does not open a new PR.
 
 ## Rules
 
@@ -45,7 +47,7 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
 - The PR is a draft whenever something failed, was not tested or needs the owner.
 - A demo or artifact failure never stops the PR. Say what fell back in the final report.
 - Seeded or invented people only in any recording or page.
-- A Linear ticket is linked if one exists, never searched for or asked about.
+- A ticket id (`[A-Z]+-\d+`) in the arguments or the branch name is linked as `Ref <ID>`, the last line of the Intent. Never search for a ticket or ask about one; no ticket is fine.
 
 ## Finish
 

@@ -372,11 +372,12 @@ export function finishedAction(runDir) {
   // One pass, so a value that contains `{body}` is never substituted again. Each placeholder is
   // a whole shell word (the profile checks that), so a single-quoted value is one safe word.
   const pr = loadRunProfile(runDir, run).pull_request;
-  const values = { branch: shellQuote(run.branch ?? ''), base: shellQuote(pr.base ?? run.pr_base ?? ''), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
+  const base = pr.base ?? run.pr_base ?? '';
+  const values = { branch: shellQuote(run.branch ?? ''), base: shellQuote(base), title: shellQuote(prTitle(runDir, run)), body: shellQuote(body), draft_flag: draft ? '--draft' : '' };
   const filled = pr.command.replace(PR_PLACEHOLDERS, (_, k) => values[k]).trim();
   // The command runs in the run's worktree, whatever folder the caller is in.
   const command = run.worktree ? `cd ${shellQuote(run.worktree)} && ${filled}` : filled;
-  return { action: 'open_pr', draft, body, command, skill: pr.skill ?? null, run_dir: resolve(runDir), worktree: run.worktree ?? null, ...hand };
+  return { action: 'open_pr', draft, body, command, base: base || null, skill: pr.skill ?? null, run_dir: resolve(runDir), worktree: run.worktree ?? null, ...hand };
 }
 
 function stopEnvironments(run, profile) {

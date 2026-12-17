@@ -325,7 +325,8 @@ test('factory-run step 8 hands the pull request to the profile skill, with a one
   assert.match(text, /When the action has a `skill`/);
   assert.match(text, /--run <run_dir>/);
   assert.match(text, /--draft/);
-  assert.match(text, /`ok: false`, run `command` once/);
+  assert.match(text, /`ok: false` or did not finish, run `command` once/);
+  assert.match(text, /--base <base>/);
   assert.match(text, /when `worktree` is not null, `cd` into it first/);
 });
 
@@ -431,7 +432,7 @@ test('the media skills (voiceover, demo, open-pr) have name and description fron
 
 test('open-pr names its publisher, template, repo file and flags, and ends with a JSON line', () => {
   const { text } = readSkill('open-pr');
-  for (const s of ['bin/open-pr-publish', 'pr-body.md', '.claude/open-pr.md', '--refresh', '--run', '--draft']) assert.ok(text.includes(s), s);
+  for (const s of ['bin/open-pr-publish', 'pr-body.md', '.claude/open-pr.md', '--refresh', '--run', '--draft', '--base', 'gh pr edit <PR> --body-file', 'gh pr ready <PR> --undo', 'Ref <ID>']) assert.ok(text.includes(s), s);
   assert.match(text, /"ok": true, "pr_url"/);
   assert.match(text, /nothing to open/);
   assert.ok(existsSync(join(SKILLS_DIR, 'open-pr', 'references', 'repo-checks.md')));
@@ -444,6 +445,11 @@ test('demo says no screenshots and names the four visual sources in order', () =
   const at = ['clips the UI checks', 'fresh Playwright recording', 'diagram scenes', 'none'].map((s) => text.indexOf(s));
   assert.ok(at.every((i) => i >= 0), `all four present: ${at}`);
   assert.deepEqual(at, [...at].sort((a, b) => a - b));
+});
+
+test('voiceover runs the plugin binary by its plugin path and demo globs the real clip path', () => {
+  assert.match(readSkill('voiceover').text, /\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/media voiceover/);
+  assert.ok(readSkill('demo').text.includes('<run>/evidence/*/*/video-*.webm'));
 });
 
 test('the new skill files do not contain the repo or auth-vendor words or a home path', () => {
