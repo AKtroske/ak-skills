@@ -15,8 +15,13 @@ export function assetsBranch(headBranch) {
 }
 
 function parseRepo(prUrl) {
-  const m = /^https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(prUrl);
-  return m ? { owner: m[1], repo: m[2] } : null;
+  const m = /^(https?):\/\/([^/@\s]+)\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(prUrl);
+  return m ? { scheme: m[1], host: m[2], owner: m[3], repo: m[4] } : null;
+}
+
+// Never let a credential in a URL reach a warning.
+export function redact(s) {
+  return String(s ?? '').replace(/(https?:\/\/)[^@\s/]+@/g, '$1***@');
 }
 
 // The steps for one lead, in order. Pure apart from checking which files exist in dir.
@@ -46,7 +51,9 @@ export function replaceDemoBlock(body, block) {
   const first = body.search(re);
   if (first >= 0) {
     let seen = false;
-    return body.replace(re, () => (seen ? '' : ((seen = true), block))).replace(/\n{3,}/g, '\n\n');
+    const out = body.replace(re, () => (seen ? '' : ((seen = true), '\u0000BLOCK\u0000')));
+    const [before, after] = out.split('\u0000BLOCK\u0000');
+    return `${before.replace(/\n{3,}$/, '\n\n')}${block}${after.replace(/^\n{3,}/, '\n\n')}`;
   }
   const lines = body.split('\n');
   const i = lines.findIndex((l) => l.startsWith('✅ '));
@@ -56,55 +63,62 @@ export function replaceDemoBlock(body, block) {
 }
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function demoBlockFor({ mp4, gif, seconds }) {
+function demoBlockFor({ mp4, gif, seconds, narrated }) {
   const d = {
     intent: '', requirements: [], needs_human: [], implementation: null,
     verification: { recorded: false },
-    demo: { narrated: false, seconds, gif_url: gif, mp4_url: mp4 },
+    demo: { narrated: !!narrated, seconds, gif_url: gif, mp4_url: mp4 },
   };
   const out = renderBody(d, '{{verification}}');
   return out.slice(out.indexOf(DEMO_START), out.indexOf(DEMO_END) + DEMO_END.length);
 }
 
-function pushAssets({ dir, branch, run, warnings }) {
+function pushAssets({ dir, branch, repo, run, warnings }) {
   const files = MEDIA.filter((f) => existsSync(join(dir, f)));
   if (!files.length) return [];
-  const origin = run('git', ['remote', 'get-url', 'origin']);
-  const url = origin.stdout.trim();
-  if (origin.code !== 0 || !url) { warnings.push('assets: no origin remote, media not uploaded'); return []; }
-  const tmp = mkdtempSync(join(tmpdir(), 'open-pr-assets-'));
+  // The push target comes from the PR URL, never from the checkout's origin.
+  const url = `${repo.scheme}://${repo.host}/${repo.owner}/${repo.repo}.git`;
+  let tmp;
   try {
+    tmp = mkdtempSync(join(tmpdir(), 'open-pr-assets-'));
     for (const f of files) copyFileSync(join(dir, f), join(tmp, f));
     const g = (...a) => run('git', a, { cwd: tmp });
-    const ident = ['-c', 'user.name=open-pr', '-c', 'user.email=open-pr@users.noreply.github.com'];
     const steps = [
       ['init', '-q'],
       ['add', ...files],
-      [...ident, 'commit', '-q', '-m', 'Demo media'],
+      ['-c', 'user.name=open-pr', '-c', 'user.email=open-pr@users.noreply.github.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'Demo media'],
       ['push', '--force', url, `HEAD:refs/heads/${branch}`],
     ];
-    for (const s of steps) {
-      const r = g(...s);
-      if (r.code !== 0) { warnings.push(`assets: git ${s.find((x) => !x.startsWith('-') && x !== 'user.name=open-pr' && !x.startsWith('user.')) } failed: ${r.stderr.trim()}`); return []; }
+    for (const st of steps) {
+      const r = g(...st);
+      if (r.code !== 0) { warnings.push(`assets: git ${st.includes('push') ? 'push' : st.includes('commit') ? 'commit' : st[0]} failed: ${redact(r.stderr.trim())}`); return []; }
     }
     return files;
+  } catch (e) {
+    warnings.push(`assets: ${redact(e.message || e)}`);
+    return [];
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = runCmd }) {
+export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = runCmd, narrated = false, seconds }) {
   const warnings = [];
   const repo = parseRepo(prUrl);
   const view = run('gh', ['pr', 'view', prUrl, '--json', 'headRefName,body,url']);
   let pr = {};
   try { pr = JSON.parse(view.stdout); } catch { /* falls back to the given values */ }
-  if (view.code !== 0) warnings.push(`pr view failed: ${view.stderr.trim()}`);
+  if (view.code !== 0) warnings.push(`pr view failed: ${redact(view.stderr.trim())}`);
+  else if (!pr || typeof pr !== 'object') warnings.push('pr view returned unparseable output');
+  const bodyKnown = view.code === 0 && pr && typeof pr === 'object' && typeof pr.body === 'string';
+  if (!pr || typeof pr !== 'object') pr = {};
   const head = headBranch || pr.headRefName;
   const branch = assetsBranch(head);
 
   // Media first: pages and the body may point at it.
-  const pushed = repo && head ? pushAssets({ dir, branch, run, warnings }) : [];
+  if (!repo) warnings.push('assets: could not parse owner/repo from the PR URL, media not uploaded');
+  else if (!head) warnings.push('assets: head branch unknown (pr view failed and none given), media not uploaded');
+  const pushed = repo && head ? pushAssets({ dir, branch, repo, run, warnings }) : [];
   const assets = pushed.map((f) => `https://github.com/${repo.owner}/${repo.repo}/blob/${branch}/${f}?raw=true`);
 
   // Pages, with fallbacks.
@@ -118,7 +132,7 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
     const results = [];
     for (const s of steps) {
       const r = run(s.cmd, s.args);
-      if (r.code !== 0) warnings.push(`${s.kind} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
+      if (r.code !== 0) warnings.push(`${s.kind} failed: ${redact(r.stderr.trim()) || `exit ${r.code}`}`);
       results.push({ kind: s.kind, ok: r.code === 0 });
     }
     return results;
@@ -146,21 +160,23 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
   if (!published) mode = 'comment';
 
   // Demo block in the PR body.
-  if (assets.length) {
+  if (assets.length && !bodyKnown) {
+    warnings.push('body: PR body unavailable, demo block not added');
+  } else if (assets.length) {
     const url = (f) => assets.find((a) => a.includes(`/${f}?`));
-    let seconds = 0;
-    if (existsSync(join(dir, 'demo.mp4'))) {
+    let secs = Number.isFinite(seconds) ? seconds : 0;
+    if (!Number.isFinite(seconds) && existsSync(join(dir, 'demo.mp4'))) {
       const p = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', join(dir, 'demo.mp4')]);
       const s = parseFloat(p.stdout);
-      if (p.code === 0 && Number.isFinite(s)) seconds = s;
+      if (p.code === 0 && Number.isFinite(s)) secs = s;
     }
-    const block = demoBlockFor({ mp4: url('demo.mp4'), gif: url('demo.gif'), seconds });
+    const block = demoBlockFor({ mp4: url('demo.mp4'), gif: url('demo.gif'), seconds: secs, narrated });
     const tmp = mkdtempSync(join(tmpdir(), 'open-pr-body-'));
     try {
       const file = join(tmp, 'body.md');
-      writeFileSync(file, replaceDemoBlock(pr.body ?? '', block));
+      writeFileSync(file, replaceDemoBlock(pr.body, block));
       const r = run('gh', ['pr', 'edit', prUrl, '--body-file', file]);
-      if (r.code !== 0) warnings.push(`body: gh pr edit failed: ${r.stderr.trim()}`);
+      if (r.code !== 0) warnings.push(`body: gh pr edit failed: ${redact(r.stderr.trim())}`);
     } finally {
       // The tests read the file after publish returns, so only remove it when it is not a fake run.
       if (run === runCmd) rmSync(tmp, { recursive: true, force: true });

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assetsBranch, publishSteps, publish, replaceDemoBlock } from '../lib/publish.mjs';
+import { assetsBranch, publishSteps, publish, replaceDemoBlock, redact } from '../lib/publish.mjs';
 import { DEMO_START, DEMO_END } from '../lib/body.mjs';
 
 const PR = 'https://github.com/acme/widgets/pull/7';
@@ -54,7 +54,8 @@ test('media goes through a temp git repo, only demo files, force push to the ass
   const push = calls.find((c) => c.line.includes(' push '));
   assert.ok(push.line.includes('--force'));
   assert.ok(push.line.includes('HEAD:refs/heads/ak/gold-pr-assets'));
-  assert.ok(push.line.includes('git@github.com:acme/widgets.git'));
+  assert.equal(push.args[2], 'https://github.com/acme/widgets.git');
+  assert.ok(!calls.some((c) => c.line.startsWith('git remote')));
   assert.notEqual(push.opts.cwd, dir);
   assert.ok(calls.some((c) => c.line.startsWith('git init')));
   const add = calls.find((c) => c.cmd === 'git' && c.args.includes('add'));
@@ -178,4 +179,73 @@ test('replaceDemoBlock inserts after the counts line, or appends', () => {
   assert.ok(out.indexOf(DEMO_START) < out.indexOf('| a |'));
   const app = replaceDemoBlock('Just text\n', block);
   assert.ok(app.startsWith('Just text') && app.trimEnd().endsWith(DEMO_END));
+});
+
+test('failed pr view: no body edit, warning, artifacts still attempted', () => {
+  for (const bad of [{ code: 1, stdout: '' }, { code: 0, stdout: 'not json' }, { code: 0, stdout: '{"headRefName":"x"}' }]) {
+    const dir = mkdir();
+    const f = fake();
+    const run = (cmd, args, o) => (`${cmd} ${args.join(' ')}`.startsWith('gh pr view') ? { code: bad.code, stdout: bad.stdout, stderr: 'nope' } : f.run(cmd, args, o));
+    const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run });
+    assert.ok(!f.calls.some((c) => c.line.startsWith('gh pr edit')));
+    assert.ok(r.warnings.some((w) => /body/.test(w) || /pr view/.test(w)));
+    assert.equal(r.mode, 'html');
+  }
+});
+
+test('unknown head branch warns why assets were skipped', () => {
+  const dir = mkdir();
+  const f = fake();
+  const run = (cmd, args, o) => (`${cmd} ${args.join(' ')}`.startsWith('gh pr view') ? { code: 1, stdout: '', stderr: 'x' } : f.run(cmd, args, o));
+  const r = publish({ prUrl: PR, dir, lead: 'html', run });
+  assert.ok(r.warnings.some((w) => /head branch unknown/.test(w)));
+  assert.ok(!f.calls.some((c) => c.line.includes(' push ')));
+});
+
+test('unparseable PR url warns', () => {
+  const f = fake();
+  const r = publish({ prUrl: 'nonsense', dir: mkdir(), headBranch: HEAD, lead: 'comment', run: f.run });
+  assert.ok(r.warnings.some((w) => /owner\/repo/.test(w)));
+});
+
+test('redact strips credentials; warnings never carry them', () => {
+  assert.equal(redact('fatal: https://user:tok@github.com/a/b.git denied'), 'fatal: https://***@github.com/a/b.git denied');
+  const dir = mkdir();
+  const f = fake();
+  const run = (cmd, args, o) => (args.includes('push') ? { code: 1, stdout: '', stderr: 'bad https://u:SECRET@github.com/a/b.git' } : f.run(cmd, args, o));
+  const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run });
+  assert.ok(r.warnings.length && !r.warnings.join('\n').includes('SECRET'));
+});
+
+test('a throw while preparing assets becomes a warning; artifacts still publish', () => {
+  const dir = mkdir();
+  const f = fake();
+  const real = join(dir, 'demo.mp4');
+  // demo.mp4 as a directory makes copyFileSync throw.
+  rmSync(real); mkdirSync(real);
+  const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  assert.equal(r.mode, 'html');
+  assert.ok(r.warnings.some((w) => /^assets:/.test(w)));
+});
+
+test('commit disables gpg signing', () => {
+  const f = fake();
+  publish({ prUrl: PR, dir: mkdir(), headBranch: HEAD, lead: 'html', run: f.run });
+  assert.ok(f.calls.find((c) => c.args.includes('commit')).args.includes('commit.gpgsign=false'));
+});
+
+test('replaceDemoBlock leaves blank lines elsewhere untouched', () => {
+  const block = `${DEMO_START}\nnew\n${DEMO_END}`;
+  const fence = '```\na\n\n\n\nb\n```';
+  const body = `${fence}\n\n${DEMO_START}\nx\n${DEMO_END}\n\ntail\n`;
+  const out = replaceDemoBlock(body, block);
+  assert.ok(out.includes(fence));
+});
+
+test('narrated and seconds flow into the demo block', () => {
+  const f = fake();
+  publish({ prUrl: PR, dir: mkdir(), headBranch: HEAD, lead: 'html', run: f.run, narrated: true, seconds: 42 });
+  const edit = f.calls.find((c) => c.line.startsWith('gh pr edit'));
+  const text = readFileSync(edit.args[edit.args.indexOf('--body-file') + 1], 'utf8');
+  assert.ok(text.includes('Narrated demo (42 s)'));
 });
