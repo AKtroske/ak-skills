@@ -83,7 +83,9 @@ the spec was written. The move is recorded and shown by `factory status`.
 Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
 per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
-run's worktree, and `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
+run's worktree. Add `"skill": "plugin:skill"`, as in `ak-skills:open-pr`, and `factory-run`
+opens the pull request through that skill with `--run <run folder>` (and `--draft` for a
+needs-human run), running `command` once only if the skill reports `ok: false`. `{base}` is `pull_request.base` when the value is `{ "command", "base" }`,
 else the branch checked out when the run started), and optionally `models`, `plan`, `review`,
 `build`, `verify`, `start` and `context`. This repository's own profile is at
 [`.factory/profile.json`](.factory/profile.json). Runs live outside the repository, under

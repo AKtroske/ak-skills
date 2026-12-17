@@ -19,8 +19,8 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 6. Run the `after` command. When your harness reported the agent's token count, add it to the end of the command first: ` --tokens <n>`, and ` --tool-uses <n>` and ` --duration-ms <n>` when it reported those. Add nothing when it reported no token count. Never estimate a number.
    - `dispatch_all`: do steps 4 to 6 for each entry of `dispatches`. Call the Agent tool for all of them in one message, so they run at the same time. When every agent has returned, run each entry's `after`, one at a time. Then run `factory next --run <run-id>` and do the action it prints.
 7. `exec`: run `command` with a timeout of `timeout_s` seconds. When `timeout_s` is over 540, run it in the background and wait for it to finish.
-8. `open_pr`: the run is finished and the guard no longer applies. `command` pushes a branch and opens a pull request, so it acts outside this machine. Run it once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. When the action has a `summary`, relay it as it is, one line each, then ask only its `ask` question when that is not null. Say no task id without its title, print no JSON, and show no command line unless the person has to run one. Then stop.
-9. If the `open_pr` command fails, show its error and the path in `body`, and stop.
+8. `open_pr`: the run is finished and the guard no longer applies. It acts outside this machine. When the action has a `skill`, call the Skill tool with it and the args `--run <run_dir>`, adding `--draft` when `draft` is true, working in `worktree`. That skill pushes and opens the pull request; this is the one time this procedure runs work it did not get as a command. If the JSON on its last line has `ok: false`, run `command` once, exactly as given. Without a `skill`, run `command` once, exactly as given. Report the pull request link and the end state: needs-human when `draft` is true, verified when it is false. When the action has a `summary`, relay it as it is, one line each, then ask only its `ask` question when that is not null. Say no task id without its title, print no JSON, and show no command line unless the person has to run one. Then stop.
+9. If the `open_pr` skill and `command` both fail, show the error and the path in `body`, and stop.
 10. `done` or `refuse`: run `factory status --run <run-id>`, show its output and any `reason`, and stop. When the action or the status has a `summary`, relay it as in step 8 and ask only its `ask` question.
 
 ## When a command fails
@@ -39,5 +39,6 @@ You carry one locked Factory run to its end by doing what the CLI tells you, one
 - Never ask the user anything. The spec stage was the time for questions.
 - Never skip, reorder or change an action, other than adding the usage flags of step 6.
 - Never retry a tool call the guard refused, and never work around it.
+- The `open_pr` skill of step 8 may edit, commit and push; no other step may.
 - Never run a command that an action did not give you, other than `factory handoff`, `factory next` and `factory status` as above.
 - When the owner asks to resume a run that ended blocked, start with `factory next --run <run-id> --resume` in place of step 2; with `--here` the first step is skipped as usual. A run that ended verified or needs-human is not resumed: report the refusal and stop.

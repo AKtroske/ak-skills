@@ -141,6 +141,16 @@ test('a pull_request template with a placeholder that is not a whole shell word 
   assert.doesNotThrow(() => loadProfile(ok));
 });
 
+test('pull_request.skill names a plugin skill; a string profile has none; a bad name is rejected', () => {
+  const load = (pr) => loadProfile(tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: pr }));
+  assert.equal(load({ command: 'x', skill: 'ak-skills:open-pr' }).pull_request.skill, 'ak-skills:open-pr');
+  assert.equal(load('x').pull_request.skill, null);
+  assert.equal(load({ command: 'x' }).pull_request.skill, null);
+  for (const bad of ['open pr', 'open-pr', 'A:b', '', 7]) {
+    assert.throws(() => load({ command: 'x', skill: bad }), (e) => e instanceof ProfileError && e.message === 'profile pull_request.skill must name a plugin skill, as in plugin:skill', String(bad));
+  }
+});
+
 test('init names the plugin checklist directory by absolute path', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const r = factory(['init', '--request', 'Checklists'], { cwd: repo });

@@ -308,16 +308,24 @@ test('this repository\'s profile loads and every standing check names a known ch
   for (const s of strings) assert.ok(!/^(\/|~)/.test(s) && !s.includes('/Users/') && !s.includes('/home/'), s);
 });
 
-test('plugin.json and marketplace.json agree on version 1.8.0', () => {
+test('plugin.json and marketplace.json agree on version 1.9.0', () => {
   const plugin = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8'));
   const entry = market.plugins.find((p) => p.name === 'ak-skills');
-  assert.equal(plugin.version, '1.8.0');
-  assert.equal(market.metadata.version, '1.8.0');
-  assert.equal(entry.version, '1.8.0');
+  assert.equal(plugin.version, '1.9.0');
+  assert.equal(market.metadata.version, '1.9.0');
+  assert.equal(entry.version, '1.9.0');
   assert.equal(entry.description, plugin.description);
   for (const d of [plugin.description, entry.description, market.metadata.description]) assert.match(d, /Factory/);
   assert.match(plugin.description, /mental-model/);
+});
+
+test('factory-run step 7 hands the pull request to the profile skill, with a one-shot command fallback', () => {
+  const { text } = readSkill('factory-run');
+  assert.match(text, /When the action has a `skill`/);
+  assert.match(text, /--run <run_dir>/);
+  assert.match(text, /--draft/);
+  assert.match(text, /`ok: false`, run `command` once/);
 });
 
 const skillTexts = () => Object.keys(SKILL_LIMITS).map((n) => [n, readSkill(n).text]);

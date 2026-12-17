@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readJson, shellQuote, writeTextAtomic } from './fsx.mjs';
 import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { loadRunProfile, PR_PLACEHOLDERS } from './profile.mjs';
@@ -376,7 +376,7 @@ export function finishedAction(runDir) {
   const filled = pr.command.replace(PR_PLACEHOLDERS, (_, k) => values[k]).trim();
   // The command runs in the run's worktree, whatever folder the caller is in.
   const command = run.worktree ? `cd ${shellQuote(run.worktree)} && ${filled}` : filled;
-  return { action: 'open_pr', draft, body, command, ...hand };
+  return { action: 'open_pr', draft, body, command, skill: pr.skill ?? null, run_dir: resolve(runDir), worktree: run.worktree ?? null, ...hand };
 }
 
 function stopEnvironments(run, profile) {
