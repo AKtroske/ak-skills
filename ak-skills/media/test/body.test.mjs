@@ -119,8 +119,8 @@ test('placeholders inside untrusted text are not expanded', () => {
   d.needs_human = [];
   const out = renderBody(d, template);
   assert.ok(!out.includes('## Needs human review'));
-  assert.equal(out.split('## Intent')[1].split('## Requirements')[0].trim(), 'see {{requirements}} and {{needs_human}} and {{verification}}');
-  assert.ok(out.includes('- R-1 x {{needs_human}} {{verification}}'));
+  assert.equal(out.split('## Intent')[1].split('## Requirements')[0].trim(), 'see {{requirements}} and {{needs\\_human}} and {{verification}}');
+  assert.ok(out.includes('- R-1 x {{needs\\_human}} {{verification}}'));
   assert.equal(out.split('## Verification').length, 2);
   assert.equal(out.split('| Requirement |').length, 2);
   const clean = renderBody({ ...base(), needs_human: [] }, template);
@@ -131,4 +131,18 @@ test('unknown result label falls back to the raw string', () => {
   const d = base(); d.verification.rows[0].result = 'weird';
   const out = renderBody(d, template);
   assert.ok(out.includes('| weird |') && !out.includes('undefined'));
+});
+
+test('GitHub syntax in text is neutralised', () => {
+  const d = base();
+  d.intent = 'ping @octocat about #12 and snake_case ~~x~~';
+  d.needs_human = ['# big', '> quote', '1. first', '- dash', 'plain'];
+  const out = renderBody(d, template);
+  assert.ok(!/@octocat/.test(out) && out.includes('&#64;octocat'));
+  assert.ok(!/#12/.test(out) && out.includes('&#35;12'));
+  assert.ok(out.includes('snake\\_case \\~\\~x\\~\\~'));
+  assert.ok(out.includes('- \\# big'));
+  assert.ok(out.includes('- &gt; quote'));
+  assert.ok(out.includes('- 1\\. first'));
+  assert.ok(out.includes('- \\- dash'));
 });

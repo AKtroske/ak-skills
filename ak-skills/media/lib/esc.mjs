@@ -10,7 +10,11 @@ export function escHtml(s) {
 export function escMdText(s, oneLine = false) {
   return String(s ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/[\\\[\]()`*]/g, '\\$&')
+    .replace(/[\\\[\]()`*_~]/g, '\\$&')
+    .replace(/#(?=\d)/g, '&#35;')            // no issue / PR auto-links
+    .replace(/@(?=\w)/g, '&#64;')            // no @mentions
+    .replace(/^(#|[-+=])/gm, '\\$1')          // line-start block markers
+    .replace(/^(\d+)\./gm, '$1\\.')
     .replace(/\r\n|\r|\n/g, oneLine ? ' ' : '<br>');
 }
 
