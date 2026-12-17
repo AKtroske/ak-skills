@@ -146,7 +146,14 @@ export function voiceover({ scriptPath, outDir, cwd, requested, run = runCmd }) 
   if (engine !== 'say') {
     let pending = lines;
     for (let round = 0; round < 2 && pending.length; round++) {
-      const wers = cloneRound({ engine, lines: pending, work, rawDir, run, ref });
+      let wers;
+      try {
+        wers = cloneRound({ engine, lines: pending, work, rawDir, run, ref });
+      } catch (e) {
+        // Setup (venv, pip) or synthesis broke: every pending line takes the simpler step.
+        console.error(`voiceover: clone engine failed, using say: ${e.message}`);
+        break;
+      }
       for (const l of pending) {
         if (wers[l.id] != null && wers[l.id] <= WER_LIMIT) state.set(l.id, { engine, wer: wers[l.id] });
       }
@@ -159,8 +166,15 @@ export function voiceover({ scriptPath, outDir, cwd, requested, run = runCmd }) 
   const out = lines.map((l) => {
     const s = state.get(l.id);
     const wav = join(outDir, `${l.id}.wav`);
+    if (s.engine !== 'say') {
+      try {
+        ffmpeg(run, ['-i', join(rawDir, `${l.id}.wav`), '-af', LOUDNORM, '-ar', '24000', '-ac', '1', wav]);
+      } catch (e) {
+        console.error(`voiceover: line ${l.id} clone audio unusable, using say: ${e.message}`);
+        s.engine = 'say'; s.wer = null;
+      }
+    }
     if (s.engine === 'say') sayLine(run, l, work, wav);
-    else ffmpeg(run, ['-i', join(rawDir, `${l.id}.wav`), '-af', LOUDNORM, '-ar', '24000', '-ac', '1', wav]);
     return { id: l.id, wav, seconds: probeDuration(wav), engine: s.engine, wer: s.wer };
   });
   writeFileSync(join(outDir, 'lengths.json'), JSON.stringify({ lines: out }, null, 2));

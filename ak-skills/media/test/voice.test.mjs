@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hasFfmpeg, runCmd } from '../lib/run.mjs';
@@ -92,4 +92,29 @@ test('public repo never uses the clone even when asked', (t) => {
   const { script, out, d } = setup();
   const r = withFake('ok', () => voiceover({ scriptPath: script, outDir: out, cwd: d, requested: 'qwen-large', run: vis('public') }));
   assert.deepEqual(r.lines.map((l) => l.engine), ['say', 'say']);
+});
+
+test('venv setup failure falls back to say for every line', (t) => {
+  if (!hasFfmpeg() || !haveSay()) return t.skip('ffmpeg or say missing');
+  const { script, out, d } = setup();
+  const home = mkdtempSync(join(tmpdir(), 'media-home-'));
+  mkdirSync(join(home, '.config', 'ak-demo', 'voice'), { recursive: true });
+  writeFileSync(join(home, '.config', 'ak-demo', 'voice', 'ref20.wav'), 'x');
+  writeFileSync(join(home, '.config', 'ak-demo', 'voice', 'ref20.txt'), 'x');
+  const run = (cmd, args, o) => (/python/.test(cmd) ? { code: 1, stdout: '', stderr: 'no python' } : vis('none')(cmd, args, o));
+  const prev = process.env.HOME; process.env.HOME = home;
+  let r;
+  try { r = voiceover({ scriptPath: script, outDir: out, cwd: d, run }); } finally { process.env.HOME = prev; }
+  assert.deepEqual(r.lines.map((l) => l.engine), ['say', 'say']);
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'lengths.json'), 'utf8')).lines, r.lines);
+});
+
+test('a clone WAV that will not convert falls back to say for that line', (t) => {
+  if (!hasFfmpeg() || !haveSay()) return t.skip('ffmpeg or say missing');
+  const { script, out, d } = setup();
+  const base = vis('none');
+  const run = (cmd, args, o) => (cmd === 'ffmpeg' && args.includes('loudnorm=I=-16:TP=-1.5') && args.some((a) => String(a).endsWith('raw/01.wav'))
+    ? { code: 1, stdout: '', stderr: 'bad wav' } : base(cmd, args, o));
+  const r = withFake('ok', () => voiceover({ scriptPath: script, outDir: out, cwd: d, run }));
+  assert.deepEqual(r.lines.map((l) => [l.engine, l.wer]), [['say', null], ['qwen-small', 0]]);
 });

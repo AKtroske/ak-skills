@@ -29,4 +29,4 @@ The cloned line is transcribed back with a speech model. If the word error rate 
 - The voice files (`~/.config/ak-demo/voice/ref20.wav` and `ref20.txt`, mode 600) stay on this machine. Never copy them into a repo, an artifact, a log, a message or a commit, and never print their text.
 - Never speed the narration up. If it is too long for the scene, cut words or hold the last frame.
 - Tell the owner when a line fell back to `say`, since it will not sound like him.
-- No Mac with `/opt/homebrew/bin/python3.13`: use `--engine say`.
+- If the venv, the model or a conversion fails, the affected lines fall back to `say` on their own and the error goes to stderr. Report it; no flag is needed.
