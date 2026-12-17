@@ -5,12 +5,18 @@ export function escHtml(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-// A Markdown table cell: no raw HTML, no pipes, no line breaks.
-export function escCell(s) {
+// Markdown text: no raw HTML and no live syntax for links, images, code or emphasis.
+// Newlines become <br>, or a space when oneLine is set (headings).
+export function escMdText(s, oneLine = false) {
   return String(s ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
-    .replace(/\r\n|\r|\n/g, '<br>');
+    .replace(/[\\\[\]()`*]/g, '\\$&')
+    .replace(/\r\n|\r|\n/g, oneLine ? ' ' : '<br>');
+}
+
+// A Markdown table cell: as escMdText, plus no pipes.
+export function escCell(s) {
+  return escMdText(s).replace(/\|/g, '\\|');
 }
 
 // Safe as a fragment id: [a-z0-9-] only.

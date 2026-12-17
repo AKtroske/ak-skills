@@ -136,3 +136,24 @@ test('real run data renders and the cli writes the files', () => {
   const bad = spawnSync('node', [cli, 'page', jp, out, '--embed', 'nope'], { encoding: 'utf8' });
   assert.notEqual(bad.status, 0);
 });
+
+test('a hostile demo url cannot inject Markdown', () => {
+  const d = base(); d.demo.mp4_url = 'https://a.com/x)![p](https://evil.example/t.png';
+  const md = reportMd(d);
+  assert.ok(md.includes('%29'));
+  assert.ok(!md.includes('!['));
+  assert.equal(count(md, /\]\(/g), 1);
+});
+
+test('empty architecture parts gives no page', () => {
+  const d = base(); d.architecture.parts = [];
+  assert.equal(architectureHtml(d), null);
+});
+
+test('markdown syntax in text stays literal and headings stay one line', () => {
+  const d = base(); d.needs_human = ['see [x](https://evil) now']; d.title = 'A\nB `c`';
+  const md = reportMd(d);
+  assert.ok(md.includes('\\[x\\]\\(https://evil\\)'));
+  assert.ok(!md.includes('[x](https://evil)'));
+  assert.ok(md.startsWith('# A B \\`c\\`\n'));
+});
