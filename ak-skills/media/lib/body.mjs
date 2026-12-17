@@ -41,7 +41,7 @@ function verification(d) {
   if (v.recorded) for (const r of v.rows) {
     const req = d.requirements.find((x) => x.id === r.requirement);
     const name = req ? `${req.id} ${short(req.text)}` : r.requirement;
-    out.push(`| ${escCell(name)} | ${escCell(r.how)} | ${LABEL[r.result]} |`);
+    out.push(`| ${escCell(name)} | ${escCell(r.how)} | ${LABEL[r.result] ?? escCell(r.result)} |`);
   }
   if (d.demo) out.push('', demoBlock(d.demo));
   return out.join('\n');
@@ -62,17 +62,12 @@ export function renderBody(d, template) {
     needs_human: d.needs_human.map((s) => `- ${escMdText(s, true)}`).join('\n'),
     implementation: implementation(d),
   };
-  let out = template;
-  for (const [key, content] of Object.entries(sections)) {
-    const ph = `{{${key}}}`;
-    if (content) out = out.split(ph).join(content);
-    else {
-      const idx = out.indexOf(ph);
-      if (idx < 0) continue;
-      // Drop the placeholder and, if it sits under a heading, the heading line too.
-      const before = out.slice(0, idx).replace(/(^|\n)## [^\n]*\n\n$/, '$1');
-      out = before + out.slice(idx + ph.length);
-    }
-  }
+  // One pass over the template only: inserted content is never rescanned.
+  const out = template.replace(/(?:^|(?<=\n))(?:## [^\n]*\n\n)?\{\{(\w+)\}\}/g, (m, key) => {
+    if (!(key in sections)) return m;
+    const content = sections[key];
+    if (!content) return '';
+    return m.slice(0, m.length - key.length - 4) + content;
+  });
   return out.replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }

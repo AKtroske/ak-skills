@@ -111,3 +111,24 @@ test('body subcommand writes the file', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.ok(readFileSync(join(dir, 'o.md'), 'utf8').startsWith('## Intent'));
 });
+
+test('placeholders inside untrusted text are not expanded', () => {
+  const d = base();
+  d.intent = 'see {{requirements}} and {{needs_human}} and {{verification}}';
+  d.requirements[0].text = 'x {{needs_human}} {{verification}}';
+  d.needs_human = [];
+  const out = renderBody(d, template);
+  assert.ok(!out.includes('## Needs human review'));
+  assert.equal(out.split('## Intent')[1].split('## Requirements')[0].trim(), 'see {{requirements}} and {{needs_human}} and {{verification}}');
+  assert.ok(out.includes('- R-1 x {{needs_human}} {{verification}}'));
+  assert.equal(out.split('## Verification').length, 2);
+  assert.equal(out.split('| Requirement |').length, 2);
+  const clean = renderBody({ ...base(), needs_human: [] }, template);
+  assert.ok(!clean.includes('{{') && !clean.includes('## Needs human review'));
+});
+
+test('unknown result label falls back to the raw string', () => {
+  const d = base(); d.verification.rows[0].result = 'weird';
+  const out = renderBody(d, template);
+  assert.ok(out.includes('| weird |') && !out.includes('undefined'));
+});
