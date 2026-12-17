@@ -157,3 +157,35 @@ test('markdown syntax in text stays literal and headings stay one line', () => {
   assert.ok(!md.includes('[x](https://evil)'));
   assert.ok(md.startsWith('# A B \\`c\\`\n'));
 });
+
+test('reportMd links the attached recording as ./demo.mp4', () => {
+  const md = reportMd(base(), { attached: true });
+  assert.ok(md.includes('(./demo.mp4)'));
+  assert.ok(!md.includes('example.com/demo.mp4'));
+  assert.ok(reportMd(base()).includes('example.com/demo.mp4'));
+});
+
+test('a malformed architecture part does not crash and is rejected or defaulted', () => {
+  const d = base();
+  d.architecture.parts = [{ id: 'a', name: 'A', does: 'x' }];
+  d.architecture.links = [];
+  assert.equal(validatePrData(d).ok, true);
+  assert.deepEqual([d.architecture.parts[0].files, d.architecture.parts[0].requirements], [[], []]);
+  assert.ok(architectureHtml(d).includes('part-a'));
+  const bad = base(); bad.architecture.parts = [{ id: 1, name: 'A' }, null];
+  const r = validatePrData(bad);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /architecture\.parts\[0\]/.test(e)) && r.errors.some((e) => /architecture\.parts\[1\]/.test(e)));
+  const badLink = base(); badLink.architecture.links = [{ from: 'a' }];
+  assert.ok(validatePrData(badLink).errors.some((e) => /architecture\.links\[0\]/.test(e)));
+  const crashy = base(); crashy.architecture.parts = [{ id: 'a', name: 'A' }];
+  assert.ok(architectureHtml(crashy).includes('part-a'));
+});
+
+test('page cli ignores its output folder', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pgign-'));
+  const jp = join(dir, 'pr.json'); writeFileSync(jp, JSON.stringify(base()));
+  const out = join(dir, 'out');
+  assert.equal(spawnSync('node', [cli, 'page', jp, out], { encoding: 'utf8' }).status, 0);
+  assert.equal(readFileSync(join(out, '.gitignore'), 'utf8'), '*\n');
+});

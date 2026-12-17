@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hasFfmpeg, runCmd } from '../lib/run.mjs';
-import { repoVisibility, pickEngine, wordErrorRate, voiceover } from '../lib/voice.mjs';
+import { repoVisibility, pickEngine, wordErrorRate, voiceover, ensureVenv } from '../lib/voice.mjs';
 
 const fakeRun = (map) => (cmd, args) => {
   const key = [cmd, ...args].join(' ');
@@ -117,4 +117,49 @@ test('a clone WAV that will not convert falls back to say for that line', (t) =>
     ? { code: 1, stdout: '', stderr: 'bad wav' } : base(cmd, args, o));
   const r = withFake('ok', () => voiceover({ scriptPath: script, outDir: out, cwd: d, run }));
   assert.deepEqual(r.lines.map((l) => [l.engine, l.wer]), [['say', null], ['qwen-small', 0]]);
+});
+
+test('voiceover leaves a .gitignore of * in the output folder', (t) => {
+  if (!hasFfmpeg()) return t.skip('ffmpeg missing');
+  const { script, out, d } = setup();
+  withFake('ok', () => voiceover({ scriptPath: script, outDir: out, cwd: d, requested: 'qwen-small', run: vis('none') }));
+  assert.equal(readFileSync(join(out, '.gitignore'), 'utf8'), '*\n');
+});
+
+test('wordErrorRate treats digits and number words alike', () => {
+  assert.equal(wordErrorRate('Twenty buyers saved 3 searches', '20 buyers saved three searches'), 0);
+  assert.equal(wordErrorRate('one hundred twenty one homes', '121 homes'), 0);
+  assert.equal(wordErrorRate('two thousand five hundred', '2500'), 0);
+  assert.equal(wordErrorRate('one two three', '1 2 3'), 0);
+  assert.ok(wordErrorRate('twenty buyers', '21 buyers') > 0);
+});
+
+test('the reference transcript goes to the engine as a file path, never as text', (t) => {
+  if (!hasFfmpeg() || !haveSay()) return t.skip('ffmpeg or say missing');
+  const { script, out, d } = setup();
+  const home = mkdtempSync(join(tmpdir(), 'media-home-'));
+  const vdir = join(home, '.config', 'ak-demo', 'voice');
+  mkdirSync(vdir, { recursive: true });
+  writeFileSync(join(vdir, 'ref20.wav'), 'x');
+  writeFileSync(join(vdir, 'ref20.txt'), 'zebra secret transcript words');
+  const calls = [];
+  const base = vis('none');
+  const run = (cmd, args, o) => { calls.push([cmd, ...args]); return /python|venv|pip/.test(cmd + args.join(' ')) ? { code: 0, stdout: '', stderr: '' } : base(cmd, args, o); };
+  const prev = process.env.HOME; process.env.HOME = home;
+  try { voiceover({ scriptPath: script, outDir: out, cwd: d, run }); } finally { process.env.HOME = prev; }
+  const synth = calls.find((c) => c.includes('synth'));
+  assert.ok(synth, 'synth was called');
+  assert.equal(synth[synth.indexOf('--ref-text-file') + 1], join(vdir, 'ref20.txt'));
+  assert.ok(!synth.includes('--ref-text'));
+  assert.ok(!synth.join(' ').includes('zebra'));
+});
+
+test('AK_MEDIA_PYTHON overrides the python used to build the venv', () => {
+  const home = mkdtempSync(join(tmpdir(), 'media-home-'));
+  const calls = [];
+  const prevH = process.env.HOME; const prevP = process.env.AK_MEDIA_PYTHON;
+  process.env.HOME = home; process.env.AK_MEDIA_PYTHON = '/custom/python9';
+  try { ensureVenv((cmd, args) => { calls.push([cmd, ...args]); return { code: 0, stdout: '', stderr: '' }; }); }
+  finally { process.env.HOME = prevH; if (prevP === undefined) delete process.env.AK_MEDIA_PYTHON; else process.env.AK_MEDIA_PYTHON = prevP; }
+  assert.equal(calls[0][0], '/custom/python9');
 });

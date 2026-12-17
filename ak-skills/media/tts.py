@@ -3,7 +3,7 @@
 
 Run inside the venv made by lib/voice.mjs (mlx-audio installed).
 
-  tts.py synth --model M --ref-wav W --ref-text T --lines lines.json --out DIR
+  tts.py synth --model M --ref-wav W --ref-text-file F --lines lines.json --out DIR
       lines.json is [{"id": "01", "text": "..."}]; writes DIR/<id>.wav, loading the model once.
   tts.py check --lines lines.json --dir DIR [--model M]
       prints {"<id>": "<transcript>"} for DIR/<id>.wav, loading the model once.
@@ -22,6 +22,7 @@ def synth(args):
     from mlx_audio.tts.utils import load_model
 
     lines = json.load(open(args.lines))
+    ref_text = open(args.ref_text_file).read().strip()
     os.makedirs(args.out, exist_ok=True)
     model = load_model(model_path=args.model)  # once for every line
     failed = 0
@@ -31,7 +32,7 @@ def synth(args):
                 text=line["text"],
                 model=model,
                 ref_audio=args.ref_wav,
-                ref_text=args.ref_text,
+                ref_text=ref_text,
                 lang_code="en",
                 output_path=args.out,
                 file_prefix=line["id"],
@@ -72,7 +73,7 @@ def main():
     s = sub.add_parser("synth")
     s.add_argument("--model", required=True)
     s.add_argument("--ref-wav", required=True)
-    s.add_argument("--ref-text", required=True)
+    s.add_argument("--ref-text-file", required=True)
     s.add_argument("--lines", required=True)
     s.add_argument("--out", required=True)
     c = sub.add_parser("check")

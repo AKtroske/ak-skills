@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
 import { prDataFromRun } from './lib/from-run.mjs';
 import { validatePrData } from './lib/prdata.mjs';
 import { renderBody } from './lib/body.mjs';
-import { walkthroughHtml, architectureHtml, reportMd } from './lib/page.mjs';
+import { writePages } from './lib/page.mjs';
 
 // Subcommand table: later tasks register more entries here.
 const commands = {
@@ -76,12 +76,7 @@ const commands = {
       const d = JSON.parse(readFileSync(dataPath, 'utf8'));
       const v = validatePrData(d);
       if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
-      mkdirSync(outDir, { recursive: true });
-      const files = ['walkthrough.html', 'report.md'];
-      writeFileSync(join(outDir, 'walkthrough.html'), walkthroughHtml(d, { embed, mp4Path: opt.mp4 }));
-      const arch = architectureHtml(d);
-      if (arch) { writeFileSync(join(outDir, 'architecture.html'), arch); files.splice(1, 0, 'architecture.html'); }
-      writeFileSync(join(outDir, 'report.md'), reportMd(d));
+      const files = writePages(d, outDir, { embed, mp4Path: opt.mp4 });
       console.log(files.map((f) => join(outDir, f)).join('\n'));
     },
   },

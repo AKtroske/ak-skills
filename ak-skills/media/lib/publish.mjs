@@ -1,11 +1,13 @@
 // Publishes a demo onto a PR: media to an orphan assets branch, pages as PR artifacts with
 // fallbacks, and a demo block in the PR body. Nothing here blocks a PR: artifact failures
 // become warnings. Nothing pushes to main or to the PR's head branch.
-import { existsSync, mkdtempSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, copyFileSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCmd } from './run.mjs';
 import { DEMO_START, DEMO_END, renderBody } from './body.mjs';
+import { validatePrData } from './prdata.mjs';
+import { writePages, reportMd } from './page.mjs';
 
 export const DEFAULT_LEAD = 'html';
 const MEDIA = ['demo.mp4', 'demo.gif'];
@@ -121,6 +123,31 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
   const pushed = repo && head ? pushAssets({ dir, branch, repo, run, warnings }) : [];
   const assets = pushed.map((f) => `https://github.com/${repo.owner}/${repo.repo}/blob/${branch}/${f}?raw=true`);
 
+  const url = (f) => assets.find((a) => a.includes(`/${f}?`));
+  let secs = Number.isFinite(seconds) ? seconds : 0;
+  if (assets.length && !Number.isFinite(seconds) && existsSync(join(dir, 'demo.mp4'))) {
+    const p = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', join(dir, 'demo.mp4')]);
+    const s = parseFloat(p.stdout);
+    if (p.code === 0 && Number.isFinite(s)) secs = s;
+  }
+
+  // The pages are built from the same data as the body, so they learn about the demo now that its URLs are known.
+  const dataFile = join(dir, 'pr-data.json');
+  let pageData = null;
+  if (url('demo.mp4') && existsSync(dataFile)) {
+    try {
+      pageData = JSON.parse(readFileSync(dataFile, 'utf8'));
+      const v = validatePrData(pageData);
+      if (!v.ok) throw new Error(v.errors.join('; '));
+      pageData.demo = { mp4_url: url('demo.mp4'), gif_url: url('demo.gif') ?? null, seconds: secs, narrated: !!narrated };
+      writeFileSync(dataFile, JSON.stringify(pageData, null, 2) + '\n');
+      writePages(pageData, dir, { embed: 'link', attached: existsSync(join(dir, 'demo.mp4')) });
+    } catch (e) {
+      pageData = null;
+      warnings.push(`pages: could not add the demo to the pages: ${redact(e.message || e)}`);
+    }
+  }
+
   // Pages, with fallbacks.
   let effective = lead;
   const ext = run('gh', ['extension', 'list']);
@@ -144,6 +171,8 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
   let mode = 'comment';
   let published = false;
   for (const m of chain) {
+    // A comment cannot carry the attachment, so its report links the hosted recording.
+    if (m === 'comment' && pageData) writeFileSync(join(dir, 'report.md'), reportMd(pageData, { attached: false }));
     const steps = publishSteps({ prUrl, dir, headBranch: head, lead: m });
     if (!steps.length) { warnings.push(`${m}: nothing to publish`); continue; }
     if (m === 'html') {
@@ -163,13 +192,6 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
   if (assets.length && !bodyKnown) {
     warnings.push('body: PR body unavailable, demo block not added');
   } else if (assets.length) {
-    const url = (f) => assets.find((a) => a.includes(`/${f}?`));
-    let secs = Number.isFinite(seconds) ? seconds : 0;
-    if (!Number.isFinite(seconds) && existsSync(join(dir, 'demo.mp4'))) {
-      const p = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', join(dir, 'demo.mp4')]);
-      const s = parseFloat(p.stdout);
-      if (p.code === 0 && Number.isFinite(s)) secs = s;
-    }
     const block = demoBlockFor({ mp4: url('demo.mp4'), gif: url('demo.gif'), seconds: secs, narrated });
     const tmp = mkdtempSync(join(tmpdir(), 'open-pr-body-'));
     try {

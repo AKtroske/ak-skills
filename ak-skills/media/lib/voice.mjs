@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { runCmd, probeDuration } from './run.mjs';
 import { assemble } from './assemble.mjs';
 import { PAD_S } from './timeline.mjs';
+import { ensureIgnored } from './fsutil.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TTS_PY = join(HERE, '..', 'tts.py');
-const PYTHON = '/opt/homebrew/bin/python3.13';
+const python = () => process.env.AK_MEDIA_PYTHON || '/opt/homebrew/bin/python3.13';
 const MLX_AUDIO = 'mlx-audio==0.6.12';
 const MODELS = {
   'qwen-small': 'mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16',
@@ -37,7 +38,37 @@ export function pickEngine({ visibility, requested }) {
   return requested === 'qwen-large' ? 'qwen-large' : 'qwen-small';
 }
 
-const words = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean);
+const UNITS = Object.fromEntries('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ').map((w, i) => [w, i]));
+const TENS = Object.fromEntries('twenty thirty forty fifty sixty seventy eighty ninety'.split(' ').map((w, i) => [w, (i + 2) * 10]));
+
+// Number words become digits so "twenty one" and "21" compare equal. Small on purpose: up to the thousands.
+function numberWordsToDigits(tokens) {
+  const out = [];
+  let cur = 0; let total = 0; let kind = null; // kind: last number word seen, or null when no number is open
+  const flush = () => { if (kind) out.push(String(total + cur)); cur = 0; total = 0; kind = null; };
+  for (const t of tokens) {
+    if (t in UNITS && (kind === null || kind === 'tens' || kind === 'hundred' || kind === 'thousand')) {
+      cur += UNITS[t];
+      kind = 'unit';
+    } else if (t in TENS && (kind === null || kind === 'hundred' || kind === 'thousand')) {
+      cur += TENS[t]; kind = 'tens';
+    } else if (t === 'hundred' && (kind === 'unit' || kind === 'tens')) {
+      cur = (cur || 1) * 100; kind = 'hundred';
+    } else if (t === 'thousand' && kind) {
+      total += (cur || 1) * 1000; cur = 0; kind = 'thousand';
+    } else {
+      flush();
+      if (t in UNITS) { cur = UNITS[t]; kind = 'unit'; }
+      else if (t in TENS) { cur = TENS[t]; kind = 'tens'; }
+      else out.push(t);
+    }
+  }
+  flush();
+  return out;
+}
+
+const words = (s) => numberWordsToDigits(s.toLowerCase().replace(/(\d),(?=\d{3})/g, '$1')
+  .replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean));
 
 // Word-level edit distance over the reference length.
 export function wordErrorRate(ref, hyp) {
@@ -58,6 +89,7 @@ export function ensureVenv(run = runCmd) {
   const py = join(venvDir(), 'bin', 'python');
   if (existsSync(py) && run(py, ['-c', 'import mlx_audio']).code === 0) return py;
   mkdirSync(dirname(venvDir()), { recursive: true });
+  const PYTHON = python();
   let r = run(PYTHON, ['-m', 'venv', venvDir()]);
   if (r.code !== 0) throw new Error(`could not create the voice venv with ${PYTHON}: ${r.stderr.trim()}`);
   r = run(py, ['-m', 'pip', 'install', '-q', MLX_AUDIO]);
@@ -103,7 +135,7 @@ function cloneRound({ engine, lines, work, rawDir, run, ref }) {
     transcripts = fakeCheck(fake, have);
   } else {
     const py = ensureVenv(run);
-    run(py, [TTS_PY, 'synth', '--model', MODELS[engine], '--ref-wav', ref.wav, '--ref-text', ref.text,
+    run(py, [TTS_PY, 'synth', '--model', MODELS[engine], '--ref-wav', ref.wav, '--ref-text-file', ref.textFile,
       '--lines', join(work, 'lines.json'), '--out', rawDir]);
     const have = lines.filter((l) => existsSync(join(rawDir, `${l.id}.wav`)));
     if (!have.length) return {};
@@ -130,6 +162,7 @@ export function voiceover({ scriptPath, outDir, cwd, requested, run = runCmd }) 
   const work = join(outDir, 'work');
   const rawDir = join(work, 'raw');
   mkdirSync(rawDir, { recursive: true });
+  ensureIgnored(outDir);
 
   const visibility = repoVisibility(cwd ?? process.cwd(), run);
   let engine = pickEngine({ visibility, requested });
@@ -138,7 +171,7 @@ export function voiceover({ scriptPath, outDir, cwd, requested, run = runCmd }) 
   let ref = null;
   if (engine !== 'say' && !process.env.AK_MEDIA_FAKE_TTS) {
     const wav = join(voiceDir(), 'ref20.wav'); const txt = join(voiceDir(), 'ref20.txt');
-    if (existsSync(wav) && existsSync(txt)) ref = { wav, text: readFileSync(txt, 'utf8').trim() };
+    if (existsSync(wav) && existsSync(txt)) ref = { wav, textFile: txt };
     else engine = 'say';
   }
 

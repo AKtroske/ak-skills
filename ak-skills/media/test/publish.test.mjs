@@ -249,3 +249,42 @@ test('narrated and seconds flow into the demo block', () => {
   const text = readFileSync(edit.args[edit.args.indexOf('--body-file') + 1], 'utf8');
   assert.ok(text.includes('Narrated demo (42 s)'));
 });
+
+const validData = () => ({
+  title: 'Saved searches', intent: 'People can save a search.',
+  requirements: [{ id: 'R-1', text: 'Save it', source: 'spec' }], spec_link: null,
+  verification: { recorded: true, counts: { passed: 1, failed: 0, not_tested: 0 },
+    rows: [{ requirement: 'R-1', how: 'Ran it', result: 'pass', checks: [] }] },
+  needs_human: [], implementation: null, architecture: null, demo: null,
+});
+
+test('pages learn about the demo: pr-data gets the asset URLs and pages are re-rendered before artifacts publish', () => {
+  const dir = mkdir();
+  writeFileSync(join(dir, 'pr-data.json'), JSON.stringify(validData()));
+  const seen = {};
+  const f = fake();
+  const run = (cmd, args, o) => {
+    if (`${cmd} ${args.join(' ')}`.startsWith('gh pr-artifact publish')) {
+      seen.walkthrough ??= readFileSync(join(dir, 'walkthrough.html'), 'utf8');
+    }
+    return f.run(cmd, args, o);
+  };
+  publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run, seconds: 42, narrated: true });
+  const mp4 = 'https://github.com/acme/widgets/blob/ak/gold-pr-assets/demo.mp4?raw=true';
+  const data = JSON.parse(readFileSync(join(dir, 'pr-data.json'), 'utf8'));
+  assert.deepEqual(data.demo, { mp4_url: mp4, gif_url: mp4.replace('demo.mp4', 'demo.gif'), seconds: 42, narrated: true });
+  assert.ok(seen.walkthrough.includes(mp4));
+  assert.ok(!seen.walkthrough.includes('No recording'));
+  const report = readFileSync(join(dir, 'report.md'), 'utf8');
+  assert.ok(report.includes('(./demo.mp4)'));
+  assert.ok(!report.includes('No recording'));
+});
+
+test('a failed push leaves pr-data and the pages untouched', () => {
+  const dir = mkdir();
+  writeFileSync(join(dir, 'pr-data.json'), JSON.stringify(validData()));
+  const f = fake({ fail: (l) => l.includes(' push ') });
+  publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  assert.equal(JSON.parse(readFileSync(join(dir, 'pr-data.json'), 'utf8')).demo, null);
+  assert.equal(readFileSync(join(dir, 'walkthrough.html'), 'utf8'), 'x');
+});

@@ -1,4 +1,6 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ensureIgnored } from './fsutil.mjs';
 import { escHtml as h, escCell, escMdText, slug, isHttpUrl, encodeMdUrl } from './esc.mjs';
 
 const INLINE_LIMIT = 8 * 1024 * 1024;
@@ -106,7 +108,8 @@ function layers(ids, links) {
 export function architectureHtml(d) {
   if (!d.architecture || !d.architecture.parts.length) return null;
   const used = new Set();
-  const parts = d.architecture.parts.map((p, i) => {
+  const parts = d.architecture.parts.map((raw, i) => {
+    const p = { does: '', ...raw, files: raw.files ?? [], requirements: raw.requirements ?? [] };
     let frag = `part-${slug(p.id)}`; let n = 2;
     while (used.has(frag)) frag = `part-${slug(p.id)}-${n++}`;
     used.add(frag);
@@ -144,7 +147,8 @@ export function architectureHtml(d) {
   return page(`${d.title}: architecture`, `<h1>${h(d.title)}: architecture</h1><p class="mut">Select a box to jump to that part.</p>${svg}<h2>Parts</h2>${sections}`);
 }
 
-export function reportMd(d) {
+// `attached`: the recording travels with the report as ./demo.mp4, so the report links that.
+export function reportMd(d, opts = {}) {
   const v = d.verification;
   const out = [`# ${escMdText(d.title, true)}`, '', escMdText(d.intent), ''];
   if (d.needs_human.length) {
@@ -162,7 +166,19 @@ export function reportMd(d) {
   }
   out.push('## Demo', '');
   if (!d.demo) out.push('No recording for this change.');
+  else if (opts.attached) out.push(`[Recording (${Math.round(d.demo.seconds || 0)} s)](./demo.mp4)`);
   else if (isHttpUrl(d.demo.mp4_url)) out.push(`[Recording (${Math.round(d.demo.seconds || 0)} s)](${encodeMdUrl(d.demo.mp4_url)})`);
   else out.push('The recording is not available.');
   return out.join('\n') + '\n';
+}
+
+// Writes the pages for validated PrData into outDir; returns the file names written.
+export function writePages(d, outDir, { embed = 'link', mp4Path, attached = false } = {}) {
+  ensureIgnored(outDir);
+  const files = ['walkthrough.html', 'report.md'];
+  writeFileSync(join(outDir, 'walkthrough.html'), walkthroughHtml(d, { embed, mp4Path }));
+  const arch = architectureHtml(d);
+  if (arch) { writeFileSync(join(outDir, 'architecture.html'), arch); files.splice(1, 0, 'architecture.html'); }
+  writeFileSync(join(outDir, 'report.md'), reportMd(d, { attached }));
+  return files;
 }

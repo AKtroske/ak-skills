@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runCmd, probeDuration } from './run.mjs';
 import { sceneLengths } from './timeline.mjs';
+import { ensureIgnored } from './fsutil.mjs';
 
 const NORM = 'fps=25,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p';
 const AUDIO_OUT = ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2'];
@@ -16,7 +17,9 @@ const num = (n) => String(Number(n.toFixed(3)));
 
 function sceneInput(scene) {
   if (scene.clip) {
-    const { path, inS, outS } = scene.clip;
+    const { path } = scene.clip;
+    const inS = Number.isFinite(scene.clip.inS) ? scene.clip.inS : 0;
+    const outS = Number.isFinite(scene.clip.outS) ? scene.clip.outS : probeDuration(path);
     return { args: ['-ss', num(inS), '-t', num(outS - inS), '-i', path], clipS: outS - inS };
   }
   if (scene.still) {
@@ -30,6 +33,7 @@ export function assemble(plan, outDir) {
   outDir = resolve(outDir);
   const work = join(outDir, 'work');
   mkdirSync(work, { recursive: true });
+  ensureIgnored(outDir);
 
   const inputs = plan.scenes.map(sceneInput);
   const lengths = sceneLengths(plan.scenes.map((s, i) => ({

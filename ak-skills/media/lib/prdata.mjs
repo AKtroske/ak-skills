@@ -1,4 +1,5 @@
 // The one shape every renderer reads. See validatePrData for the contract.
+// Validation also fills in the optional architecture part fields (files, requirements, does) in place.
 const RESULTS = ['pass', 'fail', 'partial', 'not tested'];
 const isStr = (v) => typeof v === 'string';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -45,6 +46,19 @@ export function validatePrData(d) {
   const arch = d.architecture;
   if (arch !== null && (!isObj(arch) || !Array.isArray(arch.parts) || !Array.isArray(arch.links))) {
     errors.push('architecture must be null or {parts[], links[]}');
+  } else if (arch) {
+    arch.parts.forEach((p, i) => {
+      if (!isObj(p) || !isStr(p.id) || !isStr(p.name)) { errors.push(`architecture.parts[${i}] needs string id and name`); return; }
+      if (p.files === undefined) p.files = [];
+      if (p.requirements === undefined) p.requirements = [];
+      if (p.does === undefined) p.does = '';
+      if (!Array.isArray(p.files) || p.files.some((f) => !isStr(f))) errors.push(`architecture.parts[${i}].files must be an array of strings`);
+      if (!Array.isArray(p.requirements) || p.requirements.some((f) => !isStr(f))) errors.push(`architecture.parts[${i}].requirements must be an array of strings`);
+      if (!isStr(p.does)) errors.push(`architecture.parts[${i}].does must be a string`);
+    });
+    arch.links.forEach((l, i) => {
+      if (!isObj(l) || !isStr(l.from) || !isStr(l.to)) errors.push(`architecture.links[${i}] needs string from and to`);
+    });
   }
   const demo = d.demo;
   if (demo !== null && !isObj(demo)) errors.push('demo must be null or an object');

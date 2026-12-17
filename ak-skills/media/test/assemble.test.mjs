@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { runCmd, probeDuration, hasFfmpeg } from '../lib/run.mjs';
@@ -40,4 +40,21 @@ test('a still plus a silent scene still joins, every scene with audio', (t) => {
   ] }, join(d, 'out'));
   assert.ok(Math.abs(probeDuration(r.mp4) - 4.0) < 0.15, `got ${probeDuration(r.mp4)}`);
   assert.ok(streams(r.mp4).some((x) => x.codec_type === 'audio'));
+});
+
+test('assemble leaves a .gitignore of * in the output folder', (t) => {
+  if (!hasFfmpeg()) return t.skip('ffmpeg missing');
+  const d = mkdtempSync(join(tmpdir(), 'media-asm-'));
+  const clip = makeClip(d, 2);
+  const out = join(d, 'out');
+  assemble({ scenes: [{ id: 'a', clip: { path: clip, inS: 0, outS: 2 } }] }, out);
+  assert.equal(readFileSync(join(out, '.gitignore'), 'utf8'), '*\n');
+});
+
+test('a clip scene without inS and outS uses the whole clip', (t) => {
+  if (!hasFfmpeg()) return t.skip('ffmpeg missing');
+  const d = mkdtempSync(join(tmpdir(), 'media-asm-'));
+  const clip = makeClip(d, 2);
+  const r = assemble({ scenes: [{ id: 'a', clip: { path: clip } }] }, join(d, 'out'));
+  assert.ok(Math.abs(probeDuration(r.mp4) - 2) < 0.15, `got ${probeDuration(r.mp4)}`);
 });
