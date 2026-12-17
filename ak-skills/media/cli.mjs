@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
-import { writeFileSync } from 'node:fs';
 import { prDataFromRun } from './lib/from-run.mjs';
 import { validatePrData } from './lib/prdata.mjs';
 

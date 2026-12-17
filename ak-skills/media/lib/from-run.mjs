@@ -3,16 +3,30 @@ import { join } from 'node:path';
 
 // Everything read here is untrusted text; it is carried as plain strings and escaped by the renderers.
 const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
-const readJson = (p, fallback) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : fallback);
+function readJson(p, fallback) {
+  if (!existsSync(p)) return fallback;
+  try {
+    return JSON.parse(readFileSync(p, 'utf8'));
+  } catch (e) {
+    throw new Error(`${p}: not valid JSON (${e.message})`);
+  }
+}
+function readArray(p) {
+  const v = readJson(p, []);
+  if (!Array.isArray(v)) throw new Error(`${p}: expected a JSON array`);
+  return v;
+}
 
 const paragraphs = (text) => text.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter(Boolean);
 
-// A first line that stands alone (followed by a blank line) is a title line, as in "Feature X: PRD".
+// A lone first line is a title only on a real signal: a leading "#" or a trailing ": PRD".
+// Otherwise it is the opening paragraph and belongs to the intent.
 function splitRequest(text) {
   const paras = paragraphs(text);
   if (!paras.length) return { title: '', body: '' };
   const first = paras[0];
-  if (!first.includes('\n') && paras.length > 1) {
+  const isTitle = /^#/.test(first) || /:\s*PRD\s*$/i.test(first);
+  if (!first.includes('\n') && isTitle && paras.length > 1) {
     return { title: first.replace(/^#+\s*/, '').replace(/:\s*PRD\s*$/i, '').trim(), body: paras[1] };
   }
   return { title: '', body: first };
@@ -50,6 +64,9 @@ export function plainSentence(raw) {
 }
 
 export function prDataFromRun(runDir) {
+  if (!existsSync(runDir) || (!existsSync(join(runDir, 'request.md')) && !existsSync(join(runDir, 'spec.md')))) {
+    throw new Error(`not a Factory run folder: ${runDir}`);
+  }
   const { title: reqTitle, body } = splitRequest(read(join(runDir, 'request.md')));
   const spec = read(join(runDir, 'spec.md'));
 
@@ -60,13 +77,14 @@ export function prDataFromRun(runDir) {
   const title = reqTitle || (specH1 && specH1[1]) || firstSentence(body);
   const intent = [body, sectionBody(spec, 'Summary')].filter(Boolean).join('\n\n');
 
-  const scenarios = readJson(join(runDir, 'scenarios.json'), []);
+  const scenarios = readArray(join(runDir, 'scenarios.json'));
   const evDir = join(runDir, 'evidence');
   const finals = new Map();
   if (existsSync(evDir)) {
     for (const f of readdirSync(evDir).sort()) {
       if (!f.endsWith('.json')) continue;
-      const e = readJson(join(evDir, f), null);
+      let e = null;
+      try { e = readJson(join(evDir, f), null); } catch (err) { console.error(`warning: skipping evidence file: ${err.message}`); }
       if (e && e.final === true && e.scenario) finals.set(e.scenario, e);
     }
   }
@@ -79,14 +97,6 @@ export function prDataFromRun(runDir) {
     result: finals.has(s.id) ? String(finals.get(s.id).result) : 'not tested',
   });
 
-  let passed = 0; let failed = 0;
-  for (const s of scenarios) {
-    const e = finals.get(s.id);
-    if (!e) continue;
-    if (e.result === 'pass') passed++;
-    else if (e.result === 'fail') failed++;
-  }
-
   const rows = requirements.map((r) => {
     const checks = covering(r.id).map(checkOf);
     const counted = checks.filter((c) => finals.has(c.id));
@@ -97,11 +107,14 @@ export function prDataFromRun(runDir) {
     else result = 'pass';
     return { requirement: r.id, how: [...new Set(checks.map((c) => c.checker).filter(Boolean))].join('; '), result, checks };
   });
-  const not_tested = requirements.filter((r) => !covering(r.id).length).length;
+  // Counts are in requirement units, derived from the rows: a partial row is not yet tested.
+  const passed = rows.filter((r) => r.result === 'pass').length;
+  const failed = rows.filter((r) => r.result === 'fail').length;
+  const not_tested = rows.filter((r) => r.result === 'not tested' || r.result === 'partial').length;
 
   const decisions = [...read(join(runDir, 'decisions.md')).matchAll(/^##\s+D-\d+[^\n]*\n+([\s\S]*?)(?=^##\s|(?![\s\S]))/gm)]
     .map((m) => paragraphs(m[1])[0]).filter(Boolean);
-  const outstanding = readJson(join(runDir, 'final', 'outstanding.json'), []);
+  const outstanding = readArray(join(runDir, 'final', 'outstanding.json'));
   const needs_human = [...decisions, ...outstanding.map((o) => o.text).filter(Boolean)]
     .map(plainSentence).filter(Boolean);
 
