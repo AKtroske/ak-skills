@@ -73,6 +73,20 @@ test('a plain first paragraph stays in the intent; real title signals are remove
   assert.match(b.intent, /^Body text\./);
 });
 
+test('a request that is only a title line gives the title and leaves the intent to the spec summary', () => {
+  const d = prDataFromRun(makeRun({ 'request.md': 'Saved searches: PRD\n', 'spec.md': spec2 }));
+  assert.equal(d.title, 'Saved searches');
+  assert.equal(d.intent, 'Sums.');
+});
+
+test('needs_human keeps the words inside backticks', () => {
+  const d = prDataFromRun(makeRun({
+    'request.md': 'T: PRD\n', 'spec.md': spec2,
+    'decisions.md': '## D-1 T-004\n\nThe open round becomes `closed` when the bounce arrives. More.\n',
+  }));
+  assert.deepEqual(d.needs_human, ['The open round becomes closed when the bounce arrives.']);
+});
+
 test('counts are requirement units; non-final evidence and partial coverage are not tested', () => {
   const d = prDataFromRun(makeRun({
     'request.md': 'T: PRD\n\nBody.\n', 'spec.md': spec2,

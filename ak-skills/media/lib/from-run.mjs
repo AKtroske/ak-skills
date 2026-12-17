@@ -26,8 +26,8 @@ function splitRequest(text) {
   if (!paras.length) return { title: '', body: '' };
   const first = paras[0];
   const isTitle = /^#/.test(first) || /:\s*PRD\s*$/i.test(first);
-  if (!first.includes('\n') && isTitle && paras.length > 1) {
-    return { title: first.replace(/^#+\s*/, '').replace(/:\s*PRD\s*$/i, '').trim(), body: paras[1] };
+  if (!first.includes('\n') && isTitle) {
+    return { title: first.replace(/^#+\s*/, '').replace(/:\s*PRD\s*$/i, '').trim(), body: paras[1] || '' };
   }
   return { title: '', body: first };
 }
@@ -47,10 +47,11 @@ function firstSentence(s) {
   return m ? m[1] : flat;
 }
 
-// Remove ids, backticked code, braces and paths; the demo skill's model rewrites the rest in plain words.
+// Remove ids, code marks, braces and paths; the open-pr skill's model rewrites the rest in plain words.
+// Backticked words keep their text (only the backticks go), so the sentence still reads whole.
 export function plainSentence(raw) {
   let s = firstSentence(raw)
-    .replace(/`[^`]*`/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
     .replace(/\{[^}]*\}/g, ' ')
     .replace(/[{}]/g, ' ')
     .replace(/(?:^|\s)[^\s]*\/[^\s]*/g, ' ')

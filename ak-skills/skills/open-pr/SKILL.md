@@ -22,7 +22,7 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
    - With `--run <run-dir>`: `${CLAUDE_PLUGIN_ROOT}/bin/media from-run <run-dir> <dir>/pr-data.json`.
    - Otherwise build it from the session, the spec or plan you worked from, and the commits. Verification comes from the checks you just ran, or says it was not recorded.
    - Write these yourself: `title`, `intent` (what was asked and why, one or two short paragraphs; a ticket id ends it as a last line `Ref <ID>`), `needs_human`, `implementation` and `architecture`.
-   - `needs_human`: plain sentences a person can act on. No task ids, JSON or file paths.
+   - `needs_human`: plain sentences a person can act on. No task ids, JSON or file paths. With `--run`, the drafted items are rough cuts of the run's decisions and outstanding items: read `decisions.md` and `final/outstanding.json` for their meaning, keep only what a person should judge, and drop instructions that were meant for a worker.
    - `implementation`: `architecture` is a few lines of high-level shape; `details` is a short list of notable things (migrations, flags, settings, docs touched).
    - `architecture.parts` and `links`: only when the change has a shape worth drawing. Each part has `id`, `name`, `does`, `files`, `requirements`.
    - Every claim traces to a passed check, a scenario or the recording. Name failures and gaps.
