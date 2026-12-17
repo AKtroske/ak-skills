@@ -54,10 +54,10 @@ export function assemble(plan, outDir) {
 
   const list = join(work, 'concat.txt');
   writeFileSync(list, segs.map((s) => `file '${s.replaceAll("'", "'\\''")}'`).join('\n') + '\n');
-  const mp4 = join(outDir, 'video.mp4');
+  const mp4 = join(outDir, 'demo.mp4');
   ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', mp4]);
 
-  const gif = join(outDir, 'preview.gif');
+  const gif = join(outDir, 'demo.gif');
   ff(['-t', '11.5', '-i', mp4, '-an', '-filter_complex',
     'fps=8,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse', gif]);
 

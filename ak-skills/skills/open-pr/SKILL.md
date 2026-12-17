@@ -9,6 +9,8 @@ Opens a pull request in one shape: Intent, Requirements, Verification, Needs hum
 
 Nothing blocks the PR. If the demo or any artifact step fails, fall back and open the PR anyway. Never commit to `main`; branches are `ak/<slug>`. No screenshots, and never view an image.
 
+`<dir>` is `<run>/demo/` with `--run`, otherwise `./output/demo/<branch>/`. `pr-data.json`, the pages, `body.md` and the demo media all go there, because `/demo` writes there and `open-pr-publish` reads from it.
+
 Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish`. `PrData` is the one JSON file they share.
 
 ## Steps
@@ -35,7 +37,7 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
    ${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish <pr-url> <dir> [--lead html|markdown|comment] [--narrated] [--seconds <n>]
    ```
    It pushes `demo.mp4` and `demo.gif` to the `ak/<suffix>-assets` branch, publishes the pages with fallbacks, and puts the demo block in the PR body. It prints one JSON line `{ok, mode, assets, warnings}`. Pass `--narrated` when the voice was used, and `--seconds` with the demo length. Report its warnings; they do not fail the PR.
-7. `--refresh <PR>` re-runs steps 2, 4 and 5 for the PR's new head, then `open-pr-publish` on the existing PR. It does not open a new PR.
+7. `--refresh <PR>`: push the branch first, re-run steps 2, 4 and 5 for the new head, then recompute draft status as in step 6 and run `gh pr ready <PR>` or leave it a draft accordingly, then `open-pr-publish` on the existing PR. It does not open a new PR.
 
 ## Rules
 

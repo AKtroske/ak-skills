@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { runCmd, probeDuration, hasFfmpeg } from '../lib/run.mjs';
 import { assemble } from '../lib/assemble.mjs';
 import { makeClip, makeWav } from './helpers.mjs';
@@ -22,6 +22,8 @@ test('one clip scene with narration: 4.6 s, h264 1280x720, aac, gif', (t) => {
   assert.equal(v.codec_name, 'h264'); assert.equal(v.width, 1280); assert.equal(v.height, 720);
   assert.equal(v.pix_fmt, 'yuv420p'); assert.equal(a.codec_name, 'aac'); assert.equal(a.sample_rate, '48000');
   assert.ok(existsSync(r.gif));
+  assert.equal(basename(r.mp4), 'demo.mp4');
+  assert.equal(basename(r.gif), 'demo.gif');
   assert.ok(probeDuration(r.gif) <= 12);
   assert.ok(Math.abs(r.seconds - 4.6) < 0.1);
 });
