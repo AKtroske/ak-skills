@@ -1,0 +1,56 @@
+---
+name: open-pr
+description: Use when a change is ready for a pull request, as in /open-pr [--run <run-dir>] [--draft] [--refresh <PR>], or when a Factory run hands over its branch.
+---
+
+# Open PR
+
+Opens a pull request in one shape: Intent, Requirements, Verification, Needs human review, then Implementation collapsed. It adds a demo and one or two pages for the PR's Artifacts tab. It works in any repo.
+
+Nothing blocks the PR. If the demo or any artifact step fails, fall back and open the PR anyway. Never commit to `main`; branches are `ak/<slug>`. No screenshots, and never view an image.
+
+Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish`. `PrData` is the one JSON file they share.
+
+## Steps
+
+1. Read the repo's `.claude/open-pr.md` (format: `references/repo-checks.md`). Run the commands under `## Checks` that apply, and follow `## Rules`. If a check fails, stop and end with `ok: false` and the failure as `error`.
+2. Gather `PrData` into `<dir>/pr-data.json`:
+   - With `--run <run-dir>`: `${CLAUDE_PLUGIN_ROOT}/bin/media from-run <run-dir> <dir>/pr-data.json`.
+   - Otherwise build it from the session, the spec or plan you worked from, and the commits. Verification comes from the checks you just ran, or says it was not recorded.
+   - Write these yourself: `title`, `intent` (what was asked and why, one or two short paragraphs), `needs_human`, `implementation` and `architecture`.
+   - `needs_human`: plain sentences a person can act on. No task ids, JSON or file paths.
+   - `implementation`: `architecture` is a few lines of high-level shape; `details` is a short list of notable things (migrations, flags, settings, docs touched).
+   - `architecture.parts` and `links`: only when the change has a shape worth drawing. Each part has `id`, `name`, `does`, `files`, `requirements`.
+   - Every claim traces to a passed check, a scenario or the recording. Name failures and gaps.
+3. Commit and push. Stage files by name, message `type(scope): description`. With `--run` the branch is already committed, so push only. If `git rev-list --count <base>..HEAD` is 0, end with `ok: false` and the error `nothing to open`.
+4. Run `/demo` when the change has UI, or is a big backend change, or the owner asks. Write to `<dir>`. If it makes no video, go on without one.
+5. Build the pages and the body:
+   ```
+   ${CLAUDE_PLUGIN_ROOT}/bin/media page <dir>/pr-data.json <dir> --mp4 <dir>/demo.mp4
+   ${CLAUDE_PLUGIN_ROOT}/bin/media body <dir>/pr-data.json <dir>/body.md
+   ```
+   The body comes from `assets/pr-body.md` in this skill. Add `--embed link|inline|markdown-attach` to `page` only if the default fails.
+6. Open it: `gh pr create --title <title> --body-file <dir>/body.md`, with `--draft` when any of these holds: `--draft` was given, any verification row is `fail`, `not tested` or `partial`, or `needs_human` is not empty. Then publish:
+   ```
+   ${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish <pr-url> <dir> [--lead html|markdown|comment] [--narrated] [--seconds <n>]
+   ```
+   It pushes `demo.mp4` and `demo.gif` to the `ak/<suffix>-assets` branch, publishes the pages with fallbacks, and puts the demo block in the PR body. It prints one JSON line `{ok, mode, assets, warnings}`. Pass `--narrated` when the voice was used, and `--seconds` with the demo length. Report its warnings; they do not fail the PR.
+7. `--refresh <PR>` re-runs steps 2, 4 and 5 for the PR's new head, then `open-pr-publish` on the existing PR. It does not open a new PR.
+
+## Rules
+
+- Section order is fixed: Intent, Requirements, Verification, Needs human review, then Implementation inside `<details>`.
+- The PR is a draft whenever something failed, was not tested or needs the owner.
+- A demo or artifact failure never stops the PR. Say what fell back in the final report.
+- Seeded or invented people only in any recording or page.
+- A Linear ticket is linked if one exists, never searched for or asked about.
+
+## Finish
+
+End your final message with exactly one JSON line, so a caller can tell failure from success:
+
+```
+{"ok": true, "pr_url": "https://github.com/<owner>/<repo>/pull/<n>", "mode": "html", "error": null}
+```
+
+Use `"ok": false`, `"pr_url": null` and the reason in `"error"` when no PR was opened. `mode` is the publisher's mode, or null.

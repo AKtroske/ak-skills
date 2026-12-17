@@ -21,6 +21,9 @@ This repository is a Claude Code **marketplace** containing one plugin,
 | Skill | **prd** | Turns an idea into a PRD: gathers context from what is connected (notes, the code, the web), talks it through, then writes the document and an HTML page with a mock, and says whether it is ready to build. Has no dependency on a repository, so it also works as a skill in the Claude apps. |
 | Skill | **factory-spec** | Turns a product request into a locked spec for a Factory run, in conversation with you. |
 | Skill | **factory-run** | Carries out a locked Factory run, unattended, and opens a pull request. |
+| Skill | **voiceover** | Turns a script into narration in the owner's cloned voice (macOS `say` on public repos), checked by reading each line back. |
+| Skill | **demo** | Makes a short narrated recording of what shipped, from recorded clips, a fresh recording or diagrams. No screenshots. |
+| Skill | **open-pr** | Opens a pull request in one shape (intent, requirements, verification, needs human review, implementation) with a demo and Artifacts pages. |
 
 The agents under [`ak-skills/agents/`](ak-skills/agents/) serve Factory runs.
 
@@ -47,6 +50,14 @@ It teaches first (ASCII architecture diagram, data-flow walkthrough, one key
 insight), then quizzes you with a three-round Leitner box system — promoting
 notes you know and re-teaching the ones you miss — and finally offers to save
 your notes for later.
+
+## voiceover, demo and open-pr
+
+Three skills that nest: `open-pr` includes `demo`, and `demo` includes `voiceover`. They share the `bin/media` toolkit and need `ffmpeg`.
+
+- `/voiceover <video|script>` writes narration WAVs, or a narrated video. The cloned voice is used only on a private repo or no repo; public repos get `say`.
+- `/demo [<run-dir>|<PR>|<branch>|<video>]` writes `demo.mp4` and `demo.gif` to `<run>/demo/` or `./output/demo/<branch>/`. Visuals come from recorded clips, then a fresh recording, then diagrams. No screenshots are taken or viewed.
+- `/open-pr [--run <run-dir>] [--draft] [--refresh <PR>]` opens or refreshes the PR and ends with one JSON line `{"ok", "pr_url", "mode", "error"}`. A repo describes its checks, rules and demo setup in `.claude/open-pr.md` (see `skills/open-pr/references/repo-checks.md`). A demo or artifact failure never blocks the PR.
 
 ## Factory
 
@@ -437,6 +448,9 @@ ak-skills/                       # marketplace (this repo)
     skills/prd/                    SKILL.md, the PRD template, the page template, test prompts
     skills/factory-spec/SKILL.md
     skills/factory-run/SKILL.md
+    skills/voiceover/SKILL.md
+    skills/demo/SKILL.md
+    skills/open-pr/                SKILL.md, the PR body template, the repo-checks reference
     agents/                      # Factory agents
     bin/factory                  # the launcher the skills and hook call
     hooks/hooks.json             # the guard hook

@@ -253,6 +253,7 @@ test('hooks.json parses and its command runs cli.mjs guard', () => {
 const SKILLS_DIR = join(PLUGIN, 'skills');
 const REPO = join(PLUGIN, '..');
 const SKILL_LIMITS = { 'factory-run': 45, 'factory-spec': 90 };
+const MEDIA_SKILL_LIMITS = { voiceover: 60, demo: 120, 'open-pr': 150 };
 
 function readSkill(name) {
   const text = readFileSync(join(SKILLS_DIR, name, 'SKILL.md'), 'utf8');
@@ -406,4 +407,40 @@ test('factory-run relays the summary as it is and asks only the ask question', (
   assert.match(body, /relay it as it is/);
   assert.match(body, /ask only its `ask` question/);
   assert.match(body, /no task id without its title/);
+});
+
+test('the media skills (voiceover, demo, open-pr) have name and description frontmatter and stay within their line limits', () => {
+  for (const [name, limit] of Object.entries(MEDIA_SKILL_LIMITS)) {
+    const { text, fm } = readSkill(name);
+    assert.deepEqual(keys(fm), ['description', 'name'], name);
+    assert.equal(fm.name, name);
+    assert.match(fm.description, /^Use when /, name);
+    const lines = text.replace(/\n+$/, '').split('\n').length;
+    assert.ok(lines <= limit, `${name} has ${lines} lines, limit ${limit}`);
+  }
+});
+
+test('open-pr names its publisher, template, repo file and flags, and ends with a JSON line', () => {
+  const { text } = readSkill('open-pr');
+  for (const s of ['bin/open-pr-publish', 'pr-body.md', '.claude/open-pr.md', '--refresh', '--run', '--draft']) assert.ok(text.includes(s), s);
+  assert.match(text, /"ok": true, "pr_url"/);
+  assert.match(text, /nothing to open/);
+  assert.ok(existsSync(join(SKILLS_DIR, 'open-pr', 'references', 'repo-checks.md')));
+  for (const h of ['## Checks', '## Rules', '## Demo']) assert.ok(readFileSync(join(SKILLS_DIR, 'open-pr', 'references', 'repo-checks.md'), 'utf8').includes(h), h);
+});
+
+test('demo says no screenshots and names the four visual sources in order', () => {
+  const { text } = readSkill('demo');
+  assert.ok(text.includes('No screenshots'));
+  const at = ['clips the UI checks', 'fresh Playwright recording', 'diagram scenes', 'none'].map((s) => text.indexOf(s));
+  assert.ok(at.every((i) => i >= 0), `all four present: ${at}`);
+  assert.deepEqual(at, [...at].sort((a, b) => a - b));
+});
+
+test('the new skill files do not contain the repo or auth-vendor words or a home path', () => {
+  const files = ['demo/SKILL.md', 'open-pr/SKILL.md', 'open-pr/references/repo-checks.md', 'voiceover/SKILL.md'];
+  for (const f of files) {
+    const text = readFileSync(join(SKILLS_DIR, f), 'utf8');
+    for (const word of ['sill', 'Sill', 'clerk', '/Users/']) assert.ok(!text.includes(word), `${f} contains ${word}`);
+  }
 });
