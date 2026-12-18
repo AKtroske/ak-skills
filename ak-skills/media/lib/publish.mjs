@@ -85,8 +85,13 @@ export function findPlayable({ prUrl, repo, run }) {
   if (!report || !Number.isInteger(report.number)) return null;
   const view = run('gh', ['pr-artifact', 'view', prUrl, String(report.number), '--json', 'body', '-q', '.body', ...R]);
   if (view.code !== 0) return null;
-  const urls = String(view.stdout).match(/https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+/g) || [];
-  return urls.find((u) => PLAYABLE_RE.test(u)) || null;
+  // Only the Recording line reportMd writes under its last heading, "## Demo": the rest of the report
+  // holds run text (intent, review items), which must never choose the video the description plays.
+  const text = String(view.stdout);
+  const at = text.lastIndexOf('\n## Demo\n');
+  if (at < 0) return null;
+  const m = /^\[Recording \(\d+ s\)\]\((https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+)\)$/m.exec(text.slice(at));
+  return m && PLAYABLE_RE.test(m[1]) ? m[1] : null;
 }
 
 function pushAssets({ dir, branch, repo, run, warnings }) {

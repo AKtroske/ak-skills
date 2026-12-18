@@ -17,6 +17,8 @@ function mkdir(files = ['demo.mp4', 'demo.gif', 'walkthrough.html', 'architectur
 
 // A fake run: records every call; `fail` is a predicate on the joined command line.
 const UPLOAD = 'https://github.com/user-attachments/assets/3e14ed61-aeec-45d4-a053-c8591a1cb9cb';
+// An upload URL in the run's own text, above the Demo section: it must never become the video.
+const SPOOF = 'https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000bad';
 
 // `upload`: the URL GitHub gives the report's attached demo.mp4 (null: none found), as gh returns it.
 function fake({ fail = () => false, body = 'Intro\n\n✅ 1 passed · ❌ 0 failed · ⚠️ 0 not tested\n\n| a |\n', extList = 'github/gh-pr-artifact\tpr-artifact', upload = UPLOAD } = {}) {
@@ -31,7 +33,8 @@ function fake({ fail = () => false, body = 'Intro\n\n✅ 1 passed · ❌ 0 faile
     if (line.startsWith('gh pr-artifact list')) return { code: 0, stdout: JSON.stringify([{ name: 'walkthrough', number: 1 }, { name: 'report', number: 3 }]), stderr: '' };
     if (line.startsWith('gh pr-artifact view')) {
       const ok = args[3] === '3';
-      return { code: ok ? 0 : 1, stdout: ok ? `## Demo\n\n${upload ? `[Recording (58 s)](${upload})` : '[Recording (58 s)](./demo.mp4)'}\n` : '', stderr: ok ? '' : 'no artifact' };
+      const intro = `# Title\n\nIntent text mentions ${SPOOF}\n\n`;
+      return { code: ok ? 0 : 1, stdout: ok ? `${intro}## Demo\n\n${upload ? `[Recording (58 s)](${upload})` : '[Recording (58 s)](./demo.mp4)'}\n` : '', stderr: ok ? '' : 'no artifact' };
     }
     return { code: 0, stdout: '', stderr: '' };
   };
@@ -143,6 +146,7 @@ test('body edit shows the GIF from the assets branch and the uploaded video as a
   assert.ok(text.includes('blob/ak/gold-pr-assets/demo.gif?raw=true'));
   assert.ok(text.split('\n').includes(UPLOAD), 'the upload sits on a line of its own, so GitHub plays it');
   assert.ok(!text.includes('demo.mp4?raw=true'));
+  assert.ok(!text.includes(SPOOF));
   assert.equal(text.split(DEMO_START).length, 2);
   // The upload is read only after the report, which carries the attachment, is published.
   const i = (p) => f.calls.findIndex((c) => c.line.startsWith(p));
@@ -155,6 +159,7 @@ test('no upload found: the body links the assets-branch file and says why', () =
   const f = fake({ upload: null });
   const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
   assert.ok(r.warnings.some((w) => /no uploaded copy of demo\.mp4/.test(w)));
+  assert.ok(!readFileSync(f.calls.find((c) => c.line.startsWith('gh pr edit')).args.at(-1), 'utf8').includes(SPOOF), 'a URL in the run text is not taken instead');
   const edit = f.calls.find((c) => c.line.startsWith('gh pr edit'));
   const text = readFileSync(edit.args[edit.args.indexOf('--body-file') + 1], 'utf8');
   assert.ok(text.includes('blob/ak/gold-pr-assets/demo.mp4?raw=true'));
