@@ -93,15 +93,19 @@ function checkStart(start, ladder) {
 
 export const PR_PLACEHOLDERS = /\{(branch|base|title|body|draft_flag)\}/g;
 
-// `pull_request` is the command, or `{ command, base }` where `base` names the branch the pull
-// request targets. Without `base`, `{base}` is the branch checked out when the run started.
+// `pull_request` is the command, or `{ command, base, skill }` where `base` names the branch the
+// pull request targets and `skill` (plugin:skill) opens it, with `command` as the fallback.
+// Without `base`, `{base}` is the branch checked out when the run started.
 function pullRequestOf(value) {
-  const pr = typeof value === 'string' ? { command: value, base: null } : value;
+  const pr = typeof value === 'string' ? { command: value, base: null, skill: null } : value;
   if (!pr || typeof pr !== 'object' || typeof pr.command !== 'string' || !pr.command.trim()) {
     throw new ProfileError('profile pull_request must be a command string, or an object with a command string and an optional base branch', []);
   }
   if (pr.base !== undefined && pr.base !== null && (typeof pr.base !== 'string' || !pr.base.trim())) {
     throw new ProfileError('profile pull_request.base must be a branch name', []);
+  }
+  if (pr.skill !== undefined && pr.skill !== null && (typeof pr.skill !== 'string' || !/^[a-z0-9-]+:[a-z0-9-]+$/.test(pr.skill))) {
+    throw new ProfileError('profile pull_request.skill must name a plugin skill, as in plugin:skill', []);
   }
   for (const m of pr.command.matchAll(PR_PLACEHOLDERS)) {
     const before = pr.command[m.index - 1];
@@ -110,7 +114,7 @@ function pullRequestOf(value) {
       throw new ProfileError(`profile pull_request: ${m[0]} must stand alone as a shell word, with whitespace or the string edge on both sides (no quotes around it)`, []);
     }
   }
-  return { command: pr.command, base: pr.base ?? null };
+  return { command: pr.command, base: pr.base ?? null, skill: pr.skill ?? null };
 }
 
 export function profilePath(repoRoot) {

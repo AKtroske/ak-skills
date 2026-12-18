@@ -407,6 +407,21 @@ test('the pull request command runs from any folder: it pushes the run branch an
   assert.deepEqual(args.slice(0, 6), ['pr', 'create', '--base', 'main', '--head', run.branch]);
 });
 
+test('the open_pr action carries the profile skill, the run folder and the worktree beside the unchanged command', () => {
+  const withSkill = setup({ profile: { ...BASE_PROFILE, pull_request: { command: PR_TEMPLATE, skill: 'ak-skills:open-pr' } } });
+  const a = writeGate(withSkill.runDir);
+  assert.equal(a.action, 'open_pr');
+  assert.equal(a.skill, 'ak-skills:open-pr');
+  assert.equal(a.run_dir, withSkill.runDir);
+  assert.equal(a.worktree, loadRun(withSkill.runDir).worktree);
+  assert.equal(a.base, loadRun(withSkill.runDir).pr_base);
+  assert.ok(a.base);
+  assert.match(a.command, /^cd .* && git push -u origin /);
+  const plain = writeGate(setup({ profile: { ...BASE_PROFILE, pull_request: PR_TEMPLATE } }).runDir);
+  assert.equal(plain.skill, null);
+  assert.ok(plain.worktree);
+});
+
 test('pull_request.base names the base when the repository HEAD is detached; without it start refuses', () => {
   const detach = (repo) => execFileSync('git', ['checkout', '-q', '--detach'], { cwd: repo });
   const plain = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, pull_request: PR_TEMPLATE });
