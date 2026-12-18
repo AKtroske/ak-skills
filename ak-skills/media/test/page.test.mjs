@@ -68,6 +68,17 @@ test('no demo', () => {
   assert.ok(!html.includes('<video'));
 });
 
+test('gif embeds the GIF and points to the playable recording, with no video player', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'page-gif-'));
+  const p = join(dir, 'demo.gif'); writeFileSync(p, 'GIF89a');
+  const html = walkthroughHtml(base(), { embed: 'gif', gifPath: p });
+  assert.ok(html.includes('src="data:image/gif;base64,' + Buffer.from('GIF89a').toString('base64')));
+  assert.ok(html.includes('recording (30 s) plays in the PR description and in the report artifact'));
+  assert.ok(!html.includes('<video'));
+  const none = walkthroughHtml(base(), { embed: 'gif', gifPath: join(dir, 'none.gif') });
+  assert.ok(!none.includes('<img') && !none.includes('<video') && none.includes('plays in the PR description'));
+});
+
 test('markdown-attach renders no video', () => {
   const html = walkthroughHtml(base(), { embed: 'markdown-attach' });
   assert.ok(!html.includes('<video'));

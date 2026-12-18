@@ -16,7 +16,12 @@ function mkdir(files = ['demo.mp4', 'demo.gif', 'walkthrough.html', 'architectur
 }
 
 // A fake run: records every call; `fail` is a predicate on the joined command line.
-function fake({ fail = () => false, body = 'Intro\n\n✅ 1 passed · ❌ 0 failed · ⚠️ 0 not tested\n\n| a |\n', extList = 'github/gh-pr-artifact\tpr-artifact' } = {}) {
+const UPLOAD = 'https://github.com/user-attachments/assets/3e14ed61-aeec-45d4-a053-c8591a1cb9cb';
+// An upload URL in the run's own text, above the Demo section: it must never become the video.
+const SPOOF = 'https://github.com/user-attachments/assets/00000000-0000-0000-0000-000000000bad';
+
+// `upload`: the URL GitHub gives the report's attached demo.mp4 (null: none found), as gh returns it.
+function fake({ fail = () => false, body = 'Intro\n\n✅ 1 passed · ❌ 0 failed · ⚠️ 0 not tested\n\n| a |\n', extList = 'github/gh-pr-artifact\tpr-artifact', upload = UPLOAD } = {}) {
   const calls = [];
   const run = (cmd, args, opts) => {
     const line = [cmd, ...args].join(' ');
@@ -25,6 +30,12 @@ function fake({ fail = () => false, body = 'Intro\n\n✅ 1 passed · ❌ 0 faile
     if (line.startsWith('gh extension list')) return { code: 0, stdout: extList, stderr: '' };
     if (line.startsWith('gh pr view')) return { code: 0, stdout: JSON.stringify({ headRefName: HEAD, body, url: PR }), stderr: '' };
     if (line.startsWith('git remote get-url')) return { code: 0, stdout: 'git@github.com:acme/widgets.git\n', stderr: '' };
+    if (line.startsWith('gh pr-artifact list')) return { code: 0, stdout: JSON.stringify([{ name: 'walkthrough', number: 1 }, { name: 'report', number: 3 }]), stderr: '' };
+    if (line.startsWith('gh pr-artifact view')) {
+      const ok = args[3] === '3';
+      const intro = `# Title\n\nIntent text mentions ${SPOOF}\n\n`;
+      return { code: ok ? 0 : 1, stdout: ok ? `${intro}## Demo\n\n${upload ? `[Recording (58 s)](${upload})` : '[Recording (58 s)](./demo.mp4)'}\n` : '', stderr: ok ? '' : 'no artifact' };
+    }
     return { code: 0, stdout: '', stderr: '' };
   };
   return { run, calls };
@@ -124,16 +135,46 @@ test('a failed assets push warns and skips the body edit; publish does not throw
   assert.ok(!f.calls.some((c) => c.line.startsWith('gh pr edit')));
 });
 
-test('body edit writes the demo block with assets-branch URLs', () => {
+test('body edit shows the GIF from the assets branch and the uploaded video as a bare line', () => {
   const dir = mkdir();
   const f = fake();
-  publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  assert.deepEqual(r.warnings, []);
   const edit = f.calls.find((c) => c.line.startsWith('gh pr edit'));
   assert.ok(edit.args.includes('--body-file'));
   const text = readFileSync(edit.args[edit.args.indexOf('--body-file') + 1], 'utf8');
   assert.ok(text.includes('blob/ak/gold-pr-assets/demo.gif?raw=true'));
-  assert.ok(text.includes('blob/ak/gold-pr-assets/demo.mp4?raw=true'));
+  assert.ok(text.split('\n').includes(UPLOAD), 'the upload sits on a line of its own, so GitHub plays it');
+  assert.ok(!text.includes('demo.mp4?raw=true'));
+  assert.ok(!text.includes(SPOOF));
   assert.equal(text.split(DEMO_START).length, 2);
+  // The upload is read only after the report, which carries the attachment, is published.
+  const i = (p) => f.calls.findIndex((c) => c.line.startsWith(p));
+  assert.ok(f.calls.findIndex((c) => c.line.includes('report.md#report')) < i('gh pr-artifact list'));
+  assert.ok(i('gh pr-artifact list') < i('gh pr-artifact view') && i('gh pr-artifact view') < i('gh pr edit'));
+  // The default lists only the head commit's artifacts; a moved head would hide the report.
+  const list = f.calls[i('gh pr-artifact list')].args;
+  assert.equal(list[list.indexOf('--commit') + 1], 'all');
+});
+
+test('no upload found: the body links the assets-branch file and says why', () => {
+  const dir = mkdir();
+  const f = fake({ upload: null });
+  const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  assert.ok(r.warnings.some((w) => /no uploaded copy of demo\.mp4/.test(w)));
+  assert.ok(!readFileSync(f.calls.find((c) => c.line.startsWith('gh pr edit')).args.at(-1), 'utf8').includes(SPOOF), 'a URL in the run text is not taken instead');
+  const edit = f.calls.find((c) => c.line.startsWith('gh pr edit'));
+  const text = readFileSync(edit.args[edit.args.indexOf('--body-file') + 1], 'utf8');
+  assert.ok(text.includes('blob/ak/gold-pr-assets/demo.mp4?raw=true'));
+});
+
+test('a comment fallback never looks for an upload', () => {
+  const dir = mkdir();
+  const f = fake({ extList: 'other/ext' });
+  const r = publish({ prUrl: PR, dir, headBranch: HEAD, lead: 'html', run: f.run });
+  assert.equal(r.mode, 'comment');
+  assert.ok(!f.calls.some((c) => c.line.startsWith('gh pr-artifact list')));
+  assert.ok(!r.warnings.some((w) => /uploaded copy/.test(w)));
 });
 
 test('no media: no push and no body edit', () => {
@@ -155,7 +196,7 @@ test('republish issues the same artifact names and never pushes main or the head
         assert.ok(!/ main\b/.test(c.line));
       }
     }
-    return f.calls.filter((c) => c.line.startsWith('gh pr-artifact')).map((c) => c.args.find((a) => a.includes('#')).split('#')[1]);
+    return f.calls.filter((c) => c.line.startsWith('gh pr-artifact publish')).map((c) => c.args.find((a) => a.includes('#')).split('#')[1]);
   };
   assert.deepEqual(names(), names());
   assert.deepEqual(names(), ['walkthrough', 'architecture', 'report']);
@@ -273,7 +314,10 @@ test('pages learn about the demo: pr-data gets the asset URLs and pages are re-r
   const mp4 = 'https://github.com/acme/widgets/blob/ak/gold-pr-assets/demo.mp4?raw=true';
   const data = JSON.parse(readFileSync(join(dir, 'pr-data.json'), 'utf8'));
   assert.deepEqual(data.demo, { mp4_url: mp4, gif_url: mp4.replace('demo.mp4', 'demo.gif'), seconds: 42, narrated: true });
-  assert.ok(seen.walkthrough.includes(mp4));
+  // GitHub's HTML preview does not play a <video>, so the walkthrough carries the GIF and a pointer.
+  assert.ok(seen.walkthrough.includes('src="data:image/gif;base64,'));
+  assert.ok(seen.walkthrough.includes('narrated recording (42 s) plays in the PR description'));
+  assert.ok(!seen.walkthrough.includes('<video'));
   assert.ok(!seen.walkthrough.includes('No recording'));
   const report = readFileSync(join(dir, 'report.md'), 'utf8');
   assert.ok(report.includes('(./demo.mp4)'));

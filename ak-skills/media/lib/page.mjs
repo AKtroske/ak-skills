@@ -4,6 +4,7 @@ import { ensureIgnored } from './fsutil.mjs';
 import { escHtml as h, escCell, escMdText, slug, isHttpUrl, encodeMdUrl } from './esc.mjs';
 
 const INLINE_LIMIT = 8 * 1024 * 1024;
+const GIF_LIMIT = 4 * 1024 * 1024;
 const LABEL = { pass: 'Pass', fail: 'Fail', partial: 'Partial', 'not tested': 'Not tested' };
 const MARK = { pass: '✓', fail: '✗', partial: '◐', 'not tested': '–' };
 const cls = (r) => (LABEL[r] ? r.replace(' ', '-') : 'not-tested');
@@ -45,6 +46,16 @@ function videoBlock(demo, opts) {
   const url = isHttpUrl(demo.mp4_url) ? demo.mp4_url : null;
   const link = url ? `<p><a href="${h(url)}">Open the recording</a>${demo.seconds ? ` <span class="mut">(${h(Math.round(demo.seconds))} s${demo.narrated ? ', narrated' : ''})</span>` : ''}</p>` : '';
   let embed = opts.embed || 'link';
+  if (embed === 'gif') {
+    const where = `<p class="mut">The ${demo.narrated ? 'narrated ' : ''}recording${demo.seconds ? ` (${h(Math.round(demo.seconds))} s)` : ''} plays in the PR description and in the report artifact.</p>`;
+    try {
+      if (opts.gifPath && statSync(opts.gifPath).size < GIF_LIMIT) {
+        const b64 = readFileSync(opts.gifPath).toString('base64');
+        return `<img alt="Demo, without sound" style="max-width:100%;height:auto;border-radius:8px" src="data:image/gif;base64,${b64}">${where}`;
+      }
+    } catch { /* no GIF: the pointer alone */ }
+    return where;
+  }
   if (embed === 'markdown-attach') {
     return `<p>The playable recording is in the Markdown artifact (report.md).</p>${link}`;
   }
@@ -173,10 +184,10 @@ export function reportMd(d, opts = {}) {
 }
 
 // Writes the pages for validated PrData into outDir; returns the file names written.
-export function writePages(d, outDir, { embed = 'link', mp4Path, attached = false } = {}) {
+export function writePages(d, outDir, { embed = 'link', mp4Path, gifPath, attached = false } = {}) {
   ensureIgnored(outDir);
   const files = ['walkthrough.html', 'report.md'];
-  writeFileSync(join(outDir, 'walkthrough.html'), walkthroughHtml(d, { embed, mp4Path }));
+  writeFileSync(join(outDir, 'walkthrough.html'), walkthroughHtml(d, { embed, mp4Path, gifPath }));
   const arch = architectureHtml(d);
   if (arch) { writeFileSync(join(outDir, 'architecture.html'), arch); files.splice(1, 0, 'architecture.html'); }
   writeFileSync(join(outDir, 'report.md'), reportMd(d, { attached }));

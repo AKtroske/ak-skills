@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { assemble } from './lib/assemble.mjs';
 import { voiceover, narrateOver } from './lib/voice.mjs';
 import { prDataFromRun } from './lib/from-run.mjs';
@@ -61,7 +61,7 @@ const commands = {
     },
   },
   page: {
-    usage: 'page <pr-data.json> <outDir> [--embed link|inline|markdown-attach] [--mp4 path]',
+    usage: 'page <pr-data.json> <outDir> [--embed gif|link|inline|markdown-attach] [--mp4 path] [--gif path]',
     run(argv) {
       const pos = []; const opt = {};
       for (let i = 0; i < argv.length; i++) {
@@ -69,14 +69,15 @@ const commands = {
         else pos.push(argv[i]);
       }
       const [dataPath, outDir] = pos;
-      const embed = opt.embed || 'link';
-      if (!dataPath || !outDir || !['link', 'inline', 'markdown-attach'].includes(embed)) {
-        throw new Error('usage: media page <pr-data.json> <outDir> [--embed link|inline|markdown-attach] [--mp4 path]');
+      const embed = opt.embed || 'gif';
+      if (!dataPath || !outDir || !['gif', 'link', 'inline', 'markdown-attach'].includes(embed)) {
+        throw new Error('usage: media page <pr-data.json> <outDir> [--embed gif|link|inline|markdown-attach] [--mp4 path] [--gif path]');
       }
       const d = JSON.parse(readFileSync(dataPath, 'utf8'));
       const v = validatePrData(d);
       if (!v.ok) throw new Error(`PrData is invalid: ${v.errors.join('; ')}`);
-      const files = writePages(d, outDir, { embed, mp4Path: opt.mp4 });
+      const gifPath = opt.gif || join(opt.mp4 ? dirname(opt.mp4) : outDir, 'demo.gif');
+      const files = writePages(d, outDir, { embed, mp4Path: opt.mp4, gifPath });
       console.log(files.map((f) => join(outDir, f)).join('\n'));
     },
   },

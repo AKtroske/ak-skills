@@ -78,6 +78,21 @@ test('demo block: gif, narrated link, artifacts note, encoded urls', () => {
   assert.ok(!renderBody({ ...base(), demo: demo({ gif_url: null }) }, template).includes('![Demo]'));
 });
 
+test('demo block: a GitHub upload is a bare line, so the description plays it; anything else stays a link', () => {
+  const up = 'https://github.com/user-attachments/assets/3e14ed61-aeec-45d4-a053-c8591a1cb9cb';
+  const out = renderBody({ ...base(), demo: demo({ mp4_url: up }) }, template);
+  const lines = out.slice(out.indexOf(DEMO_START), out.indexOf(DEMO_END)).split('\n');
+  const i = lines.indexOf(up);
+  assert.ok(i > 0, 'upload on a line of its own');
+  assert.equal(lines[i - 1], '');
+  assert.equal(lines[i + 1], '');
+  assert.ok(lines.includes('Narrated demo (93 s):'));
+  assert.ok(!out.includes(`](${up})`));
+  // A look-alike with more after the id is not trusted as an upload.
+  const odd = renderBody({ ...base(), demo: demo({ mp4_url: `${up}/../x` }) }, template);
+  assert.ok(odd.includes('▶ [Narrated demo (93 s)]('));
+});
+
 test('more than 12 requirements with a spec link collapse to the 12 shortest', () => {
   const d = base();
   d.requirements = Array.from({ length: 14 }, (_, i) => ({ id: `R-${i + 1}`, text: i < 2 ? 'a very long requirement text that is the longest of all' : `t${i}`, source: 'spec' }));
