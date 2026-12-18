@@ -21,12 +21,18 @@ function requirements(d) {
   return [...lines, ...reqs.map((r) => `- ${escMdText(r.id, true)} ${escMdText(r.text, true)}`)].join('\n');
 }
 
+// A video GitHub stores as an upload. Only these play inside a PR description, and only as a
+// bare URL on a line of its own; a link to a file on a branch downloads instead of playing.
+export const PLAYABLE_RE = /^https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+$/;
+
 function demoBlock(demo) {
   const lines = [DEMO_START];
   if (isHttpUrl(demo.gif_url)) lines.push(`![Demo](${encodeMdUrl(demo.gif_url)})`, '');
   if (isHttpUrl(demo.mp4_url)) {
     const kind = demo.narrated ? 'Narrated demo' : 'Demo recording';
-    lines.push(`▶ [${kind} (${Math.round(demo.seconds || 0)} s)](${encodeMdUrl(demo.mp4_url)})`, '');
+    const label = `${kind} (${Math.round(demo.seconds || 0)} s)`;
+    if (PLAYABLE_RE.test(demo.mp4_url)) lines.push(`${label}:`, '', demo.mp4_url, '');
+    else lines.push(`▶ [${label}](${encodeMdUrl(demo.mp4_url)})`, '');
   }
   lines.push('Interactive pages: Artifacts tab', DEMO_END);
   return lines.join('\n');

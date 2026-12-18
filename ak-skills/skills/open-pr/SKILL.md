@@ -33,12 +33,12 @@ Tools: `${CLAUDE_PLUGIN_ROOT}/bin/media` and `${CLAUDE_PLUGIN_ROOT}/bin/open-pr-
    ${CLAUDE_PLUGIN_ROOT}/bin/media page <dir>/pr-data.json <dir> --mp4 <dir>/demo.mp4
    ${CLAUDE_PLUGIN_ROOT}/bin/media body <dir>/pr-data.json <dir>/body.md
    ```
-   The body comes from `assets/pr-body.md` in this skill. Add `--embed link|inline|markdown-attach` to `page` only if the default fails.
+   The body comes from `assets/pr-body.md` in this skill. By default (`--embed gif`) the walkthrough shows `demo.gif` inline and points to the narrated recording, because GitHub's HTML preview did not play a video when tried. Add `--embed link|inline|markdown-attach` to `page` only to change that.
 6. Open it: `gh pr create --base <base> --title <title> --body-file <dir>/body.md`, with `--draft` when any of these holds: `--draft` was given, any verification row is `fail`, `not tested` or `partial`, or `needs_human` is not empty. Then publish:
    ```
    ${CLAUDE_PLUGIN_ROOT}/bin/open-pr-publish <pr-url> <dir> [--lead html|markdown|comment] [--narrated] [--seconds <n>]
    ```
-   It pushes `demo.mp4` and `demo.gif` to the `ak/<suffix>-assets` branch, publishes the pages with fallbacks, and puts the demo block in the PR body. It prints one JSON line `{ok, mode, assets, warnings}`. Pass `--narrated` when the voice was used, and `--seconds` with the demo length. Report its warnings; they do not fail the PR.
+   It pushes `demo.mp4` and `demo.gif` to the `ak/<suffix>-assets` branch, publishes the pages with fallbacks, and puts the demo block in the PR body. The report carries `demo.mp4` as an attachment, which GitHub stores as an upload; the publisher reads that upload's URL back and puts it on a line of its own in the demo block, the only form a PR description plays (a link to the file on the assets branch downloads instead). With no upload it keeps that link and warns. It prints one JSON line `{ok, mode, assets, warnings}`. Pass `--narrated` when the voice was used, and `--seconds` with the demo length. Report its warnings; they do not fail the PR.
 7. `--refresh <PR>`: push the branch first, re-run steps 2, 4 and 5 for the new head, then rewrite the description with `gh pr edit <PR> --body-file <dir>/body.md`. Recompute draft status as in step 6: when it needs a draft and the PR is ready, run `gh pr ready <PR> --undo`; when it does not and the PR is a draft, run `gh pr ready <PR>`. Then run `open-pr-publish` on the existing PR. It does not open a new PR.
 
 ## Rules

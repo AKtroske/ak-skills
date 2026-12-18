@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, copyFileSync, writeFileSync, readFileSync, rmS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCmd } from './run.mjs';
-import { DEMO_START, DEMO_END, renderBody } from './body.mjs';
+import { DEMO_START, DEMO_END, PLAYABLE_RE, renderBody } from './body.mjs';
 import { validatePrData } from './prdata.mjs';
 import { writePages, reportMd } from './page.mjs';
 
@@ -75,6 +75,20 @@ function demoBlockFor({ mp4, gif, seconds, narrated }) {
   return out.slice(out.indexOf(DEMO_START), out.indexOf(DEMO_END) + DEMO_END.length);
 }
 
+// The upload URL GitHub gave demo.mp4 when the report artifact was published with --attach.
+export function findPlayable({ prUrl, repo, run }) {
+  const R = repo ? ['-R', `${repo.owner}/${repo.repo}`] : [];
+  const list = run('gh', ['pr-artifact', 'list', prUrl, '--json', 'number,name', ...R]);
+  if (list.code !== 0) return null;
+  let report;
+  try { report = JSON.parse(list.stdout).find((a) => a && a.name === 'report'); } catch { return null; }
+  if (!report || !Number.isInteger(report.number)) return null;
+  const view = run('gh', ['pr-artifact', 'view', prUrl, String(report.number), '--json', 'body', '-q', '.body', ...R]);
+  if (view.code !== 0) return null;
+  const urls = String(view.stdout).match(/https:\/\/github\.com\/user-attachments\/assets\/[0-9a-f-]+/g) || [];
+  return urls.find((u) => PLAYABLE_RE.test(u)) || null;
+}
+
 function pushAssets({ dir, branch, repo, run, warnings }) {
   const files = MEDIA.filter((f) => existsSync(join(dir, f)));
   if (!files.length) return [];
@@ -141,7 +155,7 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
       if (!v.ok) throw new Error(v.errors.join('; '));
       pageData.demo = { mp4_url: url('demo.mp4'), gif_url: url('demo.gif') ?? null, seconds: secs, narrated: !!narrated };
       writeFileSync(dataFile, JSON.stringify(pageData, null, 2) + '\n');
-      writePages(pageData, dir, { embed: 'link', attached: existsSync(join(dir, 'demo.mp4')) });
+      writePages(pageData, dir, { embed: 'gif', gifPath: join(dir, 'demo.gif'), attached: existsSync(join(dir, 'demo.mp4')) });
     } catch (e) {
       pageData = null;
       warnings.push(`pages: could not add the demo to the pages: ${redact(e.message || e)}`);
@@ -155,12 +169,14 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
     warnings.push('gh pr-artifact is not installed: posting the report as a comment');
     effective = 'comment';
   }
+  let reportOk = false;
   const attempt = (steps) => {
     const results = [];
     for (const s of steps) {
       const r = run(s.cmd, s.args);
       if (r.code !== 0) warnings.push(`${s.kind} failed: ${redact(r.stderr.trim()) || `exit ${r.code}`}`);
       results.push({ kind: s.kind, ok: r.code === 0 });
+      if (s.kind === 'report' && r.code === 0) reportOk = true;
     }
     return results;
   };
@@ -188,11 +204,19 @@ export function publish({ prUrl, dir, headBranch, lead = DEFAULT_LEAD, run = run
   }
   if (!published) mode = 'comment';
 
+  // The report carried demo.mp4 as an attachment, so GitHub now stores it as an upload, the only
+  // kind of video a PR description plays. Read its URL back for the body.
+  let playable = null;
+  if (reportOk && mode !== 'comment' && existsSync(join(dir, 'demo.mp4'))) {
+    playable = findPlayable({ prUrl, repo, run });
+    if (!playable) warnings.push('demo: no uploaded copy of demo.mp4 found on the report artifact; the description links the file, which downloads instead of playing');
+  }
+
   // Demo block in the PR body.
   if (assets.length && !bodyKnown) {
     warnings.push('body: PR body unavailable, demo block not added');
   } else if (assets.length) {
-    const block = demoBlockFor({ mp4: url('demo.mp4'), gif: url('demo.gif'), seconds: secs, narrated });
+    const block = demoBlockFor({ mp4: playable || url('demo.mp4'), gif: url('demo.gif'), seconds: secs, narrated });
     const tmp = mkdtempSync(join(tmpdir(), 'open-pr-body-'));
     try {
       const file = join(tmp, 'body.md');
