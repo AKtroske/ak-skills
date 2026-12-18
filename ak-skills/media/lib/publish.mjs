@@ -78,7 +78,9 @@ function demoBlockFor({ mp4, gif, seconds, narrated }) {
 // The upload URL GitHub gave demo.mp4 when the report artifact was published with --attach.
 export function findPlayable({ prUrl, repo, run }) {
   const R = repo ? ['-R', `${repo.owner}/${repo.repo}`] : [];
-  const list = run('gh', ['pr-artifact', 'list', prUrl, '--json', 'number,name', ...R]);
+  // --commit all: by default only the head commit's artifacts are listed, so a head that moved
+  // since the report was published (or a merged PR) would list nothing.
+  const list = run('gh', ['pr-artifact', 'list', prUrl, '--commit', 'all', '--json', 'number,name', ...R]);
   if (list.code !== 0) return null;
   let report;
   try { report = JSON.parse(list.stdout).find((a) => a && a.name === 'report'); } catch { return null; }

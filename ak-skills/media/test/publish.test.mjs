@@ -152,6 +152,9 @@ test('body edit shows the GIF from the assets branch and the uploaded video as a
   const i = (p) => f.calls.findIndex((c) => c.line.startsWith(p));
   assert.ok(f.calls.findIndex((c) => c.line.includes('report.md#report')) < i('gh pr-artifact list'));
   assert.ok(i('gh pr-artifact list') < i('gh pr-artifact view') && i('gh pr-artifact view') < i('gh pr edit'));
+  // The default lists only the head commit's artifacts; a moved head would hide the report.
+  const list = f.calls[i('gh pr-artifact list')].args;
+  assert.equal(list[list.indexOf('--commit') + 1], 'all');
 });
 
 test('no upload found: the body links the assets-branch file and says why', () => {
