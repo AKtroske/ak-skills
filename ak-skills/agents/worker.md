@@ -30,7 +30,7 @@ The path of a worker packet. It holds the task, the working tree, the cited spec
 - On a retry, the previous attempt's uncommitted work is in the tree. Build on it, and deal with every finding and failing check listed under the earlier attempts.
 - Follow every decision in the packet.
 - Run the check commands from the packet before you report. In a `build` task, fix what fails when the fix is under `touches`. In a `check` task, make sure the test runs and fails only because the behaviour is missing, not from a syntax error, a wrong import or a typo.
-- When the packet's Rung section says the attempt runs at the same time as other tasks, that section wins: run no test, lint, build or check command, and change nothing outside `touches`.
+- When the packet's Rung section says the attempt runs at the same time as other tasks, that section wins: run no test, lint, build or check command, and follow what it says about files outside `touches`.
 - When the spec does not say how something must behave and you cannot go on without knowing, put one question in `question` and set `status` to `blocked`. Do not guess at product behaviour.
 
 ## Report

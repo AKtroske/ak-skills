@@ -103,7 +103,8 @@ export function taskState(runDir, task) {
   const done = readJson(join(dir, 'done.json'));
   const attempt = highestPacket(dir);
   const rung = attempt ? rungOfAttempt(dir, attempt, task) : null;
-  const exhausted = attempt > 0 && attemptFailed(dir, attempt) && rung >= profile.ladder.length;
+  // A failed pool attempt on the top rung is not the end: it still gets one attempt alone.
+  const exhausted = attempt > 0 && attemptFailed(dir, attempt) && rung >= profile.ladder.length && !poolAttempt(dir, attempt);
   return { state: done?.state === 'approved' || done?.state === 'parked' ? done.state : 'pending', attempt, rung, exhausted };
 }
 
@@ -340,7 +341,7 @@ function taskAction(runDir, c, task) {
     const returned = existsSync(join(dir, `checks-${k}.json`));
     const note = returned ? missingReportNote(join(dir, `report-${k}.json`)) : PARTIAL_WORK_NOTE;
     // A packet written for a pool attempt forbids the checks; sent again here it runs alone.
-    const alone = text.includes(POOL_NOTE[0]) && !text.includes(POOL_OVER_NOTE) ? `\n${POOL_OVER_NOTE}\n` : '';
+    const alone = poolAttempt(dir, k) ? `\n${POOL_OVER_NOTE}\n` : '';
     if (!text.includes(note) || alone) writeTextAtomic(packet, `${text.replace(/\n*$/, '\n')}${text.includes(note) ? '' : `\n${note}\n`}${alone}`);
     return dispatch('worker', c.profile.ladder[rung - 1], packet, task.id, k, factoryCmd(runDir, 'check', task.id, '--attempt', k));
   }
@@ -377,7 +378,8 @@ function taskAction(runDir, c, task) {
     if (review.verdict === 'open-question') return stuck();
   }
   // Checks pass and the audit is clean, but the review asked for changes. A lenient run keeps the
-  // work when no rung is left (or on the retry of a revived task), with the findings as notes.
+  // work when no rung is left and no attempt alone is owed (or on the retry of a revived task),
+  // with the findings as notes.
   const keepFindings = () => {
     if (!isLenient(loadRun(runDir)) || verdict !== 'pass' || c.profile.review.tasks === 'final') return null;
     const saw = readJson(join(dir, `review-${k}.json`));
@@ -387,27 +389,46 @@ function taskAction(runDir, c, task) {
   // The attempt failed: its checks failed, or the review asked for changes.
   if (retrying) return keepFindings() ?? stuck();
   const next = nextRung(dir, k, rung, top);
-  if (next === null) return keepFindings() ?? deciderStuck(runDir, c, task, k);
   // Held work of this attempt that could not be put back is saved for the worker to read.
   const unapplied = join(dir, `unapplied-${k}.patch`);
-  return workerAt(runDir, c, task, k + 1, next, existsSync(unapplied) ? unappliedNote(unapplied) : undefined);
+  const held = existsSync(unapplied) ? unappliedNote(unapplied) : null;
+  if (next === null) {
+    // A pool attempt never ran its own checks: with no rung left it still gets one try alone.
+    if (poolAttempt(dir, k)) return workerAt(runDir, c, task, k + 1, rung, [POOL_FAILED_NOTE, held].filter(Boolean).join('\n\n'));
+    return keepFindings() ?? deciderStuck(runDir, c, task, k);
+  }
+  return workerAt(runDir, c, task, k + 1, next, held);
 }
 
 // ---- A pool of tasks written at the same time ----
 
 // The note a pool attempt's packet carries. The workers of a round share one worktree, so none of
 // them may run a check: another task's files may be half written, and Factory runs each task's
-// checks alone afterwards. The last sentence depends on how the run treats `touches`.
+// checks alone afterwards. What it says about files outside `touches` depends on the run.
 const POOL_NOTE = [
   'This attempt runs at the same time as other tasks in this worktree. Other tasks\' files may be half written.',
   'For this attempt, do not run a test, a linter, a type check, a build or the check commands. Factory runs your checks alone when every task of this round has returned. A failure comes back to you in the next attempt.',
-  'Change files only under `touches`, even when this packet calls `touches` a guide.',
 ];
-const POOL_OUTSIDE_LENIENT = 'When the task needs a file outside `touches`, do not change it. Name it in `outside` in your report with one line on why, although you did not change it. The next attempt runs alone and may change it.';
-const POOL_OUTSIDE_STRICT = 'When the task needs a file outside `touches`, do not change it. The rule about `question` and `blocked` stands.';
-const poolNote = (lenient) => [...POOL_NOTE, lenient ? POOL_OUTSIDE_LENIENT : POOL_OUTSIDE_STRICT].join(' ');
+const POOL_OUTSIDE_STRICT = 'Change files only under `touches`, even when this packet calls `touches` a guide. When the task needs a file outside `touches`, do not change it. The rule about `question` and `blocked` stands.';
+// A lenient run treats `touches` as a guide. `others` are the paths of the round's other tasks,
+// the one place a worker must still keep out of.
+const poolOutsideLenient = (others) => [
+  'When the task needs a file outside `touches`, you may change it. Name each such file in `outside` in your report with one line on why.',
+  others.length ? `Never change a file under another task's paths, listed here: ${others.map((p) => JSON.stringify(p)).join(', ')}.` : null,
+  'Keep such changes small: a file this task did not plan for is a sign to check you are still doing only this task.',
+].filter(Boolean).join(' ');
+const poolNote = (lenient, others) => [...POOL_NOTE, lenient ? poolOutsideLenient(others) : POOL_OUTSIDE_STRICT].join(' ');
 const POOL_OVER_NOTE = 'This attempt now runs alone. The rule above about running at the same time as other tasks no longer applies: run the check commands before you report.';
+const POOL_FAILED_NOTE = 'The attempt before this one ran at the same time as other tasks and could not run its checks. This attempt runs alone, on the same model: run the check commands before you report, and deal with every failing check and finding listed under the earlier attempts.';
 const unappliedNote = (path) => `Your earlier work could not be put back; it is saved at ${path} to read.`;
+
+// True when the packet of attempt `k` was written for a pool and has not since been sent again
+// alone: its worker was told to run no check.
+function poolAttempt(dir, k) {
+  const packet = join(dir, `packet-${k}.md`);
+  const text = existsSync(packet) ? readFileSync(packet, 'utf8') : '';
+  return text.includes(POOL_NOTE[0]) && !text.includes(POOL_OVER_NOTE);
+}
 
 // The pool of the run's `pool/state.json`, or null when none was ever opened.
 export const readPool = (runDir) => readJson(join(runDir, 'pool', 'state.json'));
@@ -511,12 +532,13 @@ export function poolPlan(runDir) {
 
 // One member's dispatch in the write phase. The packet is built once, with the pool's note; one
 // left by an interrupted dispatch is kept, and says so when the worker may have left partial work.
-function poolDispatch(runDir, c, m) {
+function poolDispatch(runDir, c, members, m) {
   const dir = taskDir(runDir, m.task);
   let packet = join(dir, `packet-${m.attempt}.md`);
   if (!existsSync(packet)) {
     const unapplied = join(dir, `unapplied-${m.attempt - 1}.patch`);
-    const note = [poolNote(isLenient(loadRun(runDir))), existsSync(unapplied) ? unappliedNote(unapplied) : null].filter(Boolean).join('\n\n');
+    const others = members.filter((o) => o.task !== m.task).flatMap((o) => c.tasks.find((t) => t.id === o.task)?.touches ?? []);
+    const note = [poolNote(isLenient(loadRun(runDir)), others), existsSync(unapplied) ? unappliedNote(unapplied) : null].filter(Boolean).join('\n\n');
     packet = buildWorkerPacket(runDir, m.task, m.attempt, { rung: m.rung, note });
   } else if (!existsSync(join(dir, `report-${m.attempt}.json`))) {
     const text = readFileSync(packet, 'utf8');
@@ -533,7 +555,7 @@ function poolAction(runDir, c, pool) {
   if (pool.phase === 'write') {
     const waiting = mine.filter((m) => m.state === 'writing' && !existsSync(join(taskDir(runDir, m.task), `returned-${m.attempt}.json`)));
     if (!waiting.length) return execAction(factoryCmd(runDir, 'pool', 'settle'));
-    return { action: 'dispatch_all', dispatches: waiting.map((m) => poolDispatch(runDir, c, m)) };
+    return { action: 'dispatch_all', dispatches: waiting.map((m) => poolDispatch(runDir, c, pool.members, m)) };
   }
   const live = mine.find((m) => m.state === 'live');
   if (live) {
