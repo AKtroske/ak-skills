@@ -10,7 +10,10 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 // shape, 0 or 1; 0 turns the pass off.
 // `decisions` is the number of `decide` rulings a run may make without its owner. Its default
 // depends on the build mode: 3 in strict mode, none (null, no limit) in lenient mode.
-const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1, reconcile: 1 };
+const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1, reconcile: 1, strong_review_dependents: 3 };
+
+// `strong_review_dependents` is how many tasks must name a task in their `after` for the
+// strong model to review it instead of `models.review`; 0 has the strong model review every task.
 
 // The most tasks a pool may write at the same time. `limits.tasks_at_once` is capped here: the
 // setting is a measured step, and a larger pool is for a later change.
@@ -67,16 +70,17 @@ export function checkerLevel(profile, name) {
   return def && CHECKER_LEVELS.includes(def.level) ? def.level : 'unstated';
 }
 
-// The rung a task's first attempt runs on. The profile gives a floor for a role; the planner may
-// start one task higher, never lower. The rung never goes above the top of the ladder.
+// The rung a task's first attempt runs on: rung 1 unless the profile gives a floor for the role.
+// The plan's `start` counts only when the profile sets `start.plan`, and then only raises the rung.
+// The rung never goes above the top of the ladder.
 export function startRung(profile, task) {
-  const own = Number.isInteger(task?.start) && task.start >= 1 ? task.start : 1;
+  const own = profile?.start?.plan === true && Number.isInteger(task?.start) && task.start >= 1 ? task.start : 1;
   const floor = profile?.start?.[task?.role ?? 'build'];
   const wanted = Math.max(own, Number.isInteger(floor) && floor >= 1 ? floor : 1);
   return Math.min(wanted, profile?.ladder?.length ?? wanted);
 }
 
-// `start` maps a task role to the rung of the ladder its tasks start on.
+// `start` maps a task role to the rung of the ladder its tasks start on; `start.plan` is a switch.
 function checkStart(start, ladder) {
   if (start === undefined) return;
   if (start === null || typeof start !== 'object' || Array.isArray(start)) {
@@ -84,6 +88,10 @@ function checkStart(start, ladder) {
   }
   const top = Array.isArray(ladder) ? ladder.length : null;
   for (const [role, rung] of Object.entries(start)) {
+    if (role === 'plan') {
+      if (typeof rung !== 'boolean') throw new ProfileError(`profile start.plan must be true or false: whether the plan's own start may raise a task's rung; got ${JSON.stringify(rung)}`, []);
+      continue;
+    }
     if (!TASK_ROLES.includes(role)) {
       throw new ProfileError(`profile start has an unknown role ${JSON.stringify(role)}; roles are "build" and "check"`, []);
     }
@@ -195,6 +203,14 @@ function readProfileFile(path, forceMode = null) {
   if (reconcile !== undefined && reconcile !== 0 && reconcile !== 1) {
     throw new ProfileError(`profile limits.reconcile must be 0 or 1: how many times the finished build is looked over to simplify its shape; got ${JSON.stringify(reconcile)}`, []);
   }
+  const review = raw.models?.review;
+  if (review !== undefined && !(typeof review === 'string' && review.trim())) {
+    throw new ProfileError(`profile models.review must be a model name: the model that reviews a task; got ${JSON.stringify(review)}`, []);
+  }
+  const dependents = raw.limits?.strong_review_dependents;
+  if (dependents !== undefined && !(Number.isInteger(dependents) && dependents >= 0)) {
+    throw new ProfileError(`profile limits.strong_review_dependents must be a whole number of at least 0: how many tasks naming it in their after send a review to the strong model (0 sends every review there); got ${JSON.stringify(dependents)}`, []);
+  }
   checkStart(raw.start, raw.ladder);
   const pullRequest = pullRequestOf(raw.pull_request);
   const buildMode = forceMode ?? mode ?? DEFAULT_BUILD_MODE;
@@ -203,10 +219,10 @@ function readProfileFile(path, forceMode = null) {
     build: { ...(raw.build || {}), mode: buildMode },
     verify: { ...(raw.verify || {}), pass_mark: passMark ?? DEFAULT_PASS_MARK },
     limits: { ...DEFAULT_LIMITS, decisions: buildMode === 'lenient' ? null : DEFAULT_LIMITS.decisions, ...raw.limits },
-    models: { strong: 'opus', small: 'haiku', ...(raw.models || {}) },
+    models: { strong: 'opus', small: 'haiku', review: 'sonnet', ...(raw.models || {}) },
     plan: { design: true, ...(raw.plan || {}) },
     review: { perspectives: [], tasks: 'every', ...(raw.review || {}) },
-    start: { build: 1, check: 1, ...(raw.start || {}) },
+    start: { build: 1, check: 1, plan: false, ...(raw.start || {}) },
     context: raw.context ?? null,
     pull_request: pullRequest,
   };

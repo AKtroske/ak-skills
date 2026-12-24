@@ -50,7 +50,8 @@ test('a run whose agents report usage ends as it would without, and the numbers 
       const rung = Number(/^<!-- rung: (\d+) -->/.exec(readFileSync(join(r.runDir, 'tasks', u.task, `packet-${u.attempt}.md`), 'utf8'))[1]);
       assert.equal(u.model, BASE_PROFILE.ladder[rung - 1]);
     }
-    if (u.role === 'reviewer' || u.role === 'planner') assert.equal(u.model, 'opus');
+    if (u.role === 'planner') assert.equal(u.model, 'opus');
+    if (u.role === 'reviewer') assert.equal(u.model, r.actions.find((a) => a.agent === 'reviewer' && a.task === u.task && a.attempt === u.attempt).model);
   });
   assert.ok(used.some((u) => u.role === 'worker') && used.some((u) => u.role === 'reviewer') && used.some((u) => u.role === 'planner'));
   // Each approved line carries the sum for its task.
@@ -243,4 +244,12 @@ test('a damaged usage file is read past: bad lines are left out, nothing throws 
     assert.equal(recordUsage(dir, who({ attempt: 2 }), rep(5)), true);
     assert.equal(taskTokens(dir, 'T-001'), 130);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the usage of a review records the model the reviewer was sent on', () => {
+  const { calls, usage } = reporter({ reviewer: 200 });
+  const r = drive({ ...happy, usage });
+  const sent = r.actions.filter((a) => a.agent === 'reviewer').map((a) => a.model);
+  assert.ok(calls.length && sent.includes('sonnet'), sent.join());
+  assert.deepEqual(usageOf(r).map((u) => u.model), sent);
 });

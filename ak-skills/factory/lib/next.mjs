@@ -5,7 +5,7 @@ import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { auditTask } from './audit.mjs';
 import { loadRunProfile, startRung, POOL_MAX } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, closePlanDispatch, DRAFT_TASKS, SHAPE_COPY, pathsOverlap, matchesTouches } from './tasks.mjs';
+import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, closePlanDispatch, DRAFT_TASKS, SHAPE_COPY, pathsOverlap, matchesTouches, reviewModel } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, buildJudgePacket } from './packet.mjs';
 import { answersPathOf, openJudgments } from './check.mjs';
 import { rungOf } from './commit.mjs';
@@ -85,15 +85,38 @@ function stalled(dir, k) {
   return hasRepeat(readJson(join(dir, `review-${k}.json`))) && hasRepeat(readJson(join(dir, `review-${k - 1}.json`)));
 }
 
-// The rung after a failed attempt at rung `g`, or null when the ladder is used up.
-function nextRung(dir, k, g, top) {
-  if (g >= top) return null;
-  return stalled(dir, k) ? top : g + 1;
+// True when the attempt before `k` ran on rung `g` too.
+function ranBefore(dir, k, g) {
+  const before = join(dir, `packet-${k - 1}.md`);
+  return existsSync(before) && rungOf(before) === g;
 }
 
-function rungOfAttempt(dir, k, task) {
+// True when failed attempt `k` gets one more try on its rung `g` because the worker was not the
+// cause: it ran at the same time as other tasks and could not check itself, it said it was
+// blocked or asked a question, or a ruling on it found a cause other than the code. Never after
+// an attempt on the same rung, so a rung is not tried this way twice and the ladder is always left.
+function sameRung(dir, k, g) {
+  if (ranBefore(dir, k, g)) return false;
+  if (poolAttempt(dir, k)) return true;
+  const report = readJson(join(dir, `report-${k}.json`));
+  if (report?.status === 'blocked' || (typeof report?.question === 'string' && report.question.trim())) return true;
+  const decision = newerDecision(dir, k);
+  return decision?.attempt === k && typeof decision.cause === 'string' && decision.cause !== 'code';
+}
+
+// The rung after a failed attempt at rung `g`, or null when the ladder is used up. A task that
+// stalls goes to the top, but not when both attempts ran on rung `g`: the same model failing the
+// same way says nothing about the next one up.
+function nextRung(dir, k, g, top) {
+  if (sameRung(dir, k, g)) return g;
+  if (g >= top) return null;
+  return stalled(dir, k) && !ranBefore(dir, k, g) ? top : g + 1;
+}
+
+// The rung attempt `k` ran on, as its packet records it.
+function rungOfAttempt(profile, dir, k, task) {
   const p = join(dir, `packet-${k}.md`);
-  return (existsSync(p) ? rungOf(p) : null) ?? (Number.isInteger(task.start) && task.start >= 1 ? task.start : 1);
+  return (existsSync(p) ? rungOf(p) : null) ?? startRung(profile, task);
 }
 
 // The state of one task, read from its folder.
@@ -102,9 +125,9 @@ export function taskState(runDir, task) {
   const profile = loadRunProfile(runDir, loadRun(runDir));
   const done = readJson(join(dir, 'done.json'));
   const attempt = highestPacket(dir);
-  const rung = attempt ? rungOfAttempt(dir, attempt, task) : null;
-  // A failed pool attempt on the top rung is not the end: it still gets one attempt alone.
-  const exhausted = attempt > 0 && attemptFailed(dir, attempt) && rung >= profile.ladder.length && !poolAttempt(dir, attempt);
+  const rung = attempt ? rungOfAttempt(profile, dir, attempt, task) : null;
+  // A failed pool attempt is never the end: it still gets one attempt alone.
+  const exhausted = attempt > 0 && attemptFailed(dir, attempt) && nextRung(dir, attempt, rung, profile.ladder.length) === null && !poolAttempt(dir, attempt);
   return { state: done?.state === 'approved' || done?.state === 'parked' ? done.state : 'pending', attempt, rung, exhausted };
 }
 
@@ -269,7 +292,8 @@ function actOnDecision(runDir, c, task, k, dir, decision) {
     const limit = c.profile.limits.decisions;
     // No limit (null) in a lenient run unless the profile sets one.
     if (limit == null || decisionsUsed(runDir, c.tasks, decision.path) < limit) {
-      return workerAt(runDir, c, task, k + 1, c.profile.ladder.length);
+      const rung = rungOfAttempt(c.profile, dir, k, task);
+      return workerAt(runDir, c, task, k + 1, sameRung(dir, k, rung) ? rung : c.profile.ladder.length);
     }
     return landOrPark(runDir, c, task, k, dir, `decision allowance spent: ${decision.text}`);
   }
@@ -288,7 +312,7 @@ function replanAction(runDir, c, task, k, dir, decision) {
   const amend = readJson(join(dir, `amend-${j}.json`));
   if (amend) {
     if (!amend.changed) return landOrPark(runDir, c, task, k, dir, `the planner made no path correction: ${decision.text}`);
-    return workerAt(runDir, c, task, k + 1, rungOfAttempt(dir, k, task), 'The plan for this task was corrected after the last attempt. Its `touches` in the Task section are the new ones.');
+    return workerAt(runDir, c, task, k + 1, rungOfAttempt(c.profile, dir, k, task), 'The plan for this task was corrected after the last attempt. Its `touches` in the Task section are the new ones.');
   }
   const replans = numbered(dir, /^decision-(\d+)\.json$/).filter(({ f }) => readJson(join(dir, f))?.action === 'replan').length;
   if (replans > c.profile.limits.replans) return landOrPark(runDir, c, task, k, dir, `path corrections spent: ${decision.text}`);
@@ -324,7 +348,7 @@ function taskAction(runDir, c, task) {
   if (k === 0) {
     return workerAt(runDir, c, task, 1, startRung(c.profile, task));
   }
-  const rung = rungOfAttempt(dir, k, task);
+  const rung = rungOfAttempt(c.profile, dir, k, task);
   // A task brought back after something landed: no attempt has been made since, so the next one
   // is the retry. It is dispatched before any decision is read; the decision that parked the
   // task was stamped with attempt k, and once packet k + 1 exists it no longer counts.
@@ -378,7 +402,7 @@ function taskAction(runDir, c, task) {
       if (stale(loadRun(runDir), checks)) return recheck();
       if (!review) {
         const packet = buildReviewPacket(runDir, task.id, k);
-        return dispatchForReply(runDir, 'reviewer', c.profile.models.strong, packet, task.id, k, `reviewer-${task.id}-${k}.json`, ['record', 'review', '--task', task.id, '--attempt', k]);
+        return dispatchForReply(runDir, 'reviewer', reviewModel(c.profile, c.tasks, task), packet, task.id, k, `reviewer-${task.id}-${k}.json`, ['record', 'review', '--task', task.id, '--attempt', k]);
       }
       return execAction(factoryCmd(runDir, 'commit', task.id));
     }
@@ -396,16 +420,16 @@ function taskAction(runDir, c, task) {
   // The attempt failed: its checks failed, or the review asked for changes.
   const failed = verdict === 'pass' ? 'the review still asks for changes' : 'its checks still fail after the last attempt';
   if (retrying) return keepFindings() ?? stuck(failed);
-  const next = nextRung(dir, k, rung, top);
+  // A shared attempt never ran its own checks: with no rung left it still gets one try alone.
+  const shared = poolAttempt(dir, k);
+  const next = nextRung(dir, k, rung, top) ?? (shared ? rung : null);
   // Held work of this attempt that could not be put back is saved for the worker to read.
   const unapplied = join(dir, `unapplied-${k}.patch`);
   const held = existsSync(unapplied) ? unappliedNote(unapplied) : null;
-  if (next === null) {
-    // A pool attempt never ran its own checks: with no rung left it still gets one try alone.
-    if (poolAttempt(dir, k)) return workerAt(runDir, c, task, k + 1, rung, [POOL_FAILED_NOTE, held].filter(Boolean).join('\n\n'));
-    return keepFindings() ?? stuck(failed);
-  }
-  return workerAt(runDir, c, task, k + 1, next, held);
+  if (next === null) return keepFindings() ?? stuck(failed);
+  // A shared attempt tried again on its rung runs alone, here and now, so it can run its checks.
+  const alone = shared && next === rung ? POOL_FAILED_NOTE : null;
+  return workerAt(runDir, c, task, k + 1, next, [alone, held].filter(Boolean).join('\n\n') || null);
 }
 
 // ---- A pool of tasks written at the same time ----
@@ -468,7 +492,8 @@ export function readyTasks(runDir, run, pending) {
 // True exactly when `taskAction` would send a failed attempt `k` back to a worker on a higher
 // rung, with nothing else to do first: the report has no question, no decision is newer, the
 // checks failed, or passed with no open question for a judge and a review that asked for changes
-// of the same tree, and a rung is left. A task that was ever brought back is never plain.
+// of the same tree, and another attempt is owed. An attempt to be tried again on its rung is not
+// plain: it runs alone, so it can run its checks. A task that was ever brought back is never plain.
 export function plainFailure(runDir, c, task, k) {
   const dir = taskDir(runDir, task.id);
   if (numbered(dir, /^revived-(\d+)\.json$/).length) return false;
@@ -484,7 +509,9 @@ export function plainFailure(runDir, c, task, k) {
     const review = readJson(join(dir, `review-${k}.json`));
     if (review?.verdict !== 'request-changes' || review.tree !== checks.tree) return false;
   } else if (verdict !== 'fail') return false;
-  return nextRung(dir, k, rungOfAttempt(dir, k, task), c.profile.ladder.length) !== null;
+  const rung = rungOfAttempt(c.profile, dir, k, task);
+  const next = nextRung(dir, k, rung, c.profile.ladder.length);
+  return next !== null && next !== rung;
 }
 
 // The attempt and rung a task would get in a pool, or null when it must run alone: a task never
@@ -495,7 +522,7 @@ export function plainNext(runDir, c, task) {
   const k = highestPacket(dir);
   if (k === 0) return { attempt: 1, rung: startRung(c.profile, task) };
   if (!plainFailure(runDir, c, task, k)) return null;
-  return { attempt: k + 1, rung: nextRung(dir, k, rungOfAttempt(dir, k, task), c.profile.ladder.length) };
+  return { attempt: k + 1, rung: nextRung(dir, k, rungOfAttempt(c.profile, dir, k, task), c.profile.ladder.length) };
 }
 
 const touchesOverlap = (a, b) => (a.touches ?? []).some((x) => (b.touches ?? []).some((y) => pathsOverlap(x, y)));
@@ -720,7 +747,9 @@ export function shapeRoundDue(runDir, { errors, warnings }) {
   const found = warnings.filter((w) => SHAPE_CODES.has(w.code));
   if (!found.length) return null;
   const path = join(runDir, PLAN_ATTEMPTS);
-  return existsSync(path) && readJsonLines(path).some((l) => l.shape) ? null : found;
+  if (existsSync(path) && readJsonLines(path).some((l) => l.shape)) return null;
+  // Uncited ids never cause a round; a round that is due says them too.
+  return [...found, ...warnings.filter((w) => w.code === 'uncited-id')];
 }
 
 function shapeAction(runDir, c, findings) {
@@ -741,7 +770,7 @@ const ERRORS_NOTE = {
 };
 const SHAPE_NOTE = {
   title: 'Shape of the current tasks.json',
-  lead: 'The file is valid. This is its shape: what would make tasks wait for each other. Improve it where you can; where an order or a shared file is needed, keep it and give the reason in `why_after`.',
+  lead: 'The file is valid. This is its shape: what would make tasks wait for each other. Improve it where you can; where an order or a shared file is needed, keep it and give the reason in `why_after`. An `uncited-id` line is about an id a title names.',
 };
 
 // A dispatch without findings is fresh: it records the dispatch and resets the draft to the

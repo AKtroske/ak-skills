@@ -4,10 +4,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, LENIENT_PROFILE, fakeAttempt, fakeDecision, writePlan, openPlannerDispatch } from './helpers.mjs';
-import { nextAction, taskState, resumeRun } from '../lib/next.mjs';
+import { nextAction, taskState, resumeRun, plainFailure, plainNext } from '../lib/next.mjs';
 import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
 import { computeGate } from '../lib/gate.mjs';
-import { loadProfile } from '../lib/profile.mjs';
+import { loadProfile, loadRunProfile } from '../lib/profile.mjs';
+import { loadTasks } from '../lib/tasks.mjs';
 
 const put = (path, body) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, body); };
 const putJson = (path, v) => put(path, JSON.stringify(v, null, 2) + '\n');
@@ -20,8 +21,8 @@ const profileWith = (limits = {}, extra = {}) => ({ ...BASE_PROFILE, limits: { .
 const NO_PASS = { reconcile: 0 };
 
 // A started run with the given tasks.
-function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder, review } = {}) {
-  const profile = profileWith(limits, { ...(ladder ? { ladder } : {}), ...(review ? { review } : {}) });
+function setup(tasks = [task('T-001', { touches: ['src/'] })], { limits, ladder, review, start, models } = {}) {
+  const profile = profileWith(limits, { ...(ladder ? { ladder } : {}), ...(review ? { review } : {}), ...(start ? { start } : {}), ...(models ? { models } : {}) });
   const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
   // The library start, not the verb: the verb would already have asked for the first action.
   const runDir = seedRun(repo, { ...LOCKED, tasks: tasksFile(tasks) });
@@ -131,8 +132,13 @@ test('a new task dispatches a worker at its start rung with the ladder model', (
   assert.deepEqual(taskState(runDir, { id: 'T-001' }), { state: 'pending', attempt: 1, rung: 1, exhausted: false });
 });
 
-test('a task that starts on rung 2 gets the second ladder model', () => {
-  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 2 })]);
+test('the plan\'s start does not raise the first attempt', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 3 })]);
+  assert.equal(nextAction(runDir).model, 'haiku');
+});
+
+test('with start.plan a task that starts on rung 2 gets the second ladder model', () => {
+  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 2 })], { start: { plan: true } });
   const a = nextAction(runDir);
   assert.equal(a.model, 'sonnet');
   assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 2 -->/);
@@ -268,7 +274,7 @@ test('a passing check dispatches the reviewer; an approval asks for the commit',
   fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
   const r = nextAction(runDir);
   assert.equal(r.agent, 'reviewer');
-  assert.equal(r.model, 'opus');
+  assert.equal(r.model, 'sonnet');
   assert.equal(r.attempt, 1);
   assert.match(r.after, /record review --task T-001 --attempt 1/);
   assert.match(readFileSync(r.packet, 'utf8'), /Task/);
@@ -1729,4 +1735,139 @@ test('reconcile: a task set aside is never brought back, and the gate keeps it a
     assert.equal(gated.code, 0, gated.stderr);
     assert.match(readFileSync(join(runDir, 'pr-body.md'), 'utf8'), /### Reconciliation dropped\n\n- T-002 /);
   }
+});
+
+// A title that names an id the task does not cite is said in the shape round, never its cause.
+const uncitedTitle = (plan) => tasksFile(plan.tasks.map((t) => (t.id === 'T-002' ? { ...t, title: 'Also R-9' } : t)));
+
+test('shape round: an uncited id in a title is listed in the note of a round that is due', () => {
+  const { runDir } = drafted(uncitedTitle(queued()));
+  const a = nextAction(runDir);
+  assert.match(readFileSync(a.packet, 'utf8'), /- uncited-id T-002: the title of T-002 names R-9/);
+});
+
+test('shape round: an uncited id alone causes no round and keeps the plan valid', () => {
+  const { runDir } = drafted(uncitedTitle(tasksFile([task('T-001', { touches: ['src/a.js'] }), task('T-002', { touches: ['src/b.js'] })])));
+  assert.equal(nextAction(runDir).command.includes('validate tasks'), true);
+});
+
+// ---- Which model reviews ----
+
+const passed = (runDir, id) => fakeAttempt(runDir, id, 1, { rung: 1, report: true, checks: 'pass' });
+const chainOf = (n) => Array.from({ length: n }, (_, i) => task(`T-00${i + 1}`, { touches: [`src/${i}/`], checks: i ? [] : ['S-1'], after: i ? [`T-00${i}`] : [] }));
+const reviewerOf = (tasks, opts) => {
+  const { runDir } = setup(tasks, opts);
+  passed(runDir, 'T-001');
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'reviewer');
+  return a.model;
+};
+
+// T-001 named directly in the `after` of `n` other tasks.
+const fanOut = (n) => [...chainOf(1), ...Array.from({ length: n }, (_, i) => task(`T-00${i + 2}`, { touches: [`src/f${i}/`], checks: [], after: ['T-001'] }))];
+
+test('review model: the review model by default, and the first task of a long chain is no exception', () => {
+  assert.equal(reviewerOf(chainOf(1)), 'sonnet');
+  assert.equal(reviewerOf(chainOf(6)), 'sonnet', 'only one task names it directly');
+  assert.equal(reviewerOf(fanOut(2)), 'sonnet');
+});
+
+test('review model: the strong one when three tasks name the task in their after', () => {
+  assert.equal(reviewerOf(fanOut(3)), 'opus');
+});
+
+test('review model: models.review and limits.strong_review_dependents change it', () => {
+  const models = { strong: 'opus', review: 'haiku' };
+  assert.equal(reviewerOf(chainOf(1), { models }), 'haiku');
+  assert.equal(reviewerOf(chainOf(2), { limits: { strong_review_dependents: 1 } }), 'opus');
+  assert.equal(reviewerOf(chainOf(1), { limits: { strong_review_dependents: 0 } }), 'opus');
+});
+
+test('review model: a reconcile task is reviewed by the strong model', () => {
+  assert.equal(reviewerOf([task('T-001', { touches: ['src/'], role: 'reconcile' })]), 'opus');
+});
+
+test('review model: the profile refuses a bad models.review or limits.strong_review_dependents', () => {
+  const load = (extra) => () => loadProfile(tmpRepo({}, { ...BASE_PROFILE, ...extra }));
+  for (const review of ['', '  ', 1, null]) assert.throws(load({ models: { review } }), /models\.review/, String(review));
+  for (const n of [-1, 1.5, '3', null]) assert.throws(load({ limits: { strong_review_dependents: n } }), /strong_review_dependents/, String(n));
+});
+
+// ---- One more try on the same rung when the worker was not the cause ----
+
+const BLOCKED = { status: 'blocked', changed: [] };
+const nextAfter = (attempts, tweak) => {
+  const { runDir } = setup();
+  attempts.forEach((a, i) => fakeAttempt(runDir, 'T-001', i + 1, { report: true, checks: 'fail', ...a }));
+  tweak?.(runDir);
+  return nextAction(runDir);
+};
+const rungOfAction = (a) => Number(/^<!-- rung: (\d+) -->/.exec(readFileSync(a.packet, 'utf8'))[1]);
+
+test('same rung: a report that says blocked is tried once more on its rung, then climbs', () => {
+  assert.equal(rungOfAction(nextAfter([{ rung: 1, report: BLOCKED }])), 1);
+  assert.equal(rungOfAction(nextAfter([{ rung: 1, report: BLOCKED }, { rung: 1, report: BLOCKED }])), 2);
+  assert.equal(rungOfAction(nextAfter([{ rung: 1 }, { rung: 2, report: BLOCKED }])), 2);
+});
+
+test('same rung: it comes before the jump to the top for a stalled task', () => {
+  const same = { verdict: 'fail', fingerprint: 'same' };
+  assert.equal(rungOfAction(nextAfter([{ rung: 1, checks: same }, { rung: 2, checks: same, report: BLOCKED }])), 2);
+});
+
+test('same rung: a ruling that finds a cause other than the code, or answers a question, keeps the rung', () => {
+  const ruled = (cause, report = true) => nextAfter([{ rung: 1, report }], (runDir) => fakeDecision(runDir, 'T-001', { cause }));
+  assert.equal(rungOfAction(ruled('spec-gap')), 1);
+  assert.equal(rungOfAction(ruled('environment')), 1);
+  assert.equal(rungOfAction(ruled('code')), 3, 'the code was the cause: the top rung, as before');
+  assert.equal(rungOfAction(ruled('code', { question: 'which table?' })), 1);
+  const twice = nextAfter([{ rung: 1 }, { rung: 1 }], (runDir) => fakeDecision(runDir, 'T-001', { cause: 'spec-gap' }));
+  assert.equal(rungOfAction(twice), 3);
+});
+
+test('same rung: at the top, a blocked attempt gets one more before the decider', () => {
+  const again = nextAfter([{ rung: 2 }, { rung: 3, report: BLOCKED }]);
+  assert.deepEqual([again.agent, rungOfAction(again)], ['worker', 3]);
+  assert.equal(nextAfter([{ rung: 3, report: BLOCKED }, { rung: 3, report: BLOCKED }]).agent, 'decider');
+});
+
+test('same rung: a worker that always reports blocked ends at the decider after two tries a rung', () => {
+  const { runDir } = setup();
+  const rungs = [];
+  let a = nextAction(runDir);
+  while (a.agent === 'worker' && rungs.length < 20) {
+    rungs.push(rungOfAction(a));
+    fakeAttempt(runDir, 'T-001', a.attempt, { rung: rungs.at(-1), report: BLOCKED, checks: 'fail' });
+    a = nextAction(runDir);
+  }
+  assert.deepEqual(rungs, [1, 1, 2, 2, 3, 3]);
+  assert.equal(a.agent, 'decider');
+});
+
+// A stall between a try and its one more try says nothing new about the next model up.
+const SAME_FAILURE = { verdict: 'fail', fingerprint: 'same' };
+
+test('same rung: a retry that fails the same way goes up one rung, not to the top', () => {
+  assert.equal(rungOfAction(nextAfter([{ rung: 1, checks: SAME_FAILURE, report: BLOCKED }, { rung: 1, checks: SAME_FAILURE }])), 2);
+  const top = nextAfter([{ rung: 3, checks: SAME_FAILURE, report: BLOCKED }, { rung: 3, checks: SAME_FAILURE }]);
+  assert.equal(top.agent, 'decider');
+});
+
+test('same rung: after the retry, a stall between two rungs still jumps to the top', () => {
+  const { runDir } = setup(undefined, { ladder: ['haiku', 'sonnet', 'opus', 'fable'] });
+  [1, 1, 2].forEach((rung, i) => fakeAttempt(runDir, 'T-001', i + 1, { rung, report: i ? true : BLOCKED, checks: SAME_FAILURE }));
+  assert.equal(rungOfAction(nextAction(runDir)), 4);
+});
+
+// Every try on the same rung runs alone, so that it can run its checks.
+test('same rung: a blocked attempt that ran alone is retried alone, with no shared-attempt rule', () => {
+  const tasks = [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['docs/'], checks: [] })];
+  const { runDir } = setup(tasks, { limits: { tasks_at_once: 2 } });
+  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: BLOCKED, checks: 'fail' });
+  const c = { profile: loadRunProfile(runDir, loadRun(runDir)), tasks: loadTasks(runDir).tasks };
+  assert.equal(plainFailure(runDir, c, c.tasks[0], 1), false);
+  assert.equal(plainNext(runDir, c, c.tasks[0]), null);
+  const a = nextAction(runDir);
+  assert.deepEqual([a.action, a.agent, a.task, a.attempt, rungOfAction(a)], ['dispatch', 'worker', 'T-001', 2, 1]);
+  assert.ok(!readFileSync(a.packet, 'utf8').includes('runs at the same time as other tasks'));
 });

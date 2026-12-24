@@ -204,6 +204,14 @@ export function dependsOn(tasks, a, b) {
   return false;
 }
 
+// The model that reviews a task: the strong one for a reconcile task, or one that many others
+// name in their `after`; otherwise the review model. Only direct links count: through chains
+// nearly every task of a plan has many dependents.
+export function reviewModel(profile, tasks, task) {
+  const many = () => tasks.filter((t) => t.id !== task.id && (t.after ?? []).includes(task.id)).length >= profile.limits.strong_review_dependents;
+  return task.role === 'reconcile' || many() ? profile.models.strong : profile.models.review;
+}
+
 function findCycles(tasks) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const state = new Map(); // id -> 1 on the path, 2 done
@@ -230,7 +238,9 @@ const listOf = (v) => (Array.isArray(v) ? v : []);
 const tidyTouch = (p) => { try { return normalizeTouch(p); } catch { return null; } };
 const tidyTouches = (t) => listOf(t.touches).map(tidyTouch).filter((p) => p !== null);
 
-// What makes the tasks of a plan wait for each other. It reads drafts that validation may still
+const TITLE_ID_RE = /\b[RAS]-\d+\b/g;
+
+// What makes the tasks of a plan wait for each other, and ids its titles name but do not cite. It reads drafts that validation may still
 // refuse, so it never throws: cycles, unknown ids and bad paths are passed over.
 export function planShape(tasks) {
   const list = listOf(tasks).filter((t) => t && typeof t === 'object');
@@ -273,11 +283,19 @@ export function planShape(tasks) {
       if (!sharedPath && !sharedCheck) unexplained.push({ task: t.id, after: a });
     }
   }
+  // A title that names an id the task does not cite: its worker never sees that text.
+  const uncited = [];
+  for (const t of list) {
+    const cites = new Set(listOf(t.cites));
+    const ids = [...new Set(String(t.title ?? '').match(TITLE_ID_RE) ?? [])].filter((id) => !cites.has(id));
+    if (ids.length) uncited.push({ task: t.id, ids });
+  }
   return {
     longest_chain: Math.max(0, ...depths.values()),
     widest_level: Math.max(0, ...perLevel.values()),
     queues,
     unexplained,
+    uncited,
   };
 }
 
@@ -286,6 +304,7 @@ function shapeWarnings(shape) {
   return [
     ...shape.queues.map((q) => ({ code: 'file-queue', id: q.tasks[0], message: `${q.path} is in the touches of ${q.tasks.length} tasks (${q.tasks.join(', ')}), so they are written one after another; you may give each its own file, or give the file to one task that comes after them` })),
     ...shape.unexplained.map((u) => ({ code: 'after-no-reason', id: u.task, message: `${u.task} comes after ${u.after} with no shared path or check and no why_after entry; drop the link if it is not needed, or give the reason in why_after` })),
+    ...shape.uncited.map((u) => ({ code: 'uncited-id', id: u.task, message: `the title of ${u.task} names ${u.ids.join(', ')}, which its cites do not list, so its worker is not given that text; add to cites what the task needs` })),
   ];
 }
 

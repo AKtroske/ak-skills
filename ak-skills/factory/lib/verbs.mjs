@@ -6,7 +6,7 @@ import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap, addGaps, settleGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
-import { validateAndAdopt, validateDraft, checkTaskId, openPlanDispatch } from './tasks.mjs';
+import { validateAndAdopt, validateDraft, checkTaskId, openPlanDispatch, loadTasks, reviewModel } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
@@ -137,6 +137,13 @@ function positive(flags, name, fallback) {
   return Number(v);
 }
 
+// The model a task's reviewer was sent on, or null when the plan does not hold the task.
+function taskReviewModel(runDir, profile, taskId) {
+  const { tasks } = loadTasks(runDir);
+  const task = tasks.find((t) => t.id === taskId);
+  return task ? reviewModel(profile, tasks, task) : null;
+}
+
 // Whom the usage reported on a `record` command belongs to.
 function recordWho(runDir, kind, opts) {
   const profile = loadRunProfile(runDir, loadRun(runDir));
@@ -144,7 +151,7 @@ function recordWho(runDir, kind, opts) {
   const task = opts.final ? null : opts.task ?? null;
   const attempt = opts.final ? null : opts.attempt ?? null;
   switch (kind) {
-    case 'review': return { kind: 'review', role: 'reviewer', model: strong, task, attempt };
+    case 'review': return { kind: 'review', role: 'reviewer', model: opts.final ? strong : taskReviewModel(runDir, profile, task), task, attempt };
     case 'decision': return { kind: 'decision', role: 'decider', model: strong, task: opts.task ?? null, attempt: null };
     case 'triage': return { kind: 'triage', role: 'decider', model: strong, task: null, attempt: null };
     case 'judgment': {

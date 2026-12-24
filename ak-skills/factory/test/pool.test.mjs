@@ -49,11 +49,17 @@ function commits(r) {
 const shared = {};
 const once = (name, make) => (shared[name] ??= make());
 
+// A failed shared attempt is held for a later round only when its rung already had its one more
+// try. This stands for that: an earlier attempt of T-003 on rung 1. It reaches the hold mechanics
+// directly; the one way a real run gets there is tested below (a report that was missing).
+const hadItsTry = (runDir) => put(runDir, 'tasks/T-003/packet-0.md', '<!-- rung: 1 -->\n');
+
 // A worker whose first attempt at T-003 writes the wrong text, so its check fails.
 const failsOnce = (seen = []) => (ctx) => {
   const { task, attempt, worktree, runDir } = ctx;
   if (task === 'T-003') seen.push({ attempt, before: existsSync(join(worktree, 'a.txt')) ? readFileSync(join(worktree, 'a.txt'), 'utf8') : null });
   if (task !== 'T-003' || attempt > 1) return false;
+  hadItsTry(runDir);
   put(worktree, 'a.txt', 'nope\n');
   report(runDir, task, attempt, { changed: ['a.txt'] });
   return true;
@@ -172,7 +178,8 @@ test('a failed member is held, the other commits, and the retry joins a later ro
 test('a review that asks for changes lifts the member out too, and the retry is the next rung', () => {
   const reviewer = ({ task, attempt }) => (task === 'T-003' && attempt === 1
     ? { verdict: 'request-changes', findings: [{ cites: 'S-1', change: 'Say hello twice.', repeats: false }], question: null } : approve());
-  const r = drive(poolFixture({ extra: true, reviewer }));
+  const worker = ({ task, attempt, runDir }) => { if (task === 'T-003' && attempt === 1) hadItsTry(runDir); return false; };
+  const r = drive(poolFixture({ extra: true, worker, reviewer }));
   const l = labels(r);
   assert.ok(l.indexOf('dispatch reviewer T-003/1') < l.indexOf('factory pool hold T-003'));
   assert.ok(l.includes('dispatch_all T-003/2,T-005/1'));
@@ -216,6 +223,7 @@ const NO_CHECKS_NOTE = 'The attempt before this one ran at the same time as othe
 // A pool fixture whose T-003 starts on the top rung, so its first failure has no rung left.
 function topRung(opts) {
   const fx = poolFixture(opts);
+  fx.profile = { ...fx.profile, start: { plan: true } };
   fx.agents.planner = ({ runDir, mode }) => { if (mode === 'tasks') writeTasks(runDir, plan(false).map((t) => (t.id === 'T-003' ? { ...t, start: 3 } : t)), []); };
   fx.agents.decider = park;
   return fx;
@@ -829,4 +837,39 @@ test('two worker processes writing at the same moment are lifted apart file for 
   assert.deepEqual([...by['T-002']].sort(), expected('T-002'));
   assert.deepEqual(by['T-003'], ['a.txt']);
   assert.deepEqual(by['T-004'], ['b.txt']);
+});
+
+test('a failed pool attempt below the top rung is tried again alone on the same rung, then stays alone', () => {
+  const wrongTwice = ({ task, attempt, worktree, runDir }) => {
+    if (task !== 'T-003' || attempt > 2) return false;
+    put(worktree, 'a.txt', 'nope\n');
+    report(runDir, task, attempt, { changed: ['a.txt'] });
+    return true;
+  };
+  const r = drive(poolFixture({ worker: wrongTwice }));
+  assert.equal(afterTake(r)[1], 'dispatch worker T-003/2', labels(r).join('\n'));
+  assert.ok(!labels(r).includes('factory pool hold T-003'));
+  assert.equal(retryOf(r).model, 'haiku');
+  assert.match(packetText(retryOf(r)), /^<!-- rung: 1 -->/);
+  assert.ok(packetText(retryOf(r)).includes(NO_CHECKS_NOTE));
+  assert.ok(!packetText(retryOf(r)).includes(POOLED));
+  // It failed the same way again, on the same rung: up one rung, not to the top.
+  assert.equal(r.actions.find((a) => a.task === 'T-003' && a.attempt === 3).model, 'sonnet');
+  // The task stays in the tree and takes its later attempts alone.
+  assert.ok(!labels(r).some((l) => /^dispatch_all .*T-003\/[23]/.test(l)), labels(r).join('\n'));
+});
+
+test('a shared attempt sent again alone for its missing report, then failing, is held for a later round', () => {
+  let calls = 0;
+  const worker = ({ task, attempt, worktree, runDir }) => {
+    if (task !== 'T-003' || attempt > 1) return false;
+    put(worktree, 'a.txt', 'nope\n');
+    if (++calls > 1) report(runDir, task, attempt, { changed: ['a.txt'] });
+    return true;
+  };
+  const r = drive(poolFixture({ worker }));
+  const l = labels(r);
+  assert.ok(l.includes('factory pool hold T-003'), l.join('\n'));
+  assert.equal(r.actions.find((a) => a.task === 'T-003' && a.attempt === 2).model, 'sonnet');
+  assert.equal(run(r).end_state, 'verified');
 });

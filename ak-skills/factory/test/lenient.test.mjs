@@ -704,3 +704,10 @@ test('review packet: the reviewer is told to judge each outside file and to repo
   fakeAttempt(runDir, 'T-001', 1, { report: true, checks: true });
   assert.match(readFileSync(buildReviewPacket(runDir, 'T-001', 1), 'utf8'), /For each file listed, judge whether the task needed it, and report as a finding any existing test that was deleted, skipped or made weaker\./);
 });
+
+test('worker packet: a reconcile task is told it may move tests under touches', () => {
+  const tasks = [task('T-001', { checks: [], role: 'reconcile' })];
+  const text = readFileSync(buildWorkerPacket(started(LENIENT_PROFILE, tasks).runDir, 'T-001', 1), 'utf8');
+  assert.doesNotMatch(text, /Tests written by another task may not be edited/);
+  assert.match(text, /Tests under `touches` may be moved or regrouped, with every test and assertion kept\. A change to another task's tests outside `touches` fails the attempt\./);
+});

@@ -14,7 +14,7 @@ test('a single default task passes', () => {
   const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')]))]);
   assert.equal(r.code, 0);
   const { next, ...rest } = r.json;
-  assert.deepEqual(rest, { ok: true, errors: [], warnings: [], shape: { longest_chain: 1, widest_level: 1, queues: [], unexplained: [] } });
+  assert.deepEqual(rest, { ok: true, errors: [], warnings: [], shape: { longest_chain: 1, widest_level: 1, queues: [], unexplained: [], uncited: [] } });
   assert.equal(next.action, 'exec', 'a locked run that is not started is told to start');
 });
 
@@ -391,7 +391,7 @@ test('planShape gives the longest after chain and the widest level', () => {
   const s = planShape([lone(1), lone(2), lone(3, { after: ['T-001'] }), lone(4, { after: ['T-003', 'T-002'] }), lone(5)]);
   assert.equal(s.longest_chain, 3);
   assert.equal(s.widest_level, 3);
-  assert.deepEqual(planShape([]), { longest_chain: 0, widest_level: 0, queues: [], unexplained: [] });
+  assert.deepEqual(planShape([]), { longest_chain: 0, widest_level: 0, queues: [], unexplained: [], uncited: [] });
 });
 
 test('planShape lists a path that three tasks name as a queue, the longest first', () => {
@@ -611,4 +611,14 @@ test('tests a reconcile task moved stay protected when a second one moves them a
     task('T-004', { role: 'reconcile', touches: ['src/all.js'], after: ['T-001'] }),
   ];
   assert.deepEqual(tasks.map((t) => ownsTests(t, tasks)), [true, true, true, false]);
+});
+
+test('planShape lists the R-, A- and S- ids a title names that the task does not cite', () => {
+  const s = planShape([
+    lone(1, { title: 'Build R-2 and A-1, proved by S-3', cites: ['A-1'] }),
+    lone(2, { title: 'Nothing to name', cites: [] }),
+    lone(3, { title: 'R-1 again, and R-1', cites: ['R-1'] }),
+    lone(4, { title: undefined, cites: undefined }),
+  ]);
+  assert.deepEqual(s.uncited, [{ task: 'T-001', ids: ['R-2', 'S-3'] }]);
 });
