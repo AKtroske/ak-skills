@@ -12,7 +12,7 @@ export const checks = [{ id: 'C-1', checker: 'cmd', ref: 'grep -q hello out.txt'
 
 export const firstPlan = () => [
   checkTask('T-001', { title: 'Write the check', touches: ['test/'], checks: ['S-1'], after: [] }),
-  buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['C-1'], after: ['T-001'] }),
+  buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['C-1'], after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } }),
 ];
 
 export function repairTask(round, over) {

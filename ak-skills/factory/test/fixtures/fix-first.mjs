@@ -19,9 +19,9 @@ export const checks = [
 
 export const firstPlan = () => [
   checkTask('T-001', { title: 'Write the tests', touches: ['test/'], checks: ['S-1'] }),
-  buildTask('T-002', { title: 'Build the first part', touches: ['b1.txt'], checks: ['C-1'], after: ['T-001'] }),
-  buildTask('T-003', { title: 'Build the second part', touches: ['b2.txt'], checks: ['C-2'], after: ['T-002'] }),
-  buildTask('T-004', { title: 'Build the third part', touches: ['b3.txt'], checks: ['S-1'], after: ['T-002'] }),
+  buildTask('T-002', { title: 'Build the first part', touches: ['b1.txt'], checks: ['C-1'], after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } }),
+  buildTask('T-003', { title: 'Build the second part', touches: ['b2.txt'], checks: ['C-2'], after: ['T-002'], why_after: { 'T-002': 'uses what it adds' } }),
+  buildTask('T-004', { title: 'Build the third part', touches: ['b3.txt'], checks: ['S-1'], after: ['T-002'], why_after: { 'T-002': 'uses what it adds' } }),
 ];
 
 export const seen = { fixDrafts: 0 };

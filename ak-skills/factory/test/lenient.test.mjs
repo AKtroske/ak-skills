@@ -144,6 +144,28 @@ test('audit: a file in the touches of an approved check task fails a lenient aud
   assert.equal(auditTask(runDir, 'T-001').ok, true);
 });
 
+const planWithJoin = () => [
+  ...planWithTests(),
+  task('T-003', { role: 'join', touches: ['test/a.js', 'test/all.js'], after: ['T-002'] }),
+];
+
+test('audit: a join task may change a check task\'s test under its touches, and a build task may not', () => {
+  for (const profile of [BASE_PROFILE, LENIENT_PROFILE]) {
+    const { runDir, worktree } = started(profile, planWithJoin());
+    put(join(worktree, 'test/a.js'), 'moved\n');
+    approvedDone(runDir, 'T-001');
+    assert.equal(auditTask(runDir, 'T-003').ok, true);
+    assert.equal(auditTask(runDir, 'T-002').ok, false);
+  }
+});
+
+test('audit: the tests a finished join task moved are its own, so a build may not change them', () => {
+  const { runDir, worktree } = started(LENIENT_PROFILE, planWithJoin());
+  put(join(worktree, 'test/all.js'), 'weaker\n');
+  approvedDone(runDir, 'T-003');
+  assert.deepEqual(auditTask(runDir, 'T-002').owned_tests, ['test/all.js']);
+});
+
 test('audit: protected paths, hidden entries and a moved head still fail a lenient audit', () => {
   const { runDir, worktree } = started(LENIENT_PROFILE, planWithTests());
   put(join(worktree, '.github/ci.yml'), 'x\n');

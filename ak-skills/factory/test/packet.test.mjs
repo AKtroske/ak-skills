@@ -307,6 +307,34 @@ test('the tasks planner packet carries the size rule and the checks-first rule',
   assert.ok(text.includes('"not_built"'));
 });
 
+test('the planner packets that write tasks carry the shape rule', () => {
+  const { runDir } = setup();
+  for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
+    assert.ok(text.includes('Shape the plan so that tasks can be written at the same time.'));
+    assert.ok(text.includes('give each `check` task its own new test file'));
+    assert.ok(text.includes('goes to one task that comes after them, not to each of them'));
+    assert.ok(text.includes('say why in `why_after`'));
+    assert.ok(text.includes('"why_after": { id: string }'));
+  }
+  assert.ok(!read(buildPlannerPacket(runDir, 'design')).includes('Shape the plan'));
+});
+
+test('the planner packets that write tasks carry the join rule and role', () => {
+  const { runDir } = setup();
+  for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
+    assert.ok(text.includes('"build"|"check"|"join"'));
+    assert.ok(text.includes('end the plan with one task with `role: "join"` for each such group of files'));
+  }
+});
+
+test('the review packet of a join task says what a move may not change, and no other packet does', () => {
+  const tasks = tasksFile([task('T-001'), task('T-002', { role: 'join', after: ['T-001'] })]);
+  const { runDir } = setup({ tasks });
+  const note = 'This task only moves tests. Report as a finding any test that was removed, renamed, skipped or made weaker, and any assertion that changed.';
+  assert.ok(read(buildReviewPacket(runDir, 'T-002', 1)).includes(note));
+  assert.ok(!read(buildReviewPacket(runDir, 'T-001', 1)).includes(note));
+});
+
 test('the repair planner packet lists the triage file and the round', () => {
   const { runDir } = setup();
   const path = buildPlannerPacket(runDir, 'repair', { round: 2 });

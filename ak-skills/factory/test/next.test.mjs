@@ -804,6 +804,17 @@ test('an amendment may change only the touches and after of its one task, and ad
   }
 });
 
+test('an amendment may change why_after along with after', () => {
+  const tasks = [task('T-001', { touches: ['src/t-001/'], after: ['T-002'], why_after: { 'T-002': 'uses it' } }), task('T-002', { touches: ['src/t-002/'] })];
+  const { runDir } = replanned(tasks);
+  done(runDir, 'T-002');
+  assert.equal(nextAction(runDir).agent, 'planner');
+  const amended = { ...tasks[0], touches: ['src/t-001/', 'src/shared.js'], why_after: { 'T-002': 'uses what it adds' } };
+  putJson(join(runDir, 'tasks.json'), tasksFile([amended, tasks[1]]));
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.code, 0, v.stdout);
+});
+
 test('an amendment may order its task after another to settle an overlap', () => {
   const { runDir } = replanned([task('T-001', { touches: ['src/t-001/'] }), task('T-002', { touches: ['src/shared.js'] })]);
   nextAction(runDir);
@@ -1445,4 +1456,123 @@ test('fix-first: a task whose awaited task is parked is not retried when nothing
   assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
   roundBefore(runDir, headOf(runDir));
   assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
+});
+
+// ---- The one shape round ----
+
+// A valid plan in which three tasks queue on one file.
+const queued = () => tasksFile([
+  task('T-001', { touches: ['src/one.js'] }),
+  task('T-002', { touches: ['src/one.js'], checks: [], after: ['T-001'] }),
+  task('T-003', { touches: ['src/one.js'], checks: [], after: ['T-002'] }),
+]);
+const SHAPE_HEADING = '## Shape of the current tasks.json';
+const shapeLines = (runDir) => jsonl(join(runDir, 'plan-attempts.jsonl')).filter((l) => l.shape);
+
+// A run that is planning, with `draft` written by the planner.
+function drafted(draft = queued()) {
+  const s = setup();
+  unplan(s.runDir);
+  putJson(join(s.runDir, 'tasks.json'), draft);
+  return s;
+}
+
+test('a first plan with shape warnings goes back to the planner once, with them in the packet', () => {
+  const { runDir } = drafted();
+  const a = nextAction(runDir);
+  assert.equal(a.agent, 'planner');
+  const text = readFileSync(a.packet, 'utf8');
+  assert.ok(text.includes(SHAPE_HEADING));
+  assert.match(text, /The file is valid\./);
+  assert.match(text, /- file-queue T-001: src\/one\.js is in the touches of 3 tasks/);
+  assert.doesNotMatch(text, /## Errors in the current/);
+  assert.deepEqual(readJ(join(runDir, 'tasks.json')), queued(), 'the planner keeps its draft');
+  assert.equal(shapeLines(runDir).length, 1);
+  // Unchanged: adopted, with no third dispatch.
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+});
+
+test('validate tasks holds a warned first plan for the shape round, then adopts it unchanged', () => {
+  const { runDir } = drafted();
+  const first = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(first.json.adopted, false);
+  assert.equal(first.json.next.agent, 'planner');
+  assert.ok(readFileSync(first.json.next.packet, 'utf8').includes(SHAPE_HEADING));
+  assert.equal(existsSync(join(runDir, 'tasks-validated.json')), false);
+  const second = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal(second.json.next.agent, 'worker');
+  assert.equal(second.json.shape.longest_chain, 3);
+  assert.equal(existsSync(join(runDir, 'tasks-validated.json')), true);
+});
+
+test('a first plan with no shape warnings is adopted at once', () => {
+  const { runDir } = drafted(tasksFile([task('T-001')]));
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+  const v = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(v.json.next.agent, 'worker');
+  assert.equal(shapeLines(runDir).length, 0);
+});
+
+test('a repair plan with shape warnings gets no shape round', () => {
+  const s = setup([task('T-001', { touches: ['src/one.js'] })]);
+  openPlannerDispatch(s.runDir, 'repair', 1);
+  const q = queued();
+  putJson(join(s.runDir, 'tasks.json'), tasksFile([task('T-001', { touches: ['src/one.js'] }), ...q.tasks.slice(1)]));
+  const v = factory(['validate', 'tasks', '--run', s.runDir]);
+  assert.equal(v.code, 0, v.stderr);
+  assert.ok(v.json.warnings.some((w) => w.code === 'file-queue'), 'the draft is one that would be held as a first plan');
+  assert.equal(v.json.adopted, undefined);
+  assert.equal(readJ(join(s.runDir, 'tasks-validated.json')).tasks.length, 3);
+  assert.equal(shapeLines(s.runDir).length, 0);
+});
+
+test('the shape round does not use up the three validations or trip the stuck stop', () => {
+  const { runDir } = setup();
+  rmSync(join(runDir, 'tasks-validated.json'));
+  assert.equal(nextAction(runDir).agent, 'planner');
+  const validate = () => factory(['validate', 'tasks', '--run', runDir]).json.next;
+  const broken = () => putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
+  // Two failures, then a valid plan that earns the shape round, then two more failures.
+  broken();
+  assert.equal(validate().agent, 'planner');
+  assert.equal(validate().agent, 'planner');
+  putJson(join(runDir, 'tasks.json'), queued());
+  assert.equal(validate().agent, 'planner', 'the shape round goes out though the dispatch looks the same');
+  broken();
+  assert.equal(validate().agent, 'planner');
+  assert.equal(validate().agent, 'planner');
+  // The third failure after a shape round gives way to the plan from before it.
+  assert.match(validate().command, /^factory validate tasks /);
+  assert.equal(halt(runDir), null);
+});
+
+test('a run gets one shape round, resumed or not', () => {
+  const { runDir } = drafted();
+  assert.equal(nextAction(runDir).agent, 'planner');
+  resumeRun(runDir);
+  assert.match(nextAction(runDir).command, /^factory validate tasks /);
+  assert.equal(shapeLines(runDir).length, 1);
+});
+
+test('a rework after the shape round that fails three times gives way to the plan from before it', () => {
+  const { runDir } = setup();
+  rmSync(join(runDir, 'tasks-validated.json'));
+  assert.equal(nextAction(runDir).agent, 'planner');
+  const validate = () => factory(['validate', 'tasks', '--run', runDir]).json.next;
+  const copy = join(runDir, 'tasks-before-shape.json');
+  putJson(join(runDir, 'tasks.json'), queued());
+  assert.equal(validate().agent, 'planner', 'the shape round');
+  assert.deepEqual(readJ(copy), queued());
+  put(join(runDir, 'tasks.json'), '{ broken');
+  assert.equal(validate().agent, 'planner');
+  assert.equal(validate().agent, 'planner');
+  const third = validate();
+  assert.match(third.command, /^factory validate tasks /);
+  assert.equal(halt(runDir), null);
+  assert.deepEqual(readJ(join(runDir, 'tasks.json')), queued());
+  assert.equal(validate().agent, 'worker');
+  assert.deepEqual(readJ(join(runDir, 'tasks-validated.json')), queued());
+  assert.equal(existsSync(copy), false, 'the copy goes once a plan is adopted');
 });

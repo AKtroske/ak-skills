@@ -30,7 +30,7 @@ The path of a planner packet. Its heading names the mode. It lists the files to 
 
 ### `tasks` and `repair` modes
 
-- Follow the size rule and the checks-first rule in the packet's Rules section.
+- Follow the size rule, the checks-first rule and the shape rule in the packet's Rules section.
 - Every scenario is in some task's `checks` or in `not_built` with a reason.
 - Two tasks whose `touches` overlap need one of them `after` the other.
 - In `repair` mode, append tasks only, each with the next unused `T-nnn` id. Never change or remove an existing task.

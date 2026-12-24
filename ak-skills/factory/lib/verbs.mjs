@@ -6,14 +6,14 @@ import { loadProfile, loadRunProfile } from './profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, startRun, baseMove, factoryHome } from './runs.mjs';
 import { validateSpec, closeGap, addGaps, settleGaps } from './spec.mjs';
 import { readSource, copySource, sourceTitle } from './prd.mjs';
-import { validateAndAdopt, checkTaskId, openPlanDispatch } from './tasks.mjs';
+import { validateAndAdopt, validateDraft, checkTaskId, openPlanDispatch } from './tasks.mjs';
 import { lockRun, LockRefused, verifyLock } from './lock.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildPlannerPacket } from './packet.mjs';
 import { recordResult } from './record.mjs';
 import { approveTask, parkTask, unparkTask, landTask, rungOf } from './commit.mjs';
 import { checkTask, checkFinal, judgeCheck, judgedCheck, nextFinalRound, summarize } from './check.mjs';
 import { usageFromFlags, recordUsage, usageTotals } from './usage.mjs';
-import { nextAction, resumeRun } from './next.mjs';
+import { nextAction, resumeRun, shapeRoundDue } from './next.mjs';
 import { appendLine } from './fsx.mjs';
 import { writeGate } from './gate.mjs';
 import { statusInfo, statusText } from './status.mjs';
@@ -203,11 +203,15 @@ export const verbs = {
     const { runDir, profile } = runContext(flags);
     if (positionals[0] === 'tasks') {
       noteUsage(runDir, flags, () => ({ kind: 'validate', role: 'planner', model: profile.models.strong, task: openPlanDispatch(runDir)?.task ?? null, attempt: null }));
-      // On success this also writes the validated copy the rest of the run reads the plan from.
-      const { errors, warnings } = validateAndAdopt(runDir, profile);
+      // A first plan that is due its one shape round is not adopted yet: `next`, below, sends
+      // the planner back. Otherwise success also writes the validated copy the run reads.
+      const draft = validateDraft(runDir, profile);
+      const held = shapeRoundDue(runDir, draft) !== null;
+      const { errors, warnings, shape } = held ? draft : validateAndAdopt(runDir, profile);
       // `next` reads these lines: three failures in a row stop the planning loop.
       appendLine(join(runDir, 'plan-attempts.jsonl'), JSON.stringify({ ok: errors.length === 0, at: new Date().toISOString() }));
-      const out = withNext({ ok: errors.length === 0, errors, warnings }, runDir);
+      const out = withNext({ ok: errors.length === 0, errors, warnings, shape, ...(held ? { adopted: false } : {}) }, runDir);
+      if (held) return out;
       if (!out.ok) throw new Exit(1, out, errors.map((f) => `${f.code} ${f.id ?? ''}: ${f.message}`).join('\n'));
       // The page gains its task graph here. A page that cannot be written never fails the plan.
       try { renderPage(runDir); } catch (e) {

@@ -48,6 +48,10 @@ export function draftDiffers(runDir) {
 // dispatches the planner; only a draft written under an open dispatch is ever adopted.
 export const PLAN_DISPATCH = 'plan-dispatch.json';
 
+// The valid draft as it was when the planner was sent back about its shape, factory-owned. A
+// rework that cannot be made to validate gives way to it, so asking about shape never costs a run.
+export const SHAPE_COPY = 'tasks-before-shape.json';
+
 export function openPlanDispatch(runDir) {
   let d = null;
   try { d = readJson(join(runDir, PLAN_DISPATCH)); } catch { d = null; }
@@ -72,7 +76,8 @@ export function openPlanDispatchFresh(runDir, mode, ref = {}) {
 const AMENDABLE = ['touches', 'after'];
 const amendable = (t) => Object.fromEntries(AMENDABLE.map((k) => [k, t?.[k] ?? []]));
 const withoutAfter = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => k !== 'after'));
-const withoutAmendable = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => !AMENDABLE.includes(k)));
+// `why_after` only explains `after`, so it may change with it. It is not a change of its own.
+const withoutAmendable = (t) => Object.fromEntries(Object.entries(t ?? {}).filter(([k]) => !AMENDABLE.includes(k) && k !== 'why_after'));
 
 // The open dispatch when it is an amendment. `target` is the one task whose paths may change, or
 // null when that task is already approved or parked: a finished task is never amended.
@@ -129,6 +134,7 @@ export function validateAndAdopt(runDir, profile) {
     }
     writeJsonAtomic(join(runDir, VALIDATED_TASKS), raw ?? {});
     writeJsonAtomic(join(runDir, PLAN_DISPATCH), { ...dispatch, open: false });
+    rmSync(join(runDir, SHAPE_COPY), { force: true });
   }
   return result;
 }
@@ -209,7 +215,87 @@ function findCycles(tasks) {
   return cycles;
 }
 
+// ---- Shape ----
+
+const listOf = (v) => (Array.isArray(v) ? v : []);
+// A touch path in one spelling, or null for one that validation refuses anyway.
+const tidyTouch = (p) => { try { return normalizeTouch(p); } catch { return null; } };
+const tidyTouches = (t) => listOf(t.touches).map(tidyTouch).filter((p) => p !== null);
+
+// What makes the tasks of a plan wait for each other. It reads drafts that validation may still
+// refuse, so it never throws: cycles, unknown ids and bad paths are passed over.
+export function planShape(tasks) {
+  const list = listOf(tasks).filter((t) => t && typeof t === 'object');
+  const byId = new Map(list.map((t) => [t.id, t]));
+  const depths = new Map();
+  const onPath = new Set();
+  const depth = (id) => {
+    if (depths.has(id)) return depths.get(id);
+    onPath.add(id);
+    const before = listOf(byId.get(id).after).filter((a) => byId.has(a) && !onPath.has(a));
+    const d = 1 + Math.max(0, ...before.map(depth));
+    onPath.delete(id);
+    depths.set(id, d);
+    return d;
+  };
+  const perLevel = new Map();
+  for (const id of byId.keys()) perLevel.set(depth(id), (perLevel.get(depth(id)) ?? 0) + 1);
+
+  // `a` and `a/` name the same path, so they count together under the spelling seen first.
+  const paths = new Map();
+  for (const t of list) {
+    for (const p of tidyTouches(t)) {
+      const key = p.replace(/\/$/, '');
+      if (!paths.has(key)) paths.set(key, { path: p, tasks: new Set() });
+      paths.get(key).tasks.add(t.id);
+    }
+  }
+  const queues = [...paths.values()].filter((q) => q.tasks.size >= 3)
+    .map((q) => ({ path: q.path, tasks: [...q.tasks] }))
+    .sort((a, b) => b.tasks.length - a.tasks.length);
+
+  const unexplained = [];
+  for (const t of list) {
+    for (const a of new Set(listOf(t.after))) {
+      const earlier = byId.get(a);
+      if (!earlier || t.why_after?.[a]) continue;
+      const theirs = tidyTouches(earlier);
+      const sharedPath = tidyTouches(t).some((x) => theirs.some((y) => pathsOverlap(x, y)));
+      const sharedCheck = listOf(t.checks).some((c) => listOf(earlier.checks).includes(c));
+      if (!sharedPath && !sharedCheck) unexplained.push({ task: t.id, after: a });
+    }
+  }
+  return {
+    longest_chain: Math.max(0, ...depths.values()),
+    widest_level: Math.max(0, ...perLevel.values()),
+    queues,
+    unexplained,
+  };
+}
+
+// The same findings as warnings. They say the run will be slower, never that the plan is wrong.
+function shapeWarnings(shape) {
+  return [
+    ...shape.queues.map((q) => ({ code: 'file-queue', id: q.tasks[0], message: `${q.path} is in the touches of ${q.tasks.length} tasks (${q.tasks.join(', ')}), so they are written one after another; give each its own file, or give the file to one task that comes after them` })),
+    ...shape.unexplained.map((u) => ({ code: 'after-no-reason', id: u.task, message: `${u.task} comes after ${u.after} with no shared path or check and no why_after entry; drop the link if it is not needed, or give the reason in why_after` })),
+  ];
+}
+
 // ---- Validation ----
+
+// `why_after` is optional: one short reason for some of the ids in the task's `after`.
+function badReasons(t, errors) {
+  if (t.why_after === undefined) return;
+  const bad = (message) => errors.push({ code: 'bad-why-after', id: t.id, message: `${t.id} ${message}` });
+  if (!t.why_after || typeof t.why_after !== 'object' || Array.isArray(t.why_after)) {
+    bad('why_after must be an object from a task id in its after to a reason');
+    return;
+  }
+  for (const [id, reason] of Object.entries(t.why_after)) {
+    if (!listOf(t.after).includes(id)) bad(`why_after names ${id}, which is not in its after`);
+    else if (typeof reason !== 'string' || !reason.trim()) bad(`why_after gives no reason for ${id}; it must be a non-empty string`);
+  }
+}
 
 function safeTouches(task, findings) {
   const out = [];
@@ -277,7 +363,7 @@ function unchangedEntries(runDir, file, errors) {
   }
 }
 
-const ROLES = new Set(['build', 'check']);
+const ROLES = new Set(['build', 'check', 'join']);
 
 // A planner-written check runs inside `factory check`, which the guard exempts. One that starts a
 // command with a protected command is refused here, with the guard's own matcher.
@@ -338,7 +424,7 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     }
     if (seen.has(t.id)) errors.push({ code: 'duplicate-task-id', id: t.id, message: `${t.id} is used by more than one task` });
     seen.add(t.id);
-    if (!ROLES.has(t.role)) errors.push({ code: 'bad-role', id: t.id, message: `${t.id} has role ${JSON.stringify(t.role)}; it must be "build" or "check"` });
+    if (!ROLES.has(t.role)) errors.push({ code: 'bad-role', id: t.id, message: `${t.id} has role ${JSON.stringify(t.role)}; it must be "build", "check" or "join"` });
     if (!Array.isArray(t.touches) || t.touches.length === 0) {
       errors.push({ code: 'missing-touches', id: t.id, message: `${t.id} lists no touches` });
     }
@@ -351,6 +437,7 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     bad(t.cites, (r) => known.has(r), 'cites');
     bad(t.checks, (r) => scenarioIds.has(r) || checkIds.has(r), 'checks');
     bad(t.after, (r) => taskIds.has(r), 'after');
+    badReasons(t, errors);
     if (Array.isArray(t.touches) && t.touches.length > profile.limits.files_per_task) {
       warnings.push({ code: 'oversize', id: t.id, message: `${t.id} touches ${t.touches.length} paths; the limit is ${profile.limits.files_per_task}` });
     }
@@ -360,11 +447,15 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     errors.push({ code: 'cycle', id: cycle[0], message: `dependency cycle: ${cycle.join(' -> ')}` });
   }
 
-  const covered = new Set([...tasks.flatMap((t) => t.checks ?? []), ...file.not_built.map((n) => n.scenario)]);
+  // A join task only moves tests, so it alone neither writes nor builds a scenario.
+  const listed = (list) => list.flatMap((t) => t.checks ?? []);
+  const covered = new Set([...listed(tasks.filter((t) => t.role !== 'join')), ...file.not_built.map((n) => n.scenario)]);
+  const joined = new Set(listed(tasks.filter((t) => t.role === 'join')));
   for (const s of scenarios) {
-    if (!covered.has(s.id)) {
-      errors.push({ code: 'scenario-uncovered', id: s.id, message: `${s.id} is in no task's checks and not in not_built` });
-    }
+    if (covered.has(s.id)) continue;
+    errors.push(joined.has(s.id)
+      ? { code: 'join-only-scenario', id: s.id, message: `${s.id} is only in the checks of join tasks, which move tests and write none; give it a check or build task, or put it in not_built` }
+      : { code: 'scenario-uncovered', id: s.id, message: `${s.id} is in no task's checks and not in not_built` });
   }
 
   for (let i = 0; i < tasks.length; i++) {
@@ -388,10 +479,30 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
   }
 
   const isCheck = (t) => t.role === 'check';
+  // A join task moves tests that others wrote: it is neither a scenario's test nor its build.
+  const isJoin = (t) => t.role === 'join';
+  const isBuild = (t) => !isCheck(t) && !isJoin(t);
+
+  // Tests are moved once they are written and pass, so a join task comes after every task that
+  // has one of its checks or touches one of its paths.
+  for (const j of tasks.filter(isJoin)) {
+    if (!(j.checks?.length > 0)) errors.push({ code: 'join-no-checks', id: j.id, message: `${j.id} is a join task and lists no checks; it lists the scenarios whose tests it moves` });
+    for (const o of tasks) {
+      if (o === j || dependsOn(tasks, j.id, o.id)) continue;
+      // Two join tasks need an order, either way round. A task added after an adopted join, or
+      // a join added after a task was parked, cannot be put before it.
+      if (isJoin(o) && dependsOn(tasks, o.id, j.id)) continue;
+      if ((!isNew(j) && isNew(o)) || (parked.has(o.id) && isNew(j))) continue;
+      const sharesCheck = listOf(o.checks).some((c) => listOf(j.checks).includes(c));
+      if (sharesCheck || anyOverlap(touches.get(j.id), touches.get(o.id))) {
+        errors.push({ code: 'join-too-early', id: j.id, message: `${j.id} must come after ${o.id}: a join task comes after every task that has one of its checks or touches one of its paths` });
+      }
+    }
+  }
 
   // A rule about the whole product is not a per-task check. Counted over the tasks this draft
   // adds, because the tasks of the validated plan can no longer change.
-  const counted = tasks.filter((t) => isNew(t) && !isCheck(t));
+  const counted = tasks.filter((t) => isNew(t) && isBuild(t));
   const perScenario = new Map();
   for (const t of counted) for (const id of new Set((t.checks ?? []).filter((c) => scenarioIds.has(c)))) perScenario.set(id, (perScenario.get(id) ?? 0) + 1);
   for (const [id, n] of perScenario) {
@@ -400,21 +511,24 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     }
   }
 
-  for (const t of tasks.filter((x) => !isCheck(x))) {
+  for (const t of tasks.filter(isBuild)) {
     for (const s of (t.checks ?? []).filter((c) => redFirst.has(c))) {
       const hasEarlierCheck = tasks.some((k) => isCheck(k) && (k.checks ?? []).includes(s) && dependsOn(tasks, t.id, k.id));
       if (!hasEarlierCheck) {
         errors.push({ code: 'red-first-unchecked', id: t.id, message: `${t.id} builds ${s}, which is red-first, with no earlier check task for ${s}` });
       }
     }
-    // Every check task's test paths, whatever scenario either task lists: a test is only ever
-    // extended by another check task.
-    for (const k of tasks.filter(isCheck)) {
+    // Every check and join task's test paths, whatever scenario either task lists: a test is
+    // only ever changed by another check or join task.
+    for (const k of tasks.filter((x) => !isBuild(x))) {
       if (anyOverlap(touches.get(t.id), touches.get(k.id))) {
-        errors.push({ code: 'build-touches-test', id: t.id, message: `build task ${t.id} touches paths owned by check task ${k.id}` });
+        errors.push({ code: 'build-touches-test', id: t.id, message: `build task ${t.id} touches paths owned by ${k.role} task ${k.id}` });
       }
     }
   }
 
-  return { errors, warnings };
+  const shape = planShape(tasks);
+  warnings.push(...shapeWarnings(shape));
+
+  return { errors, warnings, shape };
 }

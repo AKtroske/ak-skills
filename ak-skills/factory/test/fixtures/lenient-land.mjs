@@ -12,7 +12,7 @@ export const agents = {
   planner: plan(() => [
     checkTask('T-001', { title: 'Write the check', touches: ['test/'], checks: ['S-1'] }),
     buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['S-1'], after: ['T-001'] }),
-    buildTask('T-003', { title: 'Write the side file', touches: ['side.txt'], checks: ['S-2'], after: ['T-002'] }),
+    buildTask('T-003', { title: 'Write the side file', touches: ['side.txt'], checks: ['S-2'], after: ['T-002'], why_after: { 'T-002': 'uses what it adds' } }),
   ]),
   worker({ task, attempt, worktree, runDir }) {
     const out = { 'T-001': ['test/check.sh', CHECK_SH], 'T-002': ['out.txt', 'almost\n'], 'T-003': ['side.txt', 'ok\n'] }[task];

@@ -15,9 +15,9 @@ function isProtected(file, paths) {
 }
 
 // The changed files that are not in the task's own `touches` but are in the `touches` of an
-// approved task whose role is `check`: tests another task wrote, which a build may not loosen.
+// approved `check` or `join` task: tests another task wrote or moved, which a build may not loosen.
 function ownedTests(runDir, tasks, task, changed) {
-  const owners = tasks.filter((t) => t.id !== task.id && t.role === 'check' && readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state === 'approved');
+  const owners = tasks.filter((t) => t.id !== task.id && (t.role === 'check' || t.role === 'join') && readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state === 'approved');
   return changed.filter((f) => !matchesTouches(f, task.touches ?? []) && owners.some((t) => matchesTouches(f, t.touches ?? [])));
 }
 

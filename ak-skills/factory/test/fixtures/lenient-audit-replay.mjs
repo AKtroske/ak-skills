@@ -18,10 +18,10 @@ export const profile = lenientProfile();
 export const agents = {
   planner: plan(() => [
     checkTask('T-001', { title: 'Write the seed test', touches: ['test/'], checks: ['S-1'] }),
-    buildTask('T-002', { title: 'Write b', touches: ['b.txt'], checks: ['S-2'], after: ['T-001'] }),
-    buildTask('T-003', { title: 'Write c', touches: ['c.txt'], checks: ['S-3'], after: ['T-002'] }),
-    buildTask('T-004', { title: 'Write d', touches: ['d.txt'], checks: ['S-4'], after: ['T-003'] }),
-    buildTask('T-005', { title: 'Write e', touches: ['e.txt'], checks: [], after: ['T-004'] }),
+    buildTask('T-002', { title: 'Write b', touches: ['b.txt'], checks: ['S-2'], after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } }),
+    buildTask('T-003', { title: 'Write c', touches: ['c.txt'], checks: ['S-3'], after: ['T-002'], why_after: { 'T-002': 'uses what it adds' } }),
+    buildTask('T-004', { title: 'Write d', touches: ['d.txt'], checks: ['S-4'], after: ['T-003'], why_after: { 'T-003': 'uses what it adds' } }),
+    buildTask('T-005', { title: 'Write e', touches: ['e.txt'], checks: [], after: ['T-004'], why_after: { 'T-004': 'uses what it adds' } }),
   ]),
   worker({ task, attempt, worktree, runDir }) {
     const out = {

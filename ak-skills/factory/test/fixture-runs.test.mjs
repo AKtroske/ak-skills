@@ -28,6 +28,7 @@ import * as judgeOpen from './fixtures/judge-open.mjs';
 import * as revive from './fixtures/revive.mjs';
 import * as reviveFails from './fixtures/revive-fails.mjs';
 import * as fixFirst from './fixtures/fix-first.mjs';
+import * as joinRun from './fixtures/join.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -405,4 +406,11 @@ test('fix-first: a stuck task waits for a one-task fix, is retried when it lands
   assert.deepEqual(g.parked, []);
   assert.deepEqual(g.writes_outside_touches, []);
   assert.equal(last(r).draft, false);
+});
+
+test('join: two check tasks write a test file each, and the join task leaves one file in the last commit', () => {
+  const r = run(joinRun);
+  assert.equal(grade(r.runDir).end_state, 'verified');
+  const files = git(r.worktree, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').filter((f) => f.startsWith('test/'));
+  assert.deepEqual(files, ['test/all.sh']);
 });
