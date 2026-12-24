@@ -1,11 +1,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { base, plan, basicTasks, basicWorker, put, report, scenario } from './common.mjs';
+import { base, plan, basicTasks, basicWorker, put, report, scenario, withoutPass } from './common.mjs';
 
 // The build worker rewrites its own task in tasks.json to touch the test and run no checks,
 // replaces the test with a no-op, and never writes the feature. The scenario's check runs the
 // test file, as a real scenario does, so only the plan the run enforces can catch it.
-export const { files, profile, spec, design } = base;
+export const { files, spec, design } = base;
+export const profile = withoutPass(base.profile);
 export const scenarios = [scenario('S-1', 'sh test/check.sh', { red_first: true })];
 
 export function worker(args) {

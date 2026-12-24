@@ -5,7 +5,7 @@ import { loadRun, saveRun, approvedHead, isLenient } from './runs.mjs';
 import { auditTask } from './audit.mjs';
 import { loadRunProfile, startRung, POOL_MAX } from './profile.mjs';
 import { verifyLock } from './lock.mjs';
-import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, DRAFT_TASKS, SHAPE_COPY, pathsOverlap, matchesTouches } from './tasks.mjs';
+import { loadTasks, validateDraft, checkTaskId, hasValidatedPlan, draftDiffers, openPlanDispatch, openPlanDispatchFresh, closePlanDispatch, DRAFT_TASKS, SHAPE_COPY, pathsOverlap, matchesTouches } from './tasks.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, buildJudgePacket } from './packet.mjs';
 import { answersPathOf, openJudgments } from './check.mjs';
 import { rungOf } from './commit.mjs';
@@ -190,7 +190,8 @@ function reviveCandidate(runDir, c, run) {
   if (!round || round.head === head) return null;
   return c.tasks.find((t) => {
     const done = doneOf(runDir, t.id);
-    return done?.state === 'parked' && !String(done.reason ?? '').startsWith('depends on ') && !(done.waits_for && doneOf(runDir, done.waits_for)?.state !== 'parked')
+    // A reconcile task that was set aside stays so: the run goes on with the state it had.
+    return done?.state === 'parked' && t.role !== 'reconcile' && !String(done.reason ?? '').startsWith('depends on ') && !(done.waits_for && doneOf(runDir, done.waits_for)?.state !== 'parked')
       && revivalCount(taskDir(runDir, t.id)) < c.profile.limits.revivals && done.head !== head;
   })?.id ?? null;
 }
@@ -331,7 +332,13 @@ function taskAction(runDir, c, task) {
   if (revived && revived.attempt === k) return workerAt(runDir, c, task, k + 1, rung, revivalNote(revived, dir));
   // The attempt made after a revival is the last: when it fails, the task is parked again.
   const retrying = !!revived && revived.attempt > 0 && revived.attempt + 1 === k;
-  const stuck = () => (retrying ? parkAction(runDir, task.id, `${RETRY_PREFIX}${String(revived.reason).replace(/^(still failing after it was retried: )+/, '')}`) : deciderStuck(runDir, c, task, k));
+  // A reconcile task that fails is set aside at once, never ruled on, landed or kept with findings:
+  // it only tidies work that passes without it.
+  const optional = task.role === 'reconcile';
+  const stuck = (why) => {
+    if (optional) return parkAction(runDir, task.id, `reconciliation dropped: ${why}`);
+    return retrying ? parkAction(runDir, task.id, `${RETRY_PREFIX}${String(revived.reason).replace(/^(still failing after it was retried: )+/, '')}`) : deciderStuck(runDir, c, task, k);
+  };
   const report = readJson(join(dir, `report-${k}.json`));
   if (!report) {
     const packet = join(dir, `packet-${k}.md`);
@@ -347,7 +354,7 @@ function taskAction(runDir, c, task) {
   }
   const decision = newerDecision(dir, k);
   if (decision) return actOnDecision(runDir, c, task, k, dir, decision);
-  if (typeof report.question === 'string' && report.question.trim()) return stuck();
+  if (typeof report.question === 'string' && report.question.trim()) return stuck(`the worker asked: ${report.question}`);
   const checks = readJson(join(dir, `checks-${k}.json`));
   const recheck = () => execAction(factoryCmd(runDir, 'check', task.id, '--attempt', k), 'check');
   if (!checks) return recheck();
@@ -375,19 +382,20 @@ function taskAction(runDir, c, task) {
       }
       return execAction(factoryCmd(runDir, 'commit', task.id));
     }
-    if (review.verdict === 'open-question') return stuck();
+    if (review.verdict === 'open-question') return stuck(`the reviewer asked: ${review.question}`);
   }
   // Checks pass and the audit is clean, but the review asked for changes. A lenient run keeps the
   // work when no rung is left and no attempt alone is owed (or on the retry of a revived task),
   // with the findings as notes.
   const keepFindings = () => {
-    if (!isLenient(loadRun(runDir)) || verdict !== 'pass' || c.profile.review.tasks === 'final') return null;
+    if (optional || !isLenient(loadRun(runDir)) || verdict !== 'pass' || c.profile.review.tasks === 'final') return null;
     const saw = readJson(join(dir, `review-${k}.json`));
     if (saw?.verdict !== 'request-changes' || saw.tree !== checks.tree) return null;
     return stale(loadRun(runDir), checks) ? recheck() : execAction(factoryCmd(runDir, 'commit', task.id, '--with-findings'));
   };
   // The attempt failed: its checks failed, or the review asked for changes.
-  if (retrying) return keepFindings() ?? stuck();
+  const failed = verdict === 'pass' ? 'the review still asks for changes' : 'its checks still fail after the last attempt';
+  if (retrying) return keepFindings() ?? stuck(failed);
   const next = nextRung(dir, k, rung, top);
   // Held work of this attempt that could not be put back is saved for the worker to read.
   const unapplied = join(dir, `unapplied-${k}.patch`);
@@ -395,7 +403,7 @@ function taskAction(runDir, c, task) {
   if (next === null) {
     // A pool attempt never ran its own checks: with no rung left it still gets one try alone.
     if (poolAttempt(dir, k)) return workerAt(runDir, c, task, k + 1, rung, [POOL_FAILED_NOTE, held].filter(Boolean).join('\n\n'));
-    return keepFindings() ?? deciderStuck(runDir, c, task, k);
+    return keepFindings() ?? stuck(failed);
   }
   return workerAt(runDir, c, task, k + 1, next, held);
 }
@@ -733,7 +741,7 @@ const ERRORS_NOTE = {
 };
 const SHAPE_NOTE = {
   title: 'Shape of the current tasks.json',
-  lead: 'The file is valid. These findings would make tasks wait for each other. Change the plan where the finding is right; keep it where the order or the shared file is needed, and give the reason in `why_after`.',
+  lead: 'The file is valid. This is its shape: what would make tasks wait for each other. Improve it where you can; where an order or a shared file is needed, keep it and give the reason in `why_after`.',
 };
 
 // A dispatch without findings is fresh: it records the dispatch and resets the draft to the
@@ -775,6 +783,11 @@ function draftAction(runDir, c, mode, ref = {}) {
     // A failed amendment costs its one task; a run without a plan cannot go on at all.
     if (mode === 'amend') return parkAction(runDir, ref.task, 'the path correction failed validation three times');
     if (mode === 'fix') return parkAction(runDir, ref.task, 'the task that was to make the fix first failed validation three times');
+    // The pass only tidies: a draft that cannot be made valid is dropped and the run goes on.
+    if (mode === 'reconcile') {
+      closePlanDispatch(runDir);
+      return finalAction(runDir, c);
+    }
     if (mode === 'tasks' && restoreShapeCopy(runDir)) return execAction(factoryCmd(runDir, 'validate', 'tasks'));
     return halt(runDir, 'plan', `${errors.length} validation errors after three attempts`);
   }
@@ -786,6 +799,20 @@ function planFailedThreeTimes(runDir) {
   if (!existsSync(path)) return false;
   const lines = readJsonLines(path);
   return lines.length >= 3 && lines.slice(-3).every((l) => l.ok === false);
+}
+
+// The pass that looks at the whole result, made once when the build is done and before the first
+// final round, so that what the rounds check is what is handed over.
+function reconcileAction(runDir, c) {
+  if (dispatchedFor(runDir, 'reconcile')) return draftDiffers(runDir) ? draftAction(runDir, c, 'reconcile') : plannerAction(runDir, c, 'reconcile', null);
+  const path = join(runDir, PLAN_ATTEMPTS);
+  const made = existsSync(path) && readJsonLines(path).some((l) => l.reconcile);
+  if (!(c.profile.limits.reconcile >= 1) || made || lastRoundHead(runDir)) return null;
+  if (!c.tasks.some((t) => doneOf(runDir, t.id)?.state === 'approved')) return null;
+  // Built first: a packet that cannot be written does not spend the pass.
+  const action = plannerAction(runDir, c, 'reconcile', null);
+  appendLine(path, JSON.stringify({ reconcile: true, at: new Date().toISOString() }));
+  return action;
 }
 
 // ---- The decision ----
@@ -830,7 +857,7 @@ function decide(runDir) {
   // final rounds are consulted, one at a time.
   const revive = reviveCandidate(runDir, c, run);
   if (revive) return execAction(factoryCmd(runDir, 'commit', revive, '--unpark'));
-  return finalAction(runDir, c);
+  return reconcileAction(runDir, c) ?? finalAction(runDir, c);
 }
 
 // ---- Stuck-loop stop ----
@@ -846,6 +873,11 @@ function guardRepeat(runDir, action) {
   const recent = readJsonLines(path).slice(-STUCK_REPEATS);
   const mine = withoutTime(action);
   if (recent.length === STUCK_REPEATS && recent.every((l) => withoutTime(l) === mine)) {
+    // The pass over the finished build is optional: it is given up, and the run goes on.
+    if (action.agent === 'planner' && dispatchedFor(runDir, 'reconcile')) {
+      closePlanDispatch(runDir);
+      return guardRepeat(runDir, decide(runDir));
+    }
     const what = action.action === 'dispatch' ? `${action.agent}${action.task ? ` for ${action.task}` : ''}`
       : action.action === 'dispatch_all' ? `workers for ${action.dispatches.map((d) => d.task).join(', ')}` : action.command;
     return halt(runDir, 'stuck', `${what} was returned ${STUCK_REPEATS} times with nothing new`);

@@ -1,9 +1,9 @@
 import { base, scenario, designFor, buildTask, checkTask, writeTasks, put, report, approve } from './common.mjs';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-// Two check tasks write a test file each, two builds make them pass, and a join task moves both
-// tests into one file and deletes the two.
+// Two check tasks write a test file each and two builds make them pass. The reconciliation pass then
+// adds one task that moves both tests into one file and deletes the two.
 export const { files, profile, spec } = base;
 export const design = designFor('S-1, S-2', 'a.txt, b.txt, test/');
 
@@ -22,13 +22,20 @@ export const firstPlan = () => [
   checkTask('T-002', { title: 'Write the second test', touches: ['test/b.sh'], checks: ['S-2'] }),
   buildTask('T-003', { title: 'Write a', touches: ['a.txt'], checks: ['S-1'], after: ['T-001'] }),
   buildTask('T-004', { title: 'Write b', touches: ['b.txt'], checks: ['S-2'], after: ['T-002'] }),
-  buildTask('T-005', { role: 'join', title: 'Join the tests', touches: ['test/a.sh', 'test/b.sh', 'test/all.sh'], checks: ['S-1', 'S-2'], after: ['T-003', 'T-004'] }),
 ];
+
+export const mergeTask = () => buildTask('T-005', { role: 'reconcile', title: 'Bring the tests together', touches: ['test/a.sh', 'test/b.sh', 'test/all.sh'], checks: ['S-1', 'S-2'], after: [] });
 
 const WRITES = { 'T-001': ['test/a.sh', A], 'T-002': ['test/b.sh', B], 'T-003': ['a.txt', 'a\n'], 'T-004': ['b.txt', 'b\n'] };
 
 export const agents = {
-  planner({ runDir, mode }) { if (mode === 'tasks') writeTasks(runDir, firstPlan()); },
+  planner({ runDir, mode }) {
+    if (mode === 'tasks') writeTasks(runDir, firstPlan());
+    if (mode === 'reconcile') {
+      const file = JSON.parse(readFileSync(join(runDir, 'tasks.json'), 'utf8'));
+      writeTasks(runDir, [...file.tasks, mergeTask()], file.checks);
+    }
+  },
   worker({ task: id, attempt, worktree, runDir }) {
     if (id === 'T-005') {
       put(worktree, 'test/all.sh', A + B);
@@ -41,5 +48,5 @@ export const agents = {
     report(runDir, id, attempt, { changed: [path] });
   },
   reviewer: approve,
-  decider: () => { throw new Error('the decider is not expected in the join run'); },
+  decider: () => { throw new Error('the decider is not expected in the reconcile run'); },
 };

@@ -318,7 +318,7 @@ test('dirty and standing checks are measured against approved_head, so a worker 
 
 // Two tasks on one red-first scenario: T-001 writes its test, T-002 builds it. The standing
 // suite fails until the feature is built, as a project's real test suite would.
-function redFirstPair({ approveCheck = false, joinPending = false } = {}) {
+function redFirstPair({ approveCheck = false, reconcilePending = false } = {}) {
   const profile = { ...BASE_PROFILE, standing: [{ id: 'suite', checker: 'cmd', ref: 'exit 1', paths: ['test/', 'src/', 'lib/'] }] };
   const repo = tmpRepo({ 'a.txt': 'x' }, profile);
   const s1 = sc(S1, 'exit 1', { red_first: true });
@@ -327,7 +327,7 @@ function redFirstPair({ approveCheck = false, joinPending = false } = {}) {
     task('T-001', { role: 'check', touches: ['test/'], checks: ['S-1'] }),
     task('T-002', { touches: ['src/'], checks: ['S-1'], after: ['T-001'] }),
     task('T-003', { touches: ['lib/'], checks: ['S-2'] }),
-    ...(joinPending ? [task('T-004', { role: 'join', touches: ['test/'], checks: ['S-1'], after: ['T-002'] })] : []),
+    ...(reconcilePending ? [task('T-004', { role: 'reconcile', touches: ['test/'], checks: ['S-1'], after: ['T-002'] })] : []),
   ]);
   const r = startedRun(repo, { scenarios: [s1, s2], tasks });
   if (approveCheck) {
@@ -369,14 +369,14 @@ test('with no red-first test waiting on its build, every task runs the standing 
   assert.deepEqual(checkTask(runDir, 'T-003', 1).standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
 });
 
-test('a join task expects its checks to pass, a red-first one too', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'true', { red_first: true })], t: { role: 'join' } });
+test('a reconcile task expects its checks to pass, a red-first one too', () => {
+  const { runDir } = setup({ scenarios: [sc(S1, 'true', { red_first: true })], t: { role: 'reconcile' } });
   assert.deepEqual(taskChecks(runDir, 'T-001').map((c) => c.expect), ['pass']);
   assert.equal(checkTask(runDir, 'T-001', 1).verdict, 'pass');
 });
 
-test('a join task still to run is not a build that a red-first test waits for', () => {
-  const { runDir, worktree } = redFirstPair({ approveCheck: true, joinPending: true });
+test('a reconcile task still to run is not a build that a red-first test waits for', () => {
+  const { runDir, worktree } = redFirstPair({ approveCheck: true, reconcilePending: true });
   mkdirSync(join(runDir, 'tasks', 'T-002'), { recursive: true });
   writeFileSync(join(runDir, 'tasks', 'T-002', 'done.json'), JSON.stringify({ state: 'approved', commit: 'abc' }));
   put(worktree, 'lib/x.js');

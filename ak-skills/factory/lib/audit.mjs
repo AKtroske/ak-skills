@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { readJson } from './fsx.mjs';
 import { loadRun, approvedHead, isLenient } from './runs.mjs';
 import { loadRunProfile } from './profile.mjs';
-import { loadTasks, matchesTouches, normalizeTouch } from './tasks.mjs';
+import { loadTasks, matchesTouches, normalizeTouch, ownsTests } from './tasks.mjs';
 import { verifyLock } from './lock.mjs';
 import { changedFiles, hiddenFiles, onBranchAt, auditCtx, tamperingIn } from './git.mjs';
 
@@ -15,9 +15,9 @@ function isProtected(file, paths) {
 }
 
 // The changed files that are not in the task's own `touches` but are in the `touches` of an
-// approved `check` or `join` task: tests another task wrote or moved, which a build may not loosen.
+// approved `check` or `reconcile` task: tests another task wrote or moved, which a build may not loosen.
 function ownedTests(runDir, tasks, task, changed) {
-  const owners = tasks.filter((t) => t.id !== task.id && (t.role === 'check' || t.role === 'join') && readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state === 'approved');
+  const owners = tasks.filter((t) => t.id !== task.id && ownsTests(t, tasks) && readJson(join(runDir, 'tasks', t.id, 'done.json'))?.state === 'approved');
   return changed.filter((f) => !matchesTouches(f, task.touches ?? []) && owners.some((t) => matchesTouches(f, t.touches ?? [])));
 }
 

@@ -32,9 +32,10 @@ function profileWith({ count, judge = {}, standing = [] }) {
 }
 
 // A started run whose one task checks the given scenarios, and whose `shots` checker has a judge.
-function setup({ scenarios = [shot(S1)], judge, standing, t = {}, serves = null } = {}) {
+function setup({ scenarios = [shot(S1)], judge, standing, t = {}, serves = null, limits = {} } = {}) {
   const count = join(scratch(), 'count');
-  const profile = profileWith({ count, judge, standing });
+  const made = profileWith({ count, judge, standing });
+  const profile = { ...made, limits: { ...made.limits, ...limits } };
   const repo = tmpRepo({ 'src/keep.txt': 'keep\n' }, profile);
   const tasks = tasksFile([task('T-001', { touches: ['src/'], checks: scenarios.map((s) => s.id), ...t })]);
   const design = serves ? DESIGN.replace('Serves: S-1, S-2', `Serves: S-1, S-2, ${serves}`) : DESIGN;
@@ -390,7 +391,8 @@ test('what a judged result leads to: pass is reviewed, fail is retried on the ne
 
 test('the final round: a judge is asked before the verdict is acted on, whether it passes or fails', () => {
   for (const [scenarios, verdict] of [[[shot(S1)], 'pass'], [[shot(S1), { ...S2, check: { checker: 'shots', ref: 'exit 1' } }], 'fail']]) {
-    const { runDir } = setup({ scenarios });
+    // No pass after the build: the test steps straight to the final round.
+    const { runDir } = setup({ scenarios, limits: { reconcile: 0 } });
     done(runDir);
     assert.equal(nextAction(runDir, { log: false }).command, `factory check --final --run ${runDir}`);
     assert.equal(checkFinal(runDir, 1).verdict, verdict);

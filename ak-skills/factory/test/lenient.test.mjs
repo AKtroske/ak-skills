@@ -144,14 +144,14 @@ test('audit: a file in the touches of an approved check task fails a lenient aud
   assert.equal(auditTask(runDir, 'T-001').ok, true);
 });
 
-const planWithJoin = () => [
+const planWithReconcile = () => [
   ...planWithTests(),
-  task('T-003', { role: 'join', touches: ['test/a.js', 'test/all.js'], after: ['T-002'] }),
+  task('T-003', { role: 'reconcile', touches: ['test/a.js', 'test/all.js'], after: ['T-002'] }),
 ];
 
-test('audit: a join task may change a check task\'s test under its touches, and a build task may not', () => {
+test('audit: a reconcile task may change a check task\'s test under its touches, and a build task may not', () => {
   for (const profile of [BASE_PROFILE, LENIENT_PROFILE]) {
-    const { runDir, worktree } = started(profile, planWithJoin());
+    const { runDir, worktree } = started(profile, planWithReconcile());
     put(join(worktree, 'test/a.js'), 'moved\n');
     approvedDone(runDir, 'T-001');
     assert.equal(auditTask(runDir, 'T-003').ok, true);
@@ -159,11 +159,19 @@ test('audit: a join task may change a check task\'s test under its touches, and 
   }
 });
 
-test('audit: the tests a finished join task moved are its own, so a build may not change them', () => {
-  const { runDir, worktree } = started(LENIENT_PROFILE, planWithJoin());
+test('audit: the tests a finished reconcile task moved are its own, so a build may not change them', () => {
+  const { runDir, worktree } = started(LENIENT_PROFILE, planWithReconcile());
   put(join(worktree, 'test/all.js'), 'weaker\n');
   approvedDone(runDir, 'T-003');
   assert.deepEqual(auditTask(runDir, 'T-002').owned_tests, ['test/all.js']);
+});
+
+test('audit: code a finished reconcile task regrouped, with no test moved, stays open to later tasks', () => {
+  const plan = [...planWithTests(), task('T-003', { role: 'reconcile', touches: ['src/all.js'], after: ['T-002'] })];
+  const { runDir, worktree } = started(LENIENT_PROFILE, plan);
+  put(join(worktree, 'src/all.js'), 'fixed\n');
+  approvedDone(runDir, 'T-003');
+  assert.equal(auditTask(runDir, 'T-002').ok, true);
 });
 
 test('audit: protected paths, hidden entries and a moved head still fail a lenient audit', () => {

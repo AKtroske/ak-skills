@@ -111,6 +111,10 @@ export const basicTasks = () => [
   buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['S-1'], after: ['T-001'] }),
 ];
 
+// The pass after the build rewrites the draft from the validated plan, as every fresh planner
+// dispatch does. A fixture about what a draft the worker edited can do turns the pass off.
+export const withoutPass = (profile) => ({ ...profile, limits: { ...profile.limits, reconcile: 0 } });
+
 export function plan(tasks, checks) {
   return ({ runDir, mode }) => { if (mode === 'tasks') writeTasks(runDir, tasks(), checks); };
 }

@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { tmpRepo, factory, startedRun, task, tasksFile, fakeAttempt, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
 import * as packetLib from '../lib/packet.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, FINAL_DIFF_LIMIT } from '../lib/packet.mjs';
-import { loadRun } from '../lib/runs.mjs';
+import { loadRun, saveRun } from '../lib/runs.mjs';
 import { execFileSync } from 'node:child_process';
 import { checkTask } from '../lib/check.mjs';
 
@@ -310,27 +310,42 @@ test('the tasks planner packet carries the size rule and the checks-first rule',
 test('the planner packets that write tasks carry the shape rule', () => {
   const { runDir } = setup();
   for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
-    assert.ok(text.includes('Shape the plan so that tasks can be written at the same time.'));
-    assert.ok(text.includes('give each `check` task its own new test file'));
-    assert.ok(text.includes('goes to one task that comes after them, not to each of them'));
+    assert.ok(text.includes('Plan for the shortest path to a correct whole.'));
+    assert.ok(text.includes('give a task its own new file instead of adding to a shared one'));
+    assert.ok(text.includes('to one task that comes after them'));
     assert.ok(text.includes('say why in `why_after`'));
     assert.ok(text.includes('"why_after": { id: string }'));
   }
-  assert.ok(!read(buildPlannerPacket(runDir, 'design')).includes('Shape the plan'));
+  assert.ok(!read(buildPlannerPacket(runDir, 'design')).includes('Plan for the shortest path'));
 });
 
-test('the planner packets that write tasks carry the join rule and role', () => {
+test('the planner packets that write tasks know the reconcile role and schedule no joining', () => {
   const { runDir } = setup();
   for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
-    assert.ok(text.includes('"build"|"check"|"join"'));
-    assert.ok(text.includes('end the plan with one task with `role: "join"` for each such group of files'));
+    assert.ok(text.includes('"build"|"check"|"reconcile"'));
+    assert.ok(text.includes('Do not plan the joining of files you split'));
+    assert.ok(!text.includes('"join"'));
   }
 });
 
-test('the review packet of a join task says what a move may not change, and no other packet does', () => {
-  const tasks = tasksFile([task('T-001'), task('T-002', { role: 'join', after: ['T-001'] })]);
+test('the reconcile planner packet lists what the run added, the shape, and the pass rules', () => {
+  const { runDir, worktree } = setup({ tasks: tasksFile([task('T-001')]) });
+  put(worktree, 'src/added.js', 'one\ntwo\n');
+  execFileSync('git', ['add', '-A'], { cwd: worktree });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'add'], { cwd: worktree });
+  saveRun(runDir, { ...loadRun(runDir), approved_head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim() });
+  const path = buildPlannerPacket(runDir, 'reconcile');
+  assert.equal(path, join(runDir, 'planner-reconcile.md'));
+  const text = read(path);
+  assert.ok(text.startsWith('# Planner: reconcile'), text.slice(0, 60));
+  assert.ok(text.includes('"src/added.js" (2 lines)'));
+  for (const phrase of ['longest chain', 'without changing behaviour', 'role: "reconcile"', 'This pass happens once.', join(runDir, 'tasks.json')]) assert.ok(text.includes(phrase), phrase);
+});
+
+test('the review packet of a reconcile task says what a move may not change, and no other packet does', () => {
+  const tasks = tasksFile([task('T-001'), task('T-002', { role: 'reconcile', after: ['T-001'] })]);
   const { runDir } = setup({ tasks });
-  const note = 'This task only moves tests. Report as a finding any test that was removed, renamed, skipped or made weaker, and any assertion that changed.';
+  const note = 'This task changes the shape of the code, not its behaviour. Report as a finding any test that was removed, renamed, skipped or made weaker, any assertion that changed, and any change in behaviour.';
   assert.ok(read(buildReviewPacket(runDir, 'T-002', 1)).includes(note));
   assert.ok(!read(buildReviewPacket(runDir, 'T-001', 1)).includes(note));
 });

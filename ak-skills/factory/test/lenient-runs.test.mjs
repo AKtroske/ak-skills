@@ -146,8 +146,8 @@ test('replay of an audit: every task is attempted, the final round runs, and the
     'worker T-004#1', 'worker T-004#2', 'worker T-004#3', 'decider T-004#3', 'commit T-004 --park --reason \'T-004 never writes ok.\'',
     // T-005 comes after the parked T-004 and is still attempted.
     'worker T-005#1', 'reviewer T-005#1', 'commit T-005',
-    // The final round, its triage and the gate.
-    'check --final', 'decider', 'gate',
+    // The pass over the finished build, which appends nothing here; the final round, its triage and the gate.
+    'planner', 'check --final', 'decider', 'gate',
     'open_pr',
   ]);
   for (const id of ['T-001', 'T-002', 'T-003', 'T-005']) assert.equal(stateOf(r, id), 'approved', id);
@@ -188,7 +188,7 @@ test('owned tests: a build that changes an approved check task\'s test fails the
     'worker T-003#1', 'reviewer T-003#1', 'commit T-003',
     'commit T-002 --unpark',
     'worker T-002#4', 'reviewer T-002#4', 'commit T-002',
-    'check --final', 'gate', 'open_pr',
+    'planner', 'check --final', 'gate', 'open_pr',
   ]);
   assert.equal(stateOf(r, 'T-003'), 'approved');
   assert.equal(stateOf(r, 'T-002'), 'approved');

@@ -6,9 +6,11 @@ export const REQUIRED_SECTIONS = ['branch', 'ladder', 'limits', 'checkers', 'sta
 
 // `replans` is how many times the planner may correct one task's paths during the run.
 // `revivals` is how many times a parked task is retried after other work lands; 0 turns it off.
+// `reconcile` is how many times a finished build is looked over as a whole to simplify its
+// shape, 0 or 1; 0 turns the pass off.
 // `decisions` is the number of `decide` rulings a run may make without its owner. Its default
 // depends on the build mode: 3 in strict mode, none (null, no limit) in lenient mode.
-const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1 };
+const DEFAULT_LIMITS = { tasks_at_once: 1, decisions: 3, repeats: 2, repair_rounds: 2, files_per_task: 8, replans: 2, revivals: 1, reconcile: 1 };
 
 // The most tasks a pool may write at the same time. `limits.tasks_at_once` is capped here: the
 // setting is a measured step, and a larger pool is for a later change.
@@ -188,6 +190,10 @@ function readProfileFile(path, forceMode = null) {
   const atOnce = raw.limits?.tasks_at_once;
   if (atOnce !== undefined && !(Number.isInteger(atOnce) && atOnce >= 1 && atOnce <= POOL_MAX)) {
     throw new ProfileError(`profile limits.tasks_at_once must be a whole number from 1 to ${POOL_MAX}: how many tasks are written at the same time in one worktree (1 writes one task at a time); got ${JSON.stringify(atOnce)}`, []);
+  }
+  const reconcile = raw.limits?.reconcile;
+  if (reconcile !== undefined && reconcile !== 0 && reconcile !== 1) {
+    throw new ProfileError(`profile limits.reconcile must be 0 or 1: how many times the finished build is looked over to simplify its shape; got ${JSON.stringify(reconcile)}`, []);
   }
   checkStart(raw.start, raw.ladder);
   const pullRequest = pullRequestOf(raw.pull_request);

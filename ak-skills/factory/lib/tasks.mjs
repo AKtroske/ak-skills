@@ -5,6 +5,8 @@ import { readJson, writeJsonAtomic } from './fsx.mjs';
 import { loadScenarios, parseSections } from './spec.mjs';
 import { protectedCommandIn } from './guard.mjs';
 import { resolveCommand } from './check.mjs';
+import { gitAudit } from './git.mjs';
+import { loadRun } from './runs.mjs';
 
 // The planner writes `tasks.json`, the draft. When `factory validate tasks` passes, the CLI
 // writes exactly what it validated to `tasks-validated.json`, a factory-owned file. Everything
@@ -67,6 +69,12 @@ export function openPlanDispatchFresh(runDir, mode, ref = {}) {
   else rmSync(join(runDir, DRAFT_TASKS), { force: true });
   const amend = mode === 'amend' || mode === 'fix' ? { task: checkTaskId(ref.task), decision: ref.decision } : {};
   writeJsonAtomic(join(runDir, PLAN_DISPATCH), { open: true, mode, round: ref.round ?? null, ...amend });
+}
+
+// Drops the planner's draft and closes the dispatch: the validated plan stands as it is.
+export function closePlanDispatch(runDir) {
+  writeJsonAtomic(join(runDir, DRAFT_TASKS), readJson(join(runDir, VALIDATED_TASKS)));
+  writeJsonAtomic(join(runDir, PLAN_DISPATCH), { ...readJson(join(runDir, PLAN_DISPATCH)), open: false });
 }
 
 // ---- Amending one task ----
@@ -276,7 +284,7 @@ export function planShape(tasks) {
 // The same findings as warnings. They say the run will be slower, never that the plan is wrong.
 function shapeWarnings(shape) {
   return [
-    ...shape.queues.map((q) => ({ code: 'file-queue', id: q.tasks[0], message: `${q.path} is in the touches of ${q.tasks.length} tasks (${q.tasks.join(', ')}), so they are written one after another; give each its own file, or give the file to one task that comes after them` })),
+    ...shape.queues.map((q) => ({ code: 'file-queue', id: q.tasks[0], message: `${q.path} is in the touches of ${q.tasks.length} tasks (${q.tasks.join(', ')}), so they are written one after another; you may give each its own file, or give the file to one task that comes after them` })),
     ...shape.unexplained.map((u) => ({ code: 'after-no-reason', id: u.task, message: `${u.task} comes after ${u.after} with no shared path or check and no why_after entry; drop the link if it is not needed, or give the reason in why_after` })),
   ];
 }
@@ -363,7 +371,44 @@ function unchangedEntries(runDir, file, errors) {
   }
 }
 
-const ROLES = new Set(['build', 'check', 'join']);
+const ROLES = new Set(['build', 'check', 'reconcile']);
+
+// True for a task whose files are tests that only a check or reconcile task may change after it: a
+// check task, and a reconcile task that works on a path holding tests, so it moved them. Where it
+// moved them to holds tests too. One that only regroups code owns nothing, or no later repair could
+// fix a bug in that code.
+export function ownsTests(task, tasks) {
+  if (task.role === 'check') return true;
+  if (task.role !== 'reconcile') return false;
+  let tests = tasks.filter((t) => t.role === 'check').flatMap(tidyTouches);
+  const owners = new Set();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const t of tasks) {
+      if (t.role !== 'reconcile' || owners.has(t.id) || !anyOverlap(tidyTouches(t), tests)) continue;
+      owners.add(t.id);
+      tests = tests.concat(tidyTouches(t));
+      grew = true;
+    }
+  }
+  return owners.has(task.id);
+}
+
+// A reconcile task changes only what this run added, so none of its paths, a file or a folder, is
+// in the base commit. A base commit that cannot be read refuses the path rather than trusting it.
+function changesOldFiles(runDir, id, paths, errors) {
+  const run = loadRun(runDir);
+  for (const path of paths) {
+    let held;
+    try {
+      held = gitAudit(run.repo_root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', run.base_commit, '--', path]).split('\0').filter(Boolean);
+    } catch (e) {
+      errors.push({ code: 'reconcile-old-file', id, message: `${id}: ${path} could not be looked up in the base commit (${e.message})` });
+      continue;
+    }
+    if (held.length) errors.push({ code: 'reconcile-old-file', id, message: `${id} touches ${path}, which was there before the run; a reconcile task changes only files this run added` });
+  }
+}
 
 // A planner-written check runs inside `factory check`, which the guard exempts. One that starts a
 // command with a protected command is refused here, with the guard's own matcher.
@@ -415,6 +460,13 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
   const keptIds = new Set(hasValidatedPlan(runDir) ? loadTasks(runDir).tasks.map((t) => t?.id) : []);
   const isNew = (t) => !keptIds.has(t.id);
   const parked = parkedIds(runDir);
+  const isCheck = (t) => t.role === 'check';
+  // A reconcile task changes the shape of what others wrote: it is neither a scenario's test nor its build.
+  const isReconcile = (t) => t.role === 'reconcile';
+  const isBuild = (t) => !isCheck(t) && !isReconcile(t);
+  // A reconcile task added once a task is finished comes after it whatever its `after` says.
+  const finished = (t) => !isNew(t) && ['approved', 'parked'].includes(taskDone(runDir, t.id)?.state);
+  const follows = (j, o) => isReconcile(j) && isNew(j) && finished(o);
 
   const touches = new Map();
   const seen = new Set();
@@ -424,7 +476,7 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     }
     if (seen.has(t.id)) errors.push({ code: 'duplicate-task-id', id: t.id, message: `${t.id} is used by more than one task` });
     seen.add(t.id);
-    if (!ROLES.has(t.role)) errors.push({ code: 'bad-role', id: t.id, message: `${t.id} has role ${JSON.stringify(t.role)}; it must be "build", "check" or "join"` });
+    if (!ROLES.has(t.role)) errors.push({ code: 'bad-role', id: t.id, message: `${t.id} has role ${JSON.stringify(t.role)}; it must be "build", "check" or "reconcile"` });
     if (!Array.isArray(t.touches) || t.touches.length === 0) {
       errors.push({ code: 'missing-touches', id: t.id, message: `${t.id} lists no touches` });
     }
@@ -447,14 +499,19 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     errors.push({ code: 'cycle', id: cycle[0], message: `dependency cycle: ${cycle.join(' -> ')}` });
   }
 
-  // A join task only moves tests, so it alone neither writes nor builds a scenario.
+  for (const t of tasks.filter((x) => isReconcile(x) && isNew(x))) changesOldFiles(runDir, t.id, touches.get(t.id), errors);
+  if (openPlanDispatch(runDir)?.mode === 'reconcile') {
+    for (const t of tasks.filter((x) => isNew(x) && !isReconcile(x))) errors.push({ code: 'reconcile-only-adds', id: t.id, message: `${t.id} is new and not a reconcile task; the reconciliation pass appends only tasks with role "reconcile"` });
+  }
+
+  // A reconcile task writes no new test, so it alone neither writes nor builds a scenario.
   const listed = (list) => list.flatMap((t) => t.checks ?? []);
-  const covered = new Set([...listed(tasks.filter((t) => t.role !== 'join')), ...file.not_built.map((n) => n.scenario)]);
-  const joined = new Set(listed(tasks.filter((t) => t.role === 'join')));
+  const covered = new Set([...listed(tasks.filter((t) => t.role !== 'reconcile')), ...file.not_built.map((n) => n.scenario)]);
+  const joined = new Set(listed(tasks.filter((t) => t.role === 'reconcile')));
   for (const s of scenarios) {
     if (covered.has(s.id)) continue;
     errors.push(joined.has(s.id)
-      ? { code: 'join-only-scenario', id: s.id, message: `${s.id} is only in the checks of join tasks, which move tests and write none; give it a check or build task, or put it in not_built` }
+      ? { code: 'reconcile-only-scenario', id: s.id, message: `${s.id} is only in the checks of reconcile tasks, which move code and tests and write none; give it a check or build task, or put it in not_built` }
       : { code: 'scenario-uncovered', id: s.id, message: `${s.id} is in no task's checks and not in not_built` });
   }
 
@@ -466,6 +523,7 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
       // A parked task is not running, so a new task over its files needs no order with it. If
       // the files moved under it, its retry finds that its saved work does not apply.
       if ((parked.has(a.id) && isNew(b)) || (parked.has(b.id) && isNew(a))) continue;
+      if (follows(a, b) || follows(b, a)) continue;
       if (anyOverlap(touches.get(a.id), touches.get(b.id))) {
         errors.push({ code: 'overlap', id: a.id, message: `${a.id} and ${b.id} touch overlapping paths and neither comes after the other` });
       }
@@ -478,24 +536,19 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
     if (stuck) errors.push({ code: 'after-parked', id: t.id, message: `${t.id} comes after ${stuck}, which is parked; a task after a parked task never runs. Put the fix in a task that does not depend on it: ${stuck} is retried once that lands` });
   }
 
-  const isCheck = (t) => t.role === 'check';
-  // A join task moves tests that others wrote: it is neither a scenario's test nor its build.
-  const isJoin = (t) => t.role === 'join';
-  const isBuild = (t) => !isCheck(t) && !isJoin(t);
-
-  // Tests are moved once they are written and pass, so a join task comes after every task that
-  // has one of its checks or touches one of its paths.
-  for (const j of tasks.filter(isJoin)) {
-    if (!(j.checks?.length > 0)) errors.push({ code: 'join-no-checks', id: j.id, message: `${j.id} is a join task and lists no checks; it lists the scenarios whose tests it moves` });
+  // Work is regrouped once it is written and passes, so a reconcile task comes after every other
+  // task that has one of its checks or touches one of its paths. Two reconcile tasks only need an
+  // order when they share a path, which the overlap rule above asks for.
+  for (const j of tasks.filter(isReconcile)) {
+    if (!(j.checks?.length > 0)) errors.push({ code: 'reconcile-no-checks', id: j.id, message: `${j.id} is a reconcile task and lists no checks; it lists the scenarios that exercise what it changes` });
     for (const o of tasks) {
-      if (o === j || dependsOn(tasks, j.id, o.id)) continue;
-      // Two join tasks need an order, either way round. A task added after an adopted join, or
-      // a join added after a task was parked, cannot be put before it.
-      if (isJoin(o) && dependsOn(tasks, o.id, j.id)) continue;
+      if (o === j || isReconcile(o) || dependsOn(tasks, j.id, o.id) || follows(j, o)) continue;
+      // A task added after an adopted reconcile, or a reconcile added after a task was parked,
+      // cannot be put before it.
       if ((!isNew(j) && isNew(o)) || (parked.has(o.id) && isNew(j))) continue;
       const sharesCheck = listOf(o.checks).some((c) => listOf(j.checks).includes(c));
       if (sharesCheck || anyOverlap(touches.get(j.id), touches.get(o.id))) {
-        errors.push({ code: 'join-too-early', id: j.id, message: `${j.id} must come after ${o.id}: a join task comes after every task that has one of its checks or touches one of its paths` });
+        errors.push({ code: 'reconcile-too-early', id: j.id, message: `${j.id} must come after ${o.id}: a reconcile task comes after every task that has one of its checks or touches one of its paths` });
       }
     }
   }
@@ -518,9 +571,10 @@ export function validateTasks(runDir, profile, raw = readJson(join(runDir, DRAFT
         errors.push({ code: 'red-first-unchecked', id: t.id, message: `${t.id} builds ${s}, which is red-first, with no earlier check task for ${s}` });
       }
     }
-    // Every check and join task's test paths, whatever scenario either task lists: a test is
-    // only ever changed by another check or join task.
-    for (const k of tasks.filter((x) => !isBuild(x))) {
+    // Every test path a task owns, whatever scenario either task lists: a test is only ever changed
+    // by another check or reconcile task. A reconcile task that was set aside moved nothing.
+    for (const k of tasks.filter((x) => ownsTests(x, tasks))) {
+      if (follows(k, t) || (isReconcile(k) && parked.has(k.id))) continue;
       if (anyOverlap(touches.get(t.id), touches.get(k.id))) {
         errors.push({ code: 'build-touches-test', id: t.id, message: `build task ${t.id} touches paths owned by ${k.role} task ${k.id}` });
       }

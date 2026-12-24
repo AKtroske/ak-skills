@@ -60,10 +60,10 @@ test('startRung: the profile sets a floor for a role only', () => {
   assert.equal(startRung(profile, noRole), 1);
 });
 
-test('startRung: a join task has no floor of its own and starts where the planner says', () => {
+test('startRung: a reconcile task has no floor of its own and starts where the planner says', () => {
   const profile = profileOf({ build: 3, check: 2 });
-  assert.equal(startRung(profile, task('T-001', { role: 'join' })), 1);
-  assert.equal(startRung(profile, task('T-002', { role: 'join', start: 2 })), 2);
+  assert.equal(startRung(profile, task('T-001', { role: 'reconcile' })), 1);
+  assert.equal(startRung(profile, task('T-002', { role: 'reconcile', start: 2 })), 2);
 });
 
 test('startRung: the planner may start a task higher than the floor, never lower', () => {
