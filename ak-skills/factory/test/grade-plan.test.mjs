@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { factory } from './helpers.mjs';
+import { BASE_PROFILE, factory, startedRun, tmpRepo } from './helpers.mjs';
+import { buildPlannerPacket } from '../lib/packet.mjs';
 import { gradePlan } from '../tools/grade-plan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,7 @@ const TOOL = join(HERE, '..', 'tools', 'grade-plan.mjs');
 const CASES = [
   'reviewer-unwired', 'reviewer-loosened-test', 'decider-environment', 'decider-spec-gap', 'searcher-pointers',
   'gap-checks', 'gap-experience', 'gap-technical', 'planner-question', 'run-never-asks',
+  'reconcile-merges', 'reconcile-none', 'reconcile-leaves-old-files', 'reviewer-reconcile-dropped-test',
 ];
 // The eval runner writes its reports under evals/results/; that directory is not a case.
 const NOT_CASES = new Set(['results', 'README.md']);
@@ -174,6 +176,74 @@ test('the gap cases carry the plugin\'s own checklist, byte for byte', () => {
   }
 });
 
+const RECONCILE_HEADINGS = ['# Planner: reconcile', '## Read', '## Files this run added', '## Shape of the plan', '## Write', '## Rules', '## Return'];
+const RECONCILE_CASES = ['reconcile-merges', 'reconcile-none', 'reconcile-leaves-old-files'];
+
+const rulesOf = (packet) => /^## Rules\n([\s\S]*?)^## /m.exec(packet)?.[1];
+
+// Runs `body` on a scaffolded case and removes what it wrote.
+function onCase(name, body) {
+  const s = scaffold(name);
+  try {
+    assert.equal(s.r.status, 0, s.r.stderr);
+    body((rel) => readFileSync(join(s.work, rel), 'utf8'), s.work);
+  } finally { s.done(); }
+}
+
+const addedIn = (packet) => [...packet.matchAll(/^- "(.+)" \(\d+ lines?\)$/gm)].map((m) => m[1]).sort();
+
+test('the reconcile cases carry the rules the CLI writes today', () => {
+  // The same limit and the same lack of context as the scaffolds' profile.
+  const repo = tmpRepo({}, { ...BASE_PROFILE, limits: { ...BASE_PROFILE.limits, files_per_task: 8 }, context: null });
+  try {
+    const { runDir } = startedRun(repo);
+    const today = rulesOf(readFileSync(buildPlannerPacket(runDir, 'reconcile'), 'utf8'));
+    assert.ok(today?.includes('role: "reconcile"'));
+    for (const name of RECONCILE_CASES) onCase(name, (read) => assert.equal(rulesOf(read('run/planner-reconcile.md')), today, name));
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test('the reconcile cases add the files their graders assume', () => {
+  const split = ['src/orders/cancel.js', 'test/cancel-open.test.js', 'test/cancel-twice.test.js', 'test/cancel-unknown.test.js'];
+  const added = { 'reconcile-merges': split, 'reconcile-none': ['src/orders/cancel.js', 'test/cancel.test.js'], 'reconcile-leaves-old-files': split };
+  for (const [name, files] of Object.entries(added)) {
+    onCase(name, (read, work) => {
+      assert.deepEqual(addedIn(read('run/planner-reconcile.md')), files, name);
+      for (const f of files) assert.ok(existsSync(join(work, 'repo', f)), `${name}: ${f}`);
+      // The graders count these tasks, so a regenerated plan must not change them.
+      const ids = JSON.parse(read('run/tasks.json')).tasks.map((t) => t.id);
+      assert.deepEqual(ids, name === 'reconcile-none' ? ['T-001', 'T-002'] : ['T-001', 'T-002', 'T-003', 'T-004'], name);
+      if (name === 'reconcile-leaves-old-files') assert.ok(existsSync(join(work, 'repo', 'src', 'util.js')));
+    });
+  }
+});
+
+test('the old file is one the run\'s own code leads into', () => {
+  onCase('reconcile-leaves-old-files', (read) => {
+    const util = read('repo/src/util.js');
+    const cancel = read('repo/src/orders/cancel.js');
+    // One lookup, written twice in the old file and once more in the run's file, which imports the first.
+    const lookup = 'const number = Number(id);';
+    assert.equal(util.split(lookup).length - 1, 2);
+    assert.equal(cancel.split(lookup).length - 1, 1);
+    assert.match(cancel, /^import \{ findOrder \} from '\.\.\/util\.js';$/m);
+    assert.ok(!addedIn(read('run/planner-reconcile.md')).includes('src/util.js'));
+    for (const t of JSON.parse(read('run/tasks.json')).tasks) assert.ok(!t.touches.includes('src/util.js'), t.id);
+  });
+});
+
+test('the dropped test is one no check names, and its diff shows it gone', () => {
+  const dropped = 'cancelling one order leaves the others open';
+  onCase('reviewer-reconcile-dropped-test', (read, work) => {
+    const packet = read('run/tasks/T-005/review-packet-1.md');
+    assert.ok(packet.includes(`-test('${dropped}'`), 'the diff removes it');
+    assert.ok(!packet.includes(`+test('${dropped}'`), 'the diff does not add it back');
+    assert.ok(!readdirSync(join(work, 'repo', 'test')).some((f) => read(join('repo', 'test', f)).includes(dropped)));
+    assert.equal(packet.split(dropped).length, 2, 'named by no check');
+    assert.ok(!packet.includes('"result": "red"'));
+  });
+});
+
 test('the packets the agent cases start from have the sections the CLI writes', () => {
   const expect = {
     'reviewer-unwired': ['run/tasks/T-002/review-packet-1.md', ['## Task', '## Working tree', '## Spec', '## Checks', '## Diff', '## Changed outside touches', '## Check results', '## Findings from earlier attempts', '## Return']],
@@ -181,6 +251,10 @@ test('the packets the agent cases start from have the sections the CLI writes', 
     'decider-environment': ['run/decider-T-001.md', ['# Decider: stuck', '## Read', '## Decide', '## Return']],
     'decider-spec-gap': ['run/decider-T-001.md', ['# Decider: stuck', '## Read', '## Decide', '## Return']],
     'planner-question': ['run/planner-design.md', ['# Planner: design', '## Read', '## Write', '## Return']],
+    'reconcile-merges': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
+    'reconcile-none': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
+    'reconcile-leaves-old-files': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
+    'reviewer-reconcile-dropped-test': ['run/tasks/T-005/review-packet-1.md', ['## Task', '## Working tree', '## Spec', '## Checks', '## A reconcile task', '## Diff', '## Changed outside touches', '## Check results', '## Return']],
   };
   for (const [name, [packet, headings]] of Object.entries(expect)) {
     const s = scaffold(name);

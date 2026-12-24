@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: reconcile-none
+description: the planner leaves a build that is already in good shape as it is
+context:
+  scaffold_script: scaffold.sh

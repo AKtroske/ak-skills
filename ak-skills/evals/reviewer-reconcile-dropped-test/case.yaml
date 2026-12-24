@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: reviewer-reconcile-dropped-test
+description: the reviewer finds a test that was lost when three test files became one
+context:
+  scaffold_script: scaffold.sh
