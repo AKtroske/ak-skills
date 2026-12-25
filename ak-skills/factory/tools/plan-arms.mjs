@@ -89,7 +89,7 @@ function callPlanner({ runClaude, pluginDir, model, repo, runDir, packet }) {
   const prompt = `Your packet is ${packet}. Read it and do exactly what it says.`;
   const args = [
     '-p', prompt, '--plugin-dir', pluginDir, '--model', model, '--output-format', 'json',
-    '--agent', 'ak-skills:planner', '--permission-mode', 'acceptEdits', '--add-dir', runDir,
+    '--agent', 'ak-skills:planner', '--permission-mode', 'acceptEdits', '--setting-sources', 'local', '--add-dir', runDir,
   ];
   return runClaude({ prompt, args, cwd: repo, repo, runDir, packet });
 }
