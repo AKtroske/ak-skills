@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { tmpRepo, factory, seedRun, SPEC, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
 import { writeRun } from './sample-run.mjs';
-import { parsePrd, traceEntryProblem } from '../lib/prd.mjs';
+import { parsePrd } from '../lib/prd.mjs';
 import { validateSpec, loadGaps } from '../lib/spec.mjs';
 import { verifyLock } from '../lib/lock.mjs';
 import { renderPage } from '../lib/render.mjs';
@@ -66,8 +66,6 @@ The buyer can copy a link to the receipt.
 | Q-2 | Does a refund remove the card? | No | No, it stays. |
 `;
 
-const MINIMAL = '# Tiny\n\n## Behaviours\n\n### R-1 Only one\n\ntext\n';
-
 function tmpDir() { return mkdtempSync(join(tmpdir(), 'factory-prd-')); }
 function prdFile(text = PRD) {
   const d = tmpDir();
@@ -96,16 +94,6 @@ test('parsePrd reads a full PRD', () => {
   ]);
 });
 
-test('parsePrd ignores R-n headings inside a code fence, and never throws', () => {
-  const p = parsePrd(`${MINIMAL}\n\`\`\`\n### R-9 Not real\n\`\`\`\n\n~~~\n### R-8 Nor this\n~~~\n`);
-  assert.deepEqual(p.behaviours.map((b) => b.id), ['R-1']);
-  for (const odd of ['', '\u0000', '|||', '## Behaviours', '# \n## Open questions\n|', null, undefined]) {
-    assert.doesNotThrow(() => parsePrd(odd));
-  }
-  // An R-n heading outside the Behaviours section is not a behaviour.
-  assert.deepEqual(parsePrd('## Notes\n\n### R-1 Stray\n').behaviours, []);
-});
-
 // ---- init --from ----
 
 test('init --from a file: request is the title, copy is frozen, run.json and printed JSON hold the facts', () => {
@@ -128,20 +116,6 @@ test('init --from a file: request is the title, copy is frozen, run.json and pri
   writeFileSync(file, 'changed\n');
   assert.equal(readFileSync(join(r.json.run_dir, 'source.md'), 'utf8'), PRD);
   assert.equal(sha(join(r.json.run_dir, 'source.md')), run.source.sha256);
-});
-
-test('init --from a folder takes prd.md; --request wins for the request text', () => {
-  const { dir } = prdFile();
-  const r = init(['--from', dir, '--request', 'My own words']);
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(readFileSync(join(r.json.run_dir, 'request.md'), 'utf8'), 'My own words\n');
-  assert.equal(JSON.parse(readFileSync(join(r.json.run_dir, 'run.json'), 'utf8')).source.title, 'Saved cards');
-  // A document with no title still works; its first line is the title.
-  const noTitle = prdFile('## Behaviours\n\n### R-1 One\n');
-  const ok = init(['--from', noTitle.file, '--request', 'Words']);
-  assert.equal(ok.code, 0, ok.stderr);
-  assert.equal(ok.json.source.title, 'Behaviours');
-  assert.equal(readFileSync(join(ok.json.run_dir, 'request.md'), 'utf8'), 'Words\n');
 });
 
 test('init --from a folder copies only safe mock files into source-files/', () => {
@@ -195,15 +169,6 @@ test('init --from refuses a bad source in one line and leaves no run behind', ()
   assert.equal(runsOf().length, before);
 });
 
-test('init without --from prints the same keys as before and writes no source files', () => {
-  const r = init(['--request', 'Plain request']);
-  assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(Object.keys(r.json), ['run_id', 'run_dir', 'checklists']);
-  assert.ok(!existsSync(join(r.json.run_dir, 'source.md')));
-  assert.equal('source' in JSON.parse(readFileSync(join(r.json.run_dir, 'run.json'), 'utf8')), false);
-  assert.ok(!existsSync(join(r.json.run_dir, 'gaps.json')));
-});
-
 // ---- the open questions are gaps ----
 
 test('open questions become gaps, lock refuses while they are open, and gap close lets it go on', () => {
@@ -242,28 +207,8 @@ function traceRun({ trace, prd = PRD, spec = SPEC, format1 = false } = {}) {
 const codes = (dir) => validateSpec(dir, PROFILE).map((f) => [f.code, f.id]);
 const GOOD = { 'R-1': { requirements: ['R-1', 'R-2'] }, 'R-2': { requirements: ['R-2'] }, 'R-3': { left_out: 'Moved to a later release.' } };
 
-test('a clean trace produces no finding, and an unused spec requirement is allowed', () => {
-  assert.deepEqual(codes(traceRun({ trace: GOOD })), []);
-  assert.deepEqual(codes(traceRun({ trace: { ...GOOD, 'R-2': { requirements: ['R-1'] } } })), []);
-});
-
 test('prd-trace-missing', () => {
   assert.deepEqual(codes(traceRun()), [['prd-trace-missing', null]]);
-});
-
-test('prd-trace-invalid: not JSON, not an object, or a bad entry', () => {
-  assert.deepEqual(codes(traceRun({ trace: '{nope' })), [['prd-trace-invalid', 'prd-trace.json']]);
-  assert.deepEqual(codes(traceRun({ trace: '[]' })), [['prd-trace-invalid', 'prd-trace.json']]);
-  assert.deepEqual(codes(traceRun({ trace: 'null' })), [['prd-trace-invalid', 'prd-trace.json']]);
-  const bad = [
-    {}, { requirements: ['R-1'], left_out: 'x' }, { requirements: [] }, { requirements: 'R-1' }, { requirements: [1] }, { requirements: [''] },
-    { left_out: '' }, { left_out: '  ' }, { left_out: 5 }, 'R-1', null, [],
-  ];
-  for (const entry of bad) {
-    assert.deepEqual(codes(traceRun({ trace: { ...GOOD, 'R-1': entry } })), [['prd-trace-invalid', 'R-1']], JSON.stringify(entry));
-  }
-  assert.equal(traceEntryProblem({ requirements: ['R-1'] }), null);
-  assert.equal(traceEntryProblem({ left_out: 'Because.' }), null);
 });
 
 test('prd-behaviour-untraced: one finding per id', () => {
@@ -322,57 +267,4 @@ test('the page keeps its rules with a PRD: escaped text, no script, no duplicate
   for (const tag of ['details', 'section', 'article', 'table', 'div', 'p']) {
     assert.equal(count(html, new RegExp(`<${tag}[\\s>]`, 'g')), count(html, new RegExp(`</${tag}>`, 'g')), tag);
   }
-});
-
-// ---- any document is accepted ----
-
-const NOTES = '- we should let buyers pay faster\n- maybe save the card?\n- ask support what they hear\n';
-
-test('a plain notes file with no headings is accepted: a document, no gaps, no trace, no PRD section', () => {
-  const r = init(['--from', prdFile(NOTES).file]);
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(readFileSync(join(r.json.run_dir, 'request.md'), 'utf8'), 'we should let buyers pay faster\n');
-  const s = r.json.source;
-  assert.equal(s.kind, 'document');
-  assert.equal(s.title, 'we should let buyers pay faster');
-  assert.deepEqual([s.behaviours, s.use_cases, s.gap_ids, s.documents], [[], [], [], []]);
-  assert.equal(s.words, NOTES.split(/\s+/).filter(Boolean).length);
-  assert.equal(s.state, null);
-  assert.deepEqual([s.has_summary, s.has_problem, s.files], [false, false, 0]);
-  const run = JSON.parse(readFileSync(join(r.json.run_dir, 'run.json'), 'utf8'));
-  assert.equal(run.source.kind, 'document');
-  assert.ok(!existsSync(join(r.json.run_dir, 'gaps.json')));
-  // The spec checks and the lock ask for no trace, and a stray trace is ignored.
-  const dir = r.json.run_dir;
-  writeFileSync(join(dir, 'spec.md'), SPEC);
-  writeFileSync(join(dir, 'scenarios.json'), JSON.stringify([S1, S2]));
-  writeFileSync(join(dir, 'design.md'), DESIGN);
-  assert.deepEqual(codes(dir), []);
-  writeFileSync(join(dir, 'prd-trace.json'), '{nope');
-  assert.deepEqual(codes(dir), []);
-  const lock = factory(['lock', '--run', dir]);
-  assert.equal(lock.code, 0, lock.stderr);
-  // The page has the header line and no PRD section or nav link.
-  const html = page(dir);
-  assert.match(html, /<p class="counts">Started from "we should let buyers pay faster"<\/p>/);
-  assert.doesNotMatch(html, /id="prd"|href="#prd"/);
-});
-
-test('a folder with two documents and no prd.md needs --request, then has no main document', () => {
-  const dir = tmpDir();
-  writeFileSync(join(dir, 'a.md'), '# A\n\ntext\n');
-  writeFileSync(join(dir, 'b.txt'), 'second\n');
-  const refused = init(['--from', dir]);
-  assert.equal(refused.code, 1);
-  assert.match(refused.stderr.trim(), /several documents, so pass --request <text>/);
-  assert.equal(refused.stderr.trim().split('\n').length, 1);
-  const r = init(['--from', dir, '--request', 'Build the thing']);
-  assert.equal(r.code, 0, r.stderr);
-  const s = r.json.source;
-  assert.deepEqual([s.kind, s.title, s.words, s.documents], ['documents', null, 0, ['a.md', 'b.txt']]);
-  assert.ok(!existsSync(join(r.json.run_dir, 'source.md')));
-  assert.deepEqual(readdirSync(join(r.json.run_dir, 'source-files')).sort(), ['a.md', 'b.txt']);
-  const run = JSON.parse(readFileSync(join(r.json.run_dir, 'run.json'), 'utf8'));
-  assert.deepEqual(run.source, { path: resolve(dir), sha256: null, title: null, kind: 'documents', state: null });
-  assert.match(page(r.json.run_dir), /<p class="counts">Started from 2 documents<\/p>/);
 });

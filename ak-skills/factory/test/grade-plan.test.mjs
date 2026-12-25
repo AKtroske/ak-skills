@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { factory } from './helpers.mjs';
+import { BASE_PROFILE, factory, startedRun, tmpRepo } from './helpers.mjs';
+import { buildPlannerPacket } from '../lib/packet.mjs';
 import { gradePlan } from '../tools/grade-plan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -145,6 +146,40 @@ test('no scaffold refers to the plugin or to a path outside its directory', () =
       assert.ok(!/(^|[\s'"])\/(?!dev\/null)/.test(line.replace(/^#.*/, '')), `${name} names an absolute path: ${line}`);
     }
   }
+});
+
+test('the gap cases carry the plugin\'s own checklist, byte for byte', () => {
+  for (const [name, list] of [['gap-checks', 'checks'], ['gap-experience', 'experience'], ['gap-technical', 'technical']]) {
+    const s = scaffold(name);
+    try {
+      assert.equal(s.r.status, 0, s.r.stderr);
+      assert.equal(readFileSync(join(s.work, 'checklists', `${list}.md`), 'utf8'), readFileSync(join(PLUGIN, 'factory', 'checklists', `${list}.md`), 'utf8'), name);
+    } finally { s.done(); }
+  }
+});
+
+const RECONCILE_CASES = ['reconcile-merges', 'reconcile-none', 'reconcile-leaves-old-files'];
+
+const rulesOf = (packet) => /^## Rules\n([\s\S]*?)^## /m.exec(packet)?.[1];
+
+// Runs `body` on a scaffolded case and removes what it wrote.
+function onCase(name, body) {
+  const s = scaffold(name);
+  try {
+    assert.equal(s.r.status, 0, s.r.stderr);
+    body((rel) => readFileSync(join(s.work, rel), 'utf8'), s.work);
+  } finally { s.done(); }
+}
+
+test('the reconcile cases carry the rules the CLI writes today', () => {
+  // The same limit and the same lack of context as the scaffolds' profile.
+  const repo = tmpRepo({}, { ...BASE_PROFILE, limits: { ...BASE_PROFILE.limits, files_per_task: 8 }, context: null });
+  try {
+    const { runDir } = startedRun(repo);
+    const today = rulesOf(readFileSync(buildPlannerPacket(runDir, 'reconcile'), 'utf8'));
+    assert.ok(today?.includes('role: "reconcile"'));
+    for (const name of RECONCILE_CASES) onCase(name, (read) => assert.equal(rulesOf(read('run/planner-reconcile.md')), today, name));
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
 test('the run-never-asks scaffold leaves a locked run the real CLI accepts and starts', () => {

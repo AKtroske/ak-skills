@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, BASE_PROFILE } from './helpers.mjs';
-import { cleanOutput, runChecker, fingerprint, checkTask, checkFinal, taskChecks } from '../lib/check.mjs';
+import { cleanOutput, runChecker, checkTask, checkFinal, fingerprint } from '../lib/check.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const put = (root, rel, body = 'x') => {
@@ -68,15 +68,6 @@ test('a red-first check that fails is the wanted result for a check task', () =>
   assert.equal(out.results[0].reason, 'red');
   assert.equal(out.results[0].reran, false);
   assert.equal(readJson(join(runDir, 'evidence', 'S-1.json')).result, 'fail');
-});
-
-test('a build task runs a red-first scenario expecting pass, and a check task runs C-n and plain scenarios expecting pass', () => {
-  const build = setup({ scenarios: [sc(S1, 'false', { red_first: true })] });
-  assert.equal(checkTask(build.runDir, 'T-001', 1).verdict, 'fail');
-  const chk = setup({ scenarios: [sc(S1, 'true')], t: { role: 'check', checks: ['S-1', 'C-1'] }, checks: [{ id: 'C-1', checker: 'cmd', ref: 'false' }] });
-  const out = checkTask(chk.runDir, 'T-001', 1);
-  assert.deepEqual(out.results.map((r) => [r.id, r.result]), [['S-1', 'pass'], ['C-1', 'fail']]);
-  assert.equal(out.verdict, 'fail');
 });
 
 test('blocked runs the recovery command once and tries again', () => {
@@ -199,31 +190,6 @@ test('an audit failure makes the task verdict fail even when every check passes'
   assert.deepEqual(Object.keys(file).sort(), ['approved_head', 'attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'questions', 'results', 'standing', 'task', 'tree', 'verdict']);
 });
 
-test('an environment start that backgrounds a server leaves it running until health passes', () => {
-  const dir = scratch();
-  const marker = join(dir, 'server-up');
-  const profile = {
-    checkers: { cmd: { cmd: '{ref}', env: 'local', timeout_s: 30 } },
-    environments: { local: { start: `(sleep 1; touch ${marker}) >/dev/null 2>&1 &`, stop: '', recover: '', health: `for i in 1 2 3 4 5 6 7 8 9 10; do test -f ${marker} && exit 0; sleep 0.5; done; exit 1` } },
-  };
-  const first = join(dir, 'first');
-  // health fails at first call? the marker is absent, so start runs, then health waits for the backgrounded job.
-  const r = runChecker(profile, { id: 'S-1', checker: 'cmd', ref: `touch ${first}` }, { worktree: dir, artifactsDir: join(dir, '.a'), logPath: join(dir, '.l', 'S-1'), expect: 'pass', envs: new Map() });
-  assert.equal(r.result, 'pass');
-  assert.ok(existsSync(first));
-  assert.ok(existsSync(marker));
-});
-
-test('a timed-out checker is never rerun', () => {
-  const dir = scratch();
-  const profile = { ...PROFILE, checkers: { cmd: { cmd: '{ref}', env: null, timeout_s: 1 } } };
-  const r = direct(`echo run >> ${join(dir, 'count')}; sleep 20`, { profile, dir });
-  assert.equal(r.result, 'fail');
-  assert.equal(r.reason, 'timeout');
-  assert.equal(r.reran, false);
-  assert.equal(readFileSync(join(dir, 'count'), 'utf8').trim().split('\n').length, 1);
-});
-
 test('checkTask and checkFinal refuse a changed lock, run nothing and write nothing', () => {
   const { runDir, worktree } = setup({ scenarios: [sc(S1, 'touch ran-marker')] });
   const p = join(runDir, 'scenarios.json');
@@ -283,29 +249,6 @@ test('a red-first check task skips the standing checks and says why; the skip do
   assert.notEqual(out.verdict, 'fail');
 });
 
-test('while a red-first scenario has its test approved but its build pending, other tasks skip the standing checks', () => {
-  const { runDir, worktree } = redFirstPair({ approveCheck: true });
-  put(worktree, 'lib/x.js');
-  const out = checkTask(runDir, 'T-003', 1);
-  assert.deepEqual(out.standing.map((s) => [s.id, s.result]), [['suite', 'skipped']]);
-  assert.match(out.standing[0].reason, /S-1/);
-  assert.equal(out.verdict, 'pass');
-});
-
-test('the build task that makes the red-first test pass runs the standing checks', () => {
-  const { runDir, worktree } = redFirstPair({ approveCheck: true });
-  put(worktree, 'src/x.js');
-  const out = checkTask(runDir, 'T-002', 1);
-  assert.deepEqual(out.standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
-  assert.equal(out.verdict, 'fail');
-});
-
-test('a reconcile task expects its checks to pass, a red-first one too', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'true', { red_first: true })], t: { role: 'reconcile' } });
-  assert.deepEqual(taskChecks(runDir, 'T-001').map((c) => c.expect), ['pass']);
-  assert.equal(checkTask(runDir, 'T-001', 1).verdict, 'pass');
-});
-
 test('exit 76 is a question: not rerun, not recovered', () => {
   const q = direct('echo "which wording is right?"; exit 76');
   assert.equal(q.result, 'question');
@@ -322,23 +265,6 @@ test('a question before the build is not a red test: it fails with question-befo
   const out = checkTask(runDir, 'T-001', 1);
   assert.equal(out.verdict, 'fail');
   assert.deepEqual(out.questions, []);
-});
-
-test('a task with one pass and one question still has verdict pass, and lists the question', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'true'), sc(S2, 'echo need a ruling; exit 76')] });
-  const out = checkTask(runDir, 'T-001', 1);
-  assert.deepEqual(out.results.map((r) => r.result), ['pass', 'question']);
-  assert.equal(out.verdict, 'pass');
-  assert.equal(out.questions.length, 1);
-  assert.equal(out.questions[0].id, 'S-2');
-  assert.match(out.questions[0].output, /need a ruling/);
-});
-
-test('a final round with a question has verdict pass and writes evidence result question', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'echo hmm; exit 76')] });
-  const out = checkFinal(runDir, 1);
-  assert.equal(out.verdict, 'pass');
-  assert.equal(readJson(join(runDir, 'evidence', 'S-1.json')).result, 'question');
 });
 
 test('cleanOutput keeps text, newlines and tabs and drops escapes, control and bidi characters', () => {

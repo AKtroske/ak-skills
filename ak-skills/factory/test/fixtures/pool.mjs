@@ -1,4 +1,4 @@
-import { base, lenientProfile, profile, scenario, designFor, buildTask, checkTask, writeTasks, put, report, approve } from './common.mjs';
+import { base, profile, scenario, designFor, buildTask, checkTask, writeTasks, put, report, approve } from './common.mjs';
 
 // Two independent chains for a pool of tasks written at the same time: T-001 and T-002 write a
 // check each (under test/a/ and test/b/), then T-003 builds a.txt behind T-001 and T-004 builds
@@ -29,21 +29,19 @@ export function doTask({ task, attempt, worktree, runDir }, over = {}) {
   report(runDir, task, attempt, { changed: [OUT[task]], ...over });
 }
 
-export function poolFixture({ atOnce = 2, lenient = false, extra = false, worker = null, reviewer = null, usage = null } = {}) {
-  const limits = { ...(lenient ? lenientProfile() : profile()).limits, tasks_at_once: atOnce };
-  const fixture = {
+export function poolFixture({ extra = false, worker = null } = {}) {
+  const limits = { ...profile().limits, tasks_at_once: 2 };
+  return {
     files: base.files,
-    profile: lenient ? lenientProfile({ limits }) : profile({ limits }),
+    profile: profile({ limits }),
     spec: base.spec,
     design: designFor(extra ? 'S-1, S-2, S-3' : 'S-1, S-2', 'a.txt, b.txt, c.txt, test/'),
     scenarios: scenarios(extra),
     agents: {
       planner: ({ runDir, mode }) => { if (mode === 'tasks') writeTasks(runDir, plan(extra), []); },
       worker: (ctx) => { if (!worker?.(ctx)) doTask(ctx); },
-      reviewer: reviewer ?? approve,
+      reviewer: approve,
       decider: () => { throw new Error('the decider is not expected in a pool fixture'); },
     },
   };
-  if (usage) fixture.usage = usage;
-  return fixture;
 }
