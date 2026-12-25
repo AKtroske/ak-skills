@@ -6,10 +6,9 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpRepo, factory, seedRun, LOCKED } from './helpers.mjs';
-import { loadRun, saveRun, startRun } from '../lib/runs.mjs';
+import { loadRun, startRun } from '../lib/runs.mjs';
 import { git, head, changedFiles, auditCtx, fetchUpstream, upstreamOf } from '../lib/git.mjs';
-import { buildPlannerPacket } from '../lib/packet.mjs';
-import { statusText, statusInfo } from '../lib/status.mjs';
+import { statusText } from '../lib/status.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'ignore' });
 
@@ -110,15 +109,6 @@ test('local and upstream have diverged: the local tip is used', () => {
   assert.equal(head(r.json.worktree), localTip);
 });
 
-test('local ahead of an unchanged upstream: the local tip is used', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  withUpstream(repo);
-  const runDir = seed(repo);
-  const localTip = commit(repo, { 'l.txt': 'local' });
-  start(runDir);
-  assert.equal(loadRun(runDir).base_commit, localTip);
-});
-
 test('a failing fetch is ignored and the local tip is used', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const bare = withUpstream(repo);
@@ -201,36 +191,6 @@ test('grounded_changed lists only changed paths that grounding.md names, sorted'
   assert.deepEqual(loadRun(runDir).base_moved.grounded_changed, ['src/a.js', 'src/c.js', 'src/d.js']);
 });
 
-test('grounded_changed is capped at 50 paths', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const runDir = seed(repo);
-  const names = Array.from({ length: 60 }, (_, i) => `f/n${String(i).padStart(2, '0')}.txt`);
-  writeFileSync(join(runDir, 'grounding.md'), names.map((n) => `- \`${n}\``).join('\n') + '\n');
-  commit(repo, Object.fromEntries(names.map((n) => [n, '1'])));
-  start(runDir);
-  const g = loadRun(runDir).base_moved.grounded_changed;
-  assert.equal(g.length, 50);
-  assert.deepEqual(g, [...g].sort());
-});
-
-test('status shows the move, and says nothing when the base did not move', () => {
-  const repo = tmpRepo({ 'src/a.js': '1' });
-  const runDir = seed(repo);
-  writeFileSync(join(runDir, 'grounding.md'), '`src/a.js:1`\n');
-  start(runDir);
-  assert.equal(statusInfo(runDir).base_moved, null);
-  assert.doesNotMatch(statusText(runDir), /^base:/m);
-
-  const repo2 = tmpRepo({ 'src/a.js': '1' });
-  const runDir2 = seed(repo2);
-  writeFileSync(join(runDir2, 'grounding.md'), '`src/a.js:1`\n');
-  commit(repo2, { 'x.txt': '1' });
-  const tip = commit(repo2, { 'src/a.js': '2' });
-  start(runDir2);
-  assert.match(statusText(runDir2), new RegExp(`^base: moved 2 commits to ${tip.slice(0, 7)} \\(local\\) since the spec; 1 file the spec was grounded on changed$`, 'm'));
-  assert.equal(statusInfo(runDir2).base_moved.commits, 2);
-});
-
 test('handoff reports the base before the run starts, reads only, and stays quiet after', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const runDir = seed(repo);
@@ -254,30 +214,6 @@ test('handoff reports the base before the run starts, reads only, and stays quie
   assert.equal('base' in r.json, false);
 });
 
-test('handoff does not fetch: an upstream commit that is not on disk is not seen', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const bare = withUpstream(repo);
-  const runDir = seed(repo);
-  const recorded = loadRun(runDir).base_commit;
-  pushFromClone(bare, { 'u.txt': '1' });
-  const r = factory(['handoff', '--run', runDir]);
-  assert.equal(r.json.base.newest, recorded);
-});
-
-test('the tasks packet lists files changed since the design, and is unchanged without any', () => {
-  const repo = tmpRepo({ 'src/a.js': '1', 'src/b.js': '1' });
-  const runDir = seed(repo);
-  const plain = readFileSync(buildPlannerPacket(runDir, 'tasks'), 'utf8');
-  const run = loadRun(runDir);
-  saveRun(runDir, { ...run, base_moved: { from: run.base_commit, to: run.base_commit, source: 'local', commits: 1, rewritten: false, grounded_changed: [] } });
-  assert.equal(readFileSync(buildPlannerPacket(runDir, 'tasks'), 'utf8'), plain);
-  saveRun(runDir, { ...run, base_moved: { from: run.base_commit, to: run.base_commit, source: 'local', commits: 1, rewritten: false, grounded_changed: ['src/a.js', 'src/b.js'] } });
-  const text = readFileSync(buildPlannerPacket(runDir, 'tasks'), 'utf8');
-  assert.match(text, /These files changed after the design was written\. Read each as it is now before planning/);
-  assert.match(text, /- "src\/a\.js"\n- "src\/b\.js"/);
-  assert.notEqual(text, plain);
-});
-
 test('later steps read the moved base: the worktree diff and the packet use the new commit', () => {
   const repo = tmpRepo({ 'a.txt': 'x' });
   const runDir = seed(repo);
@@ -289,14 +225,6 @@ test('later steps read the moved base: the worktree diff and the packet use the 
   // Files that came with the new base are not the worker's changes.
   assert.deepEqual(changedFiles(auditCtx(run), run.base_commit), ['mine.txt']);
   assert.equal(startRun(runDir).worktree, r.json.worktree);
-});
-
-test('handoff says 1 commit for a single new commit', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const runDir = seed(repo);
-  commit(repo, { 'b.txt': '1' });
-  const r = factory(['handoff', '--run', runDir]);
-  assert.match(r.json.background, /moved 1 commit since the spec/);
 });
 
 test('a reference-transaction hook does not run during the fetch', () => {

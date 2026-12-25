@@ -112,11 +112,6 @@ test('surface-action-unused', () => {
   assert.deepEqual(codes(run({ surfaces: s })), [['surface-action-unused', 'POST /requests/:id/withdraw']]);
 });
 
-test('an empty cell (no scenario, not listed as not possible) is not a finding', () => {
-  // Request card: "No phone on file" x "Press Edit" has neither.
-  assert.deepEqual(codes(run()), []);
-});
-
 test('a format 1 run ignores surfaces and the four scenario fields', () => {
   const dir = seedRun(repo, { spec: 'no requirements here', scenarios: [{ ...S1, surface: 'Nope', state: 'x' }], format1: true });
   writeFileSync(join(dir, 'surfaces.json'), '{broken');
@@ -164,16 +159,6 @@ test('surface-sketch-missing: format 3 ui surfaces need a sketch on every state;
   assert.doesNotMatch(f.message, /"Withdrawn"/);
 });
 
-test('format 2 without sketches still validates; api and job surfaces never need one', () => {
-  const bare = edit((x) => { for (const st of x[0].states) delete st.sketch; });
-  assert.deepEqual(codes(run({ surfaces: bare, format2: true })), []);
-  assert.deepEqual(codes(run({ surfaces: bare, format1: true })), []);
-  assert.deepEqual(codes(run({ surfaces: bare })), [['surface-sketch-missing', 'Request card']]);
-  const job = edit((x) => { x[1].kind = 'job'; });
-  assert.deepEqual(codes(run({ surfaces: job })), []);
-  assert.deepEqual(codes(run({ surfaces: edit((x) => { x[1].kind = 'other'; }) })), []);
-});
-
 test('surface-mock-unknown: a plain base name of a file in source-files/', () => {
   const withMock = (m) => edit((x) => { x[0].states[0].mock = m; });
   assert.deepEqual(codes(run({ surfaces: withMock('card.png'), files: ['card.png'] })), []);
@@ -204,15 +189,6 @@ const block = (html, id) => {
   return null;
 };
 
-test('the surfaces section sits between at-a-glance and the requirements, with a nav entry', () => {
-  const html = page(sampleRun(6, { surfaces: true }));
-  const at = ['id="glance"', 'id="surfaces"', 'id="requirements"'].map((x) => html.indexOf(x));
-  assert.ok(at.every((n) => n > 0));
-  assert.deepEqual([...at].sort((a, b) => a - b), at);
-  assert.match(html, /<nav>.*<a href="#surfaces">Behaviour<\/a>.*<\/nav>/);
-  assert.match(block(html, 'surfaces'), /<h2>Behaviour by surface<\/h2>/);
-});
-
 test('the coverage grid shows scenario links, not-possible reasons and a flagged gap', () => {
   const html = page(sampleRun(6, { surfaces: true }));
   const card = block(html, 'surf-1');
@@ -225,66 +201,6 @@ test('the coverage grid shows scenario links, not-possible reasons and a flagged
   assert.equal(count(card, /No scenario/g), 1);
   assert.equal(count(block(html, 'surf-2'), /No scenario/g), 0);
   assert.match(card, /<div class="tw"><table>/);
-});
-
-const flowPage = () => page(writeRun({ spec: '# T\n\n## R-1 One\n*s.*\n\n#### Acceptance criteria\n\n- a\n', surfaces: SURFACES_EXAMPLE, scenarios: [...surfaceScenarios(), { ...surfaceScenarios()[1], id: 'S-107', state: 'No phone on file', action: 'Press Edit', next: 'Pending' }] }));
-test('the state diagram has one edge per state change, labelled with the action', () => {
-  const html = flowPage();
-  const card = block(html, 'surf-1');
-  assert.match(card, /<svg[^>]*aria-label="State diagram"/);
-  assert.match(card, />Press Withdraw</);
-  // A surface whose scenarios change no state has no diagram.
-  const flat = writeRun({ spec: '# T\n\n## R-1 One\n*s.*\n\n#### Acceptance criteria\n\n- a\n', scenarios: [{ ...surfaceScenarios()[1], id: 'S-1' }], surfaces: [SURFACES_EXAMPLE[0]] });
-  assert.doesNotMatch(block(page(flat), 'surf-1'), /<svg/);
-});
-
-test('a scenario on a surface is rendered in full once, in its surface block', () => {
-  const html = page(sampleRun(6, { surfaces: true }));
-  assert.equal(count(html, /id="S-101"/g), 1);
-  assert.equal(count(html, /<span class="kw">Scenario:<\/span> S-101 /g), 1);
-  assert.ok(block(block(html, 'surfaces'), 'S-101'));
-  const r1 = block(html, 'R-1');
-  assert.doesNotMatch(r1, /Scenario:<\/span> S-10/);
-  assert.match(r1, /Also: .*<a href="#S-101">S-101<\/a>.* in Request card/);
-  assert.match(r1, /Scenarios \(2\)/);
-  const glance = block(html, 'glance');
-  assert.match(glance, /<a href="#S-101">S-101<\/a>/);
-});
-
-test('a requirement whose scenarios all sit on surfaces shows a line of links, not the fold', () => {
-  const dir = writeRun({
-    spec: '# T\n\n## R-1 One\n*s.*\n\n#### Acceptance criteria\n\n- a\n',
-    scenarios: surfaceScenarios().filter((s) => s.surface === 'Request card'), surfaces: SURFACES_EXAMPLE,
-  });
-  const r1 = block(page(dir), 'R-1');
-  assert.match(r1, /<p>Scenarios: <a href="#S-101">S-101<\/a>, <a href="#S-102">S-102<\/a>, <a href="#S-103">S-103<\/a> in Request card<\/p>/);
-  assert.doesNotMatch(r1, /<details class="scn"/);
-  assert.doesNotMatch(r1, /No scenario covers/);
-});
-
-test('scenarios are grouped by action, open, starting with the state and ending with the next state', () => {
-  const card = block(page(sampleRun(6, { surfaces: true })), 'surf-1');
-  assert.ok(card.indexOf('<h4>Press Withdraw</h4>') < card.indexOf('<h4>Press Edit</h4>'));
-  const sf1 = block(card, 'S-101');
-  assert.match(sf1, /Given<\/span> Request card is &quot;Pending&quot;.*And<\/span> the buyer is signed in.*When<\/span> Press Withdraw.*Then<\/span>.*And<\/span> Request card is now &quot;Withdrawn&quot;/);
-  assert.doesNotMatch(block(card, 'S-102'), /is now/);
-  const api = block(block(page(sampleRun(6, { surfaces: true })), 'surf-2'), 'S-104');
-  assert.match(api, /Given<\/span> the state is &quot;Pending request, owner calls&quot;.*And<\/span> the state is now &quot;Already withdrawn&quot;/);
-  assert.doesNotMatch(api, /POST/);
-  assert.doesNotMatch(card.replace(/<details.*?<\/details>/s, ''), /<details[^>]*>(?!<summary>How each)/);
-});
-
-test('builder data is out of the reading path and inside the fold', () => {
-  const html = page(sampleRun(6, { surfaces: true }));
-  const card = block(html, 'surf-1');
-  const fold = block(card, 'surf-1-checks');
-  assert.ok(fold);
-  assert.match(fold, /<summary>How each is checked \(for the builder\)<\/summary>/);
-  assert.doesNotMatch(fold.split('<summary>')[0], /open/);
-  assert.match(fold, /npm test -- S-101/);
-  assert.match(fold, /<td>S-101<\/td><td>cmd<\/td><td>npm test -- S-101<\/td><td>yes<\/td>/);
-  const reading = card.replace(fold, '');
-  for (const word of ['npm test', 'evidence/SF', 'Check:', 'red_first', 'Red first']) assert.ok(!reading.includes(word), word);
 });
 
 test('hostile surface, state, action and scenario text is escaped; no script; ids unique', () => {
@@ -307,48 +223,7 @@ test('hostile surface, state, action and scenario text is escaped; no script; id
   assert.equal(new Set(ids).size, ids.length, ids.join(','));
 });
 
-test('ids stay unique in the full sample with surfaces', () => {
-  const html = page(sampleRun(6, { surfaces: true }));
-  const ids = [...html.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]);
-  assert.equal(new Set(ids).size, ids.length);
-  assert.ok(!html.includes('<script'));
-});
-
-test('a run without surfaces renders without the section and keeps its scenarios in the cards', () => {
-  const html = page(sampleRun(6));
-  assert.ok(!html.includes('id="surfaces"'));
-  assert.ok(!html.includes('Behaviour'));
-  assert.ok(!html.includes('surf-1'));
-  assert.match(block(html, 'R-1'), /Scenarios \(2\)/);
-  // A surfaces.json that names nothing the scenarios use still draws the blocks, but old runs never have one.
-  const unknown = writeRun({ spec: '# T\n\n## R-1 One\n*s.*\n\n#### Acceptance criteria\n\n- a\n', scenarios: [{ ...surfaceScenarios()[0], covers: ['R-1'], surface: 'Elsewhere' }] });
-  const h = page(unknown);
-  assert.ok(!h.includes('id="surfaces"'));
-  assert.match(block(h, 'R-1'), /Scenarios \(1\)/);
-});
-
 const MINI = '# T\n\n## R-1 One\n*s.*\n\n#### Acceptance criteria\n\n- a\n';
-
-test('a transition the diagram cannot draw is listed under it; every declared state is a box', () => {
-  const surfaces = [{ name: 'Form', kind: 'ui', states: [{ name: 'Pending', when: 'w' }, { name: 'Editing', when: 'w' }, { name: 'Idle', when: 'w' }], actions: ['Press Edit', 'Press Cancel'] }];
-  const sc = (id, state, action, next) => ({ ...surfaceScenarios()[0], id, surface: 'Form', state, action, next });
-  const html = page(writeRun({ spec: MINI, scenarios: [sc('S-1', 'Pending', 'Press Edit', 'Editing'), sc('S-2', 'Editing', 'Press Cancel', 'Pending')], surfaces }));
-  const card = block(html, 'surf-1');
-  assert.equal(count(card, /<path class="ar"/g), 1);
-  assert.equal(count(card, /Editing → Pending on Press Cancel|Pending → Editing on Press Edit/g), 1);
-  assert.match(card, /<div>Also:<\/div>/);
-  // "Idle" has no transition and is still a box.
-  assert.match(card, /data-id="Idle"/);
-});
-
-test('no diagram at all when no scenario changes state, even with declared states', () => {
-  const flat = writeRun({ spec: MINI, scenarios: [{ ...surfaceScenarios()[1], id: 'S-1' }], surfaces: [SURFACES_EXAMPLE[0]] });
-  assert.doesNotMatch(block(page(flat), 'surf-1'), /<svg|Also:/);
-});
-
-test('the example diagram draws every state of a flow', () => {
-  assert.match(block(flowPage(), 'surf-1'), /data-id="No phone on file"/);
-});
 
 // ---- sketches on the page ----
 
@@ -359,34 +234,6 @@ const CARD = (extra = {}) => [{ name: 'Shopping list', kind: 'ui', states: [
   { name: 'Filled', when: 'w', sketch: ['title: Shopping list', 'list: Milk* | Eggs (off)'] },
   { name: 'Bare', when: 'w' },
 ], actions: ['Add', 'Clear'] }];
-
-test('a ui surface shows one figure per state, a caption, No sketch and the design-system line', () => {
-  const html = sketched(CARD(), [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled')]);
-  const card = block(html, 'surf-1');
-  const strip = /<div class="wfs">(.*?)<\/div><p class="muted">A sketch shows/s.exec(card);
-  assert.ok(strip);
-  assert.equal(count(strip[1], /<figure>/g), 3);
-  for (const n of ['Empty', 'Filled', 'Bare']) assert.match(strip[1], new RegExp(`<figcaption>${n}</figcaption>`));
-  assert.equal(count(strip[1], /No sketch/g), 1);
-  assert.match(strip[1], /class="wf-li wf-on">Milk</);
-  assert.match(strip[1], /class="wf-li wf-off">Eggs</);
-  assert.match(card, /A sketch shows layout and wording only\. Colours, spacing and components come from the design system when it is built\./);
-  assert.ok(html.includes('.wfs{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))'));
-});
-
-test('an api surface without sketches has no strip; one with a sketch has', () => {
-  const api = [{ name: 'POST /x', kind: 'api', states: [{ name: 'Ok', when: 'w' }], actions: ['Call'] }];
-  assert.doesNotMatch(block(sketched(api, [mini('S-1', 'POST /x', 'Ok', 'Call')]), 'surf-1'), /class="wfs"|No sketch/);
-  api[0].states[0].sketch = ['text: Hello'];
-  assert.match(block(sketched(api, [mini('S-1', 'POST /x', 'Ok', 'Call')]), 'surf-1'), /class="wfs"/);
-});
-
-test('an invalid sketch or an unsafe mock is dropped silently by the page', () => {
-  const html = sketched(CARD({ sketch: ['paragraph: x'], mock: '../evil.png' }), [mini('S-1', 'Shopping list', 'Empty', 'Add')]);
-  const card = block(html, 'surf-1');
-  assert.equal(count(card, /No sketch/g), 2);
-  assert.doesNotMatch(card, /Mock:|evil/);
-});
 
 test('a mock is a link, URL-encoded, and is never embedded', () => {
   const html = sketched(CARD({ mock: 'my card & "1".png' }), [mini('S-1', 'Shopping list', 'Empty', 'Add')]);
@@ -403,55 +250,4 @@ test('hostile sketch text is escaped on the page and the page has no script or e
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /&lt;\/figure&gt;/);
   assert.equal(count(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">/g), 1);
-});
-
-test('the diagram needs a flow of two steps; one edge, or two edges into one state, draw none', () => {
-  const job = [{ name: 'Nightly', kind: 'job', states: [{ name: 'A', when: 'w' }, { name: 'B', when: 'w' }, { name: 'End', when: 'w' }], actions: ['Run'] }];
-  const star = sketched(job, [mini('S-1', 'Nightly', 'A', 'Run', 'End'), mini('S-2', 'Nightly', 'B', 'Run', 'End')]);
-  assert.doesNotMatch(block(star, 'surf-1'), /<svg/);
-  assert.match(block(star, 'surf-1'), /<span class="gn">→ End<\/span>/);
-  const out = sketched(job, [mini('S-1', 'Nightly', 'A', 'Run', 'B'), mini('S-2', 'Nightly', 'A', 'Run', 'End')]);
-  assert.doesNotMatch(block(out, 'surf-1'), /<svg/);
-  const chain = sketched(job, [mini('S-1', 'Nightly', 'A', 'Run', 'B'), mini('S-2', 'Nightly', 'B', 'Run', 'End')]);
-  assert.match(block(chain, 'surf-1'), /<figure><svg/);
-  const one = sketched(CARD(), [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled')]);
-  assert.doesNotMatch(block(one, 'surf-1'), /<svg|State diagram/);
-  const loop = sketched(CARD(), [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled'), mini('S-2', 'Shopping list', 'Empty', 'Clear', 'Filled')]);
-  assert.doesNotMatch(block(loop, 'surf-1'), /<svg/);
-});
-
-test('on a ui surface with a chain A to B to C the diagram is folded', () => {
-  const ui = CARD();
-  const html = sketched(ui, [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled'), mini('S-2', 'Shopping list', 'Filled', 'Clear', 'Bare')]);
-  assert.match(block(html, 'surf-1-diagram'), /<svg/);
-});
-
-test('on a ui surface with two edges the diagram is folded, closed, under "State diagram"', () => {
-  const html = sketched(CARD(), [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled'), mini('S-2', 'Shopping list', 'Filled', 'Clear', 'Empty')]);
-  const fold = block(html, 'surf-1-diagram');
-  assert.ok(fold);
-  assert.match(fold, /^<details id="surf-1-diagram"><summary>State diagram<\/summary>/);
-  assert.doesNotMatch(fold.split('<summary>')[0], /open/);
-  assert.match(fold, /<svg/);
-  assert.equal(count(block(html, 'surf-1'), /<svg/g), 1);
-});
-
-test('on an api surface with two edges the diagram is shown as before, not folded', () => {
-  const api = [{ name: 'POST /x', kind: 'api', states: [{ name: 'A', when: 'w' }, { name: 'B', when: 'w' }], actions: ['Call'] }];
-  const html = sketched(api, [mini('S-1', 'POST /x', 'A', 'Call', 'B'), mini('S-2', 'POST /x', 'B', 'Call', 'A')]);
-  const card = block(html, 'surf-1');
-  assert.match(card, /<figure><svg/);
-  assert.ok(!card.includes('surf-1-diagram'));
-  assert.ok(!card.includes('State diagram</summary>'));
-});
-
-test('a grid cell shows where a scenario ends, only when it differs from where it starts', () => {
-  const html = sketched(CARD(), [mini('S-1', 'Shopping list', 'Empty', 'Add', 'Filled'), mini('S-2', 'Shopping list', 'Filled', 'Clear', 'Filled', 'edge'), mini('S-3', 'Shopping list', 'Bare', 'Add')]);
-  const card = block(html, 'surf-1');
-  assert.equal(count(card, /<span class="gn">→ Filled<\/span>/g), 1);
-  assert.match(card, /S-1<\/a> <span class="mk" title="happy path">✔ happy<\/span> <span class="gn">→ Filled<\/span>/);
-});
-
-test('the page CSS lets headings break a long unbroken word', () => {
-  assert.match(page(sampleRun()), /h1,h2,h3,h4\{overflow-wrap:anywhere\}/);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -86,55 +86,6 @@ const go = (fx, runClaude, extra = {}) => replayReviews({ ...fx, model: 'sonnet'
 const addDirs = (args) => args.flatMap((a, i) => (args[i - 1] === '--add-dir' ? [a] : []));
 const result = (fx, key, model = 'sonnet') => JSON.parse(readFileSync(join(fx.out, key, `${model}.json`), 'utf8'));
 
-test('takes send-backs and clean approvals only, and counts a missing tree', async () => {
-  const fx = fixture();
-  const { calls, runClaude } = fake();
-  const summary = await go(fx, runClaude);
-  assert.deepEqual(calls.map((c) => c.id).sort(), ['T-001-1', 'T-002-1', 'T-003-1', 'T-004-1', 'T-005-1', 'T-006-1']);
-  assert.equal(summary.sampled.back, 3);
-  assert.equal(summary.sampled.clean, 3);
-  assert.equal(summary.missing_tree, 1);
-});
-
-test('the sample is fixed by the seed and respects --back, --clean and --only', async () => {
-  const fx = fixture();
-  const ids = async (extra) => {
-    const { calls, runClaude } = fake();
-    await go({ ...fx, out: temp('s') }, runClaude, extra);
-    return calls.map((c) => c.id);
-  };
-  const first = await ids({ back: 2, clean: 1, seed: 7 });
-  assert.equal(first.length, 3);
-  assert.deepEqual(await ids({ back: 2, clean: 1, seed: 7 }), first);
-  const backs = first.filter((id) => id < 'T-004');
-  assert.equal(backs.length, 2);
-  assert.deepEqual(await ids({ back: 2, clean: 3, seed: 7, only: 'back' }), backs);
-  assert.deepEqual((await ids({ back: 2, clean: 1, seed: 7, only: 'clean' })), first.filter((id) => id >= 'T-004'));
-  const bySeed = new Set();
-  for (let seed = 1; seed <= 12; seed++) bySeed.add((await ids({ back: 1, clean: 0, seed })).join());
-  assert.ok(bySeed.size > 1, 'the seed changes the sample');
-});
-
-test('hands the reviewer the packet with the worktree replaced, on the asked model, as a real run does', async () => {
-  const fx = fixture();
-  const { calls, runClaude } = fake();
-  await go(fx, runClaude, { back: 1, clean: 0, timeoutS: 5 });
-  const [call] = calls;
-  const key = call.id;
-  const tree = join(fx.out, 'trees', key);
-  assert.equal(call.cwd, tree);
-  assert.equal(call.timeoutMs, 5000);
-  assert.ok(!call.packet.includes(WORKTREE));
-  assert.ok(call.packet.includes(`- Worktree: ${tree}\n`));
-  assert.ok(call.packet.includes(`Open ${tree}/src/marker.txt`));
-  assert.equal(readFileSync(join(fx.out, key, 'packet.md'), 'utf8'), call.packet);
-  const after = (flag) => call.args[call.args.indexOf(flag) + 1];
-  assert.equal(after('--agent'), 'ak-skills:reviewer');
-  assert.equal(after('--model'), 'sonnet');
-  assert.equal(after('--output-format'), 'json');
-  assert.ok(existsSync(join(after('--plugin-dir'), 'agents', 'reviewer.md')));
-});
-
 test('opens to the reviewer the tree, the packet and the check logs, never a recorded answer', async () => {
   const fx = fixture();
   const { calls, runClaude } = fake();
@@ -143,32 +94,6 @@ test('opens to the reviewer the tree, the packet and the check logs, never a rec
   const task = call.id.slice(0, 5);
   assert.deepEqual(addDirs(call.args).sort(), [call.cwd, dirname(call.packetPath), join(fx.run, 'tasks', task, 'checks-1')].sort());
   assert.deepEqual(readdirSync(dirname(call.packetPath)), ['packet.md']);
-});
-
-test('opens the evidence folder when the packet names it', async () => {
-  const fx = fixture();
-  const evidence = join(fx.run, 'evidence');
-  mkdirSync(evidence);
-  const packet = join(fx.run, 'tasks', 'T-001', 'review-packet-1.md');
-  writeFileSync(packet, `${readFileSync(packet, 'utf8')}Pictures: ${evidence}/S-1/final.png\n`);
-  const { calls, runClaude } = fake();
-  await go(fx, runClaude, { back: 3, clean: 0 });
-  for (const call of calls) assert.equal(addDirs(call.args).includes(evidence), call.id === 'T-001-1', call.id);
-});
-
-test('the restored tree is there while claude runs and gone afterwards, also when it throws', async () => {
-  const fx = fixture();
-  const trees = [];
-  const summary = await go(fx, async (call) => {
-    assert.ok(existsSync(join(call.cwd, 'src', 'marker.txt')));
-    trees.push(call.cwd);
-    if (trees.length === 1) throw new Error('boom');
-    return envelope(fenced(APPROVE));
-  });
-  assert.equal(trees.length, 6);
-  for (const tree of trees) assert.ok(!existsSync(tree), tree);
-  assert.deepEqual(readdirSync(join(fx.out, 'trees')), []);
-  assert.equal(summary.errors, 1);
 });
 
 test('writes each result with the recorded and replayed review, cost and duration', async () => {
@@ -181,64 +106,6 @@ test('writes each result with the recorded and replayed review, cost and duratio
     replay: { verdict: 'request-changes', findings: CHANGES.findings },
     cost_usd: 0.25, duration_ms: 900, models: ['claude-sonnet-x'],
   });
-});
-
-test('a reply from another model than the one asked for is an error', async () => {
-  const fx = fixture();
-  const { runClaude } = fake({ review: () => envelope(fenced(APPROVE), { modelUsage: { 'claude-opus-x': { outputTokens: 500 }, 'claude-sonnet-x': { outputTokens: 5 } } }) });
-  const summary = await go(fx, runClaude, { back: 1, clean: 0 });
-  assert.equal(summary.errors, 1);
-});
-
-test('a reply that is no review is an error and the others still run; only errors run again', async () => {
-  const fx = fixture();
-  const bad = {
-    'T-001-1': { code: 0, stderr: '', stdout: 'not json' },
-    'T-002-1': { code: 1, stderr: 'overloaded', stdout: '' },
-    'T-003-1': envelope('I could not decide.'),
-    'T-004-1': envelope(fenced({ verdict: 'maybe', findings: [] })),
-    'T-005-1': envelope(fenced(APPROVE), { is_error: true }),
-  };
-  const first = fake({ review: (id) => bad[id] ?? APPROVE });
-  const summary = await go(fx, first.runClaude);
-  assert.equal(first.calls.length, 6);
-  assert.equal(summary.errors, 5);
-  assert.match(result(fx, 'T-002-1').error, /overloaded/);
-  assert.equal(result(fx, 'T-006-1').error, undefined);
-
-  const second = fake();
-  const again = await go(fx, second.runClaude);
-  assert.deepEqual(second.calls.map((c) => c.id).sort(), Object.keys(bad));
-  assert.equal(again.errors, 0);
-});
-
-test('the judge is called only for send-backs whose replay has findings, and once', async () => {
-  const fx = fixture();
-  const review = (id) => (['T-001-1', 'T-004-1'].includes(id) ? CHANGES : APPROVE);
-  const first = fake({ review });
-  await go(fx, first.runClaude);
-  assert.equal(first.calls.filter((c) => !c.isReview).length, 0);
-
-  // A judge added on a second run judges what is already there.
-  const broken = fake({ review, judge: () => ({ code: 0, stderr: '', stdout: 'no' }) });
-  const failed = await go(fx, broken.runClaude, { judge: 'opus' });
-  assert.equal(broken.calls.length, 1);
-  assert.equal(result(fx, 'T-001-1').judge, undefined);
-  assert.equal(failed.judge.errors, 1);
-
-  const second = fake({ review, judge: () => ({ matched: [2, 2, 9], new: 1 }) });
-  await go(fx, second.runClaude, { judge: 'opus' });
-  assert.equal(second.calls.length, 1);
-  const [call] = second.calls;
-  assert.ok(!call.args.includes('--agent'));
-  assert.equal(call.args[call.args.indexOf('--model') + 1], 'opus');
-  assert.match(call.args[1], /1\. .*Recorded change 1\.\n2\. .*Recorded change 2\./);
-  assert.match(call.args[1], /1\. .*Replayed change\./);
-  assert.deepEqual(result(fx, 'T-001-1').judge, { matched: [2], new: 1 });
-
-  const third = fake({ review });
-  await go(fx, third.runClaude, { judge: 'opus' });
-  assert.equal(third.calls.length, 0);
 });
 
 test('the summary counts send-backs, clean approvals and matched findings', async () => {

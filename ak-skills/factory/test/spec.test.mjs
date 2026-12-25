@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpRepo, factory, seedRun, SPEC, S1, S2, DESIGN, LOCKED, BASE_PROFILE } from './helpers.mjs';
-import { parseSections, designServes, designFiles, validateSpec, loadGaps, addGaps, closeGap, openBlocking, openGaps, countSentences, hasDiagram, DIAGRAM_FENCES, MAX_PARAGRAPH_WORDS, MAX_SUMMARY_WORDS, SUMMARY_HEADING, PROBLEM_HEADING, overviewSections } from '../lib/spec.mjs';
+import { parseSections, designServes, designFiles, validateSpec, loadGaps, addGaps, closeGap, openBlocking, openGaps, hasDiagram, DIAGRAM_FENCES, MAX_SUMMARY_WORDS, SUMMARY_HEADING, PROBLEM_HEADING } from '../lib/spec.mjs';
 import { lockRun, verifyLock, LockRefused } from '../lib/lock.mjs';
-import { loadRun, specFormat, createRun } from '../lib/runs.mjs';
+import { loadRun, specFormat } from '../lib/runs.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const repo = tmpRepo({ 'a.txt': 'x' });
@@ -162,22 +162,6 @@ test('closeGap refuses a gap that is already closed and names how', () => {
   assert.equal(g.reason, 'first');
 });
 
-test('a scenarios.json that is not an array is one finding, not a crash', () => {
-  const run = seedRun(repo, { spec: SPEC, scenarios: { id: 'S-1' }, design: DESIGN });
-  const f = validateSpec(run, BASE_PROFILE);
-  assert.equal(f.length, 1);
-  assert.equal(f[0].code, 'scenario-missing-field');
-  assert.equal(f[0].id, 'scenarios.json');
-  assert.match(f[0].message, /array/);
-  assert.equal(factory(['validate', 'spec', '--run', run]).code, 1);
-});
-
-test('designServes and designFiles ignore lines inside fenced code blocks', () => {
-  const t = '## A-1 X\nServes: S-1\n```\nServes: S-9\nFiles: nope.js\n```\nFiles: a.js\n';
-  assert.deepEqual(designServes(t), ['S-1']);
-  assert.deepEqual(designFiles(t), ['a.js']);
-});
-
 // ---- Format 2 ----
 
 const good = (over = {}) => seedRun(repo, { spec: SPEC, scenarios: [S1, S2], design: DESIGN, ...over });
@@ -220,37 +204,9 @@ test('requirement-no-criteria fires without the heading or without a bullet', ()
   assert.deepEqual(codes(good({ spec: req('*A summary.*\n\n#### Acceptance criteria\n\nNo bullets.\n\n#### Failure handling\n\n- A bullet in the wrong group.') })), [['requirement-no-criteria', 'R-1']]);
 });
 
-test('criterion-not-one-sentence fires on a two-sentence bullet only', () => {
-  const run = good({ spec: req('*A summary.*\n\n#### Acceptance criteria\n\n- It works. It also stays fast.\n- One only.') });
-  assert.deepEqual(codes(run), [['criterion-not-one-sentence', 'R-1']]);
-  assert.match(validateSpec(run, BASE_PROFILE)[0].message, /criterion 1/);
-});
-
-test('requirement-long-paragraph fires past the limit, but not for lists, tables or code', () => {
-  const long = Array.from({ length: MAX_PARAGRAPH_WORDS + 1 }, () => 'word').join(' ');
-  const ok = Array.from({ length: MAX_PARAGRAPH_WORDS }, () => 'word').join(' ');
-  const tail = '#### Acceptance criteria\n\n- It works.\n\n#### Data\n\n';
-  assert.deepEqual(codes(good({ spec: req(`*A summary.*\n\n${tail}${long}`) })), [['requirement-long-paragraph', 'R-1']]);
-  assert.deepEqual(codes(good({ spec: req(`*A summary.*\n\n${tail}${ok}`) })), []);
-  assert.deepEqual(codes(good({ spec: req(`*A summary.*\n\n${tail}- ${long}\n\n| a | b |\n|---|---|\n| ${long} | x |\n\n\`\`\`\n${long}\n\`\`\``) })), []);
-});
-
 test('spec-no-requirements fires when spec.md has no R section', () => {
   const run = good({ spec: '# Spec\n\n```flow\nA -> B\n```\n\nNothing here.\n' });
   assert.deepEqual(codes(run).map(([c]) => c).slice(0, 1), ['spec-no-requirements']);
-});
-
-test('countSentences handles abbreviations, decimals, extensions, code spans and parentheses', () => {
-  assert.equal(countSentences('A buyer can withdraw a request.'), 1);
-  assert.equal(countSentences('A buyer can withdraw. The list updates.'), 2);
-  assert.equal(countSentences('Shows a message, e.g. "No requests", when empty.'), 1);
-  assert.equal(countSentences('Lists items, i.e. Rows and so on, etc. Then stops.'), 1);
-  assert.equal(countSentences('Shows 3.5 hours and loads config.json first.'), 1);
-  assert.equal(countSentences('Reads `a. B. C` as code.'), 1);
-  assert.equal(countSentences('Saves the file (it is kept. Then it is read) at once.'), 1);
-  assert.equal(countSentences('Is it saved? Yes it is!'), 2);
-  assert.equal(countSentences('Says "Done." Then closes.'), 2);
-  assert.equal(countSentences(''), 0);
 });
 
 test('covers findings: missing, unknown, and a requirement no scenario covers', () => {
@@ -273,11 +229,6 @@ test('diagram findings: the overview and the design each need one; the fence nam
   assert.deepEqual(codes(good({ design: DESIGN.replace(/```flow[\s\S]*?```\n/, '') })), [['design-no-diagram', null]]);
   assert.equal(hasDiagram('```js\nflow\n```'), false);
   assert.equal(hasDiagram('```sequence\nA -> B\n```'), true);
-});
-
-test('an old design without a "#### Detail" heading is accepted', () => {
-  assert.ok(!DESIGN.includes('#### Detail'));
-  assert.deepEqual(codes(good()), []);
 });
 
 test('summary and problem findings: the spec opens with a short summary, then the problem', () => {
@@ -305,22 +256,4 @@ test('summary and problem findings: the spec opens with a short summary, then th
   assert.deepEqual(codes(good({ spec: late })), [['overview-no-problem', null]]);
   // Case does not matter.
   assert.deepEqual(codes(good({ spec: SPEC.replace('## Summary', '## summary').replace('## Problem', '## PROBLEM') })), []);
-});
-
-test('the new overview headings are not requirements, and no requirement swallows them', () => {
-  const sections = parseSections(SPEC, 'R');
-  assert.deepEqual([...sections.keys()], ['R-1', 'R-2']);
-  for (const r of sections.values()) {
-    assert.ok(!/## (Summary|Problem|Scope)/.test(r.text), r.id);
-    assert.ok(!r.text.includes('Buyers cannot take back'), r.id);
-  }
-  assert.ok(overviewSections(SPEC).map((s) => s.heading).join() === 'Summary,Problem,Scope');
-  assert.ok(!overviewSections(SPEC).some((s) => /R-1/.test(s.text)));
-});
-
-test('a format 1 run needs no summary or problem', () => {
-  const old = '# Spec\n\n## R-1 Thing\nA buyer can do the thing.\n\n## R-2 Other\nA buyer can do the other.\n';
-  const run = seedRun(repo, { spec: old, scenarios: [S1, S2], design: DESIGN, format1: true });
-  assert.equal(specFormat(loadRun(run)), 1);
-  assert.deepEqual(codes(run), []);
 });

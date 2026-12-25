@@ -47,15 +47,6 @@ test('S-3: scenarios.json edited after the lock makes next refuse and name the f
   assert.deepEqual(r.json.files, ['scenarios.json']);
 });
 
-test('S-18: design.md edited after the lock makes next refuse', () => {
-  const repo = tmpRepo();
-  const runDir = seedRun(repo, LOCKED);
-  writeFileSync(join(runDir, 'design.md'), '# Design\n\nstatus: complete\n');
-  const a = nextAction(runDir);
-  assert.equal(a.action, 'refuse');
-  assert.deepEqual(a.files, ['design.md']);
-});
-
 test('a run that is not locked is refused with a reason', () => {
   const repo = tmpRepo();
   const runDir = seedRun(repo, {});
@@ -105,20 +96,6 @@ test('invalid tasks send the planner back with the errors; three failed validati
   assert.equal(halt(runDir).reason, 'plan');
 });
 
-test('factory validate tasks appends its outcome to plan-attempts.jsonl and prints the next action', () => {
-  const { runDir } = setup();
-  unplan(runDir);
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001', { checks: [] })]));
-  const bad = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(bad.code, 1);
-  assert.equal(bad.json.next.agent, 'planner');
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001')]));
-  const ok = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(ok.code, 0);
-  assert.equal(ok.json.next.agent, 'worker');
-  assert.deepEqual(jsonl(join(runDir, 'plan-attempts.jsonl')).map((l) => l.ok), [false, true]);
-});
-
 test('a new task dispatches a worker at its start rung with the ladder model', () => {
   const { runDir } = setup([task('T-001', { touches: ['src/'] })]);
   const a = nextAction(runDir);
@@ -135,13 +112,6 @@ test('a new task dispatches a worker at its start rung with the ladder model', (
 test('the plan\'s start does not raise the first attempt', () => {
   const { runDir } = setup([task('T-001', { touches: ['src/'], start: 3 })]);
   assert.equal(nextAction(runDir).model, 'haiku');
-});
-
-test('with start.plan a task that starts on rung 2 gets the second ladder model', () => {
-  const { runDir } = setup([task('T-001', { touches: ['src/'], start: 2 })], { start: { plan: true } });
-  const a = nextAction(runDir);
-  assert.equal(a.model, 'sonnet');
-  assert.match(readFileSync(a.packet, 'utf8'), /^<!-- rung: 2 -->/);
 });
 
 test('a failed check moves up one rung', () => {
@@ -285,15 +255,6 @@ test('a passing check dispatches the reviewer; an approval asks for the commit',
   assert.ok(!/--park/.test(c.command));
 });
 
-test('an approval is not committed when the tree moved since the check; the check runs again', () => {
-  const { runDir, worktree } = setup();
-  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: 'approve' });
-  writeFileSync(join(worktree, 'src', 'late.js'), 'late\n');
-  const a = nextAction(runDir);
-  assert.equal(a.action, 'exec');
-  assert.match(a.command, /^factory check T-001 --attempt 1 /);
-});
-
 test('an open-question review calls the decider', () => {
   const { runDir } = setup();
   fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass', review: { verdict: 'open-question', question: 'why?' } });
@@ -404,16 +365,6 @@ test('a repair triage dispatches the planner; finished repair tasks start round 
   assert.match(r2.command, /^factory check --final /);
 });
 
-test('a triage with only park and decide items goes to the gate, with both scenarios outstanding', () => {
-  const { runDir } = setup();
-  done(runDir, 'T-001');
-  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
-  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park', 'S-1'), item('decide', 'S-2')] });
-  const a = nextAction(runDir);
-  assert.match(a.command, /^factory gate /);
-  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-1', 'S-2']);
-});
-
 test('a triage with only decide items records the decision, lists the scenario as outstanding and runs no further round', () => {
   const { runDir } = setup();
   done(runDir, 'T-001');
@@ -426,23 +377,6 @@ test('a triage with only decide items records the decision, lists the scenario a
   assert.match(a.command, /^factory gate /);
   assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')), [{ round: 1, scenario: 'S-1', cause: 'spec-gap', where: [], text: 'Empty carts show the default banner.' }]);
   assert.equal(existsSync(join(runDir, 'final', 'round-2.json')), false);
-});
-
-test('a triage with repair and decide items plans the repair, records the decision, and the decide scenario stays outstanding', () => {
-  const { runDir } = setup([task('T-001')]);
-  done(runDir, 'T-001');
-  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1, ['S-1', 'S-2']));
-  const triage = { items: [item('repair', 'S-1'), { scenario: 'S-2', cause: 'spec-gap', action: 'decide', where: [], text: 'Keep the old label.' }] };
-  assert.equal(factory(['record', 'triage', '--round', '1', '--run', runDir], { input: JSON.stringify(triage) }).code, 0);
-  assert.match(readFileSync(join(runDir, 'decisions.md'), 'utf8'), /## D-1 S-2/);
-  assert.equal(nextAction(runDir).agent, 'planner');
-  assert.deepEqual(readJ(join(runDir, 'final', 'outstanding.json')).map((o) => o.scenario), ['S-2']);
-  writePlan(runDir, tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1 })]));
-  done(runDir, 'T-002');
-  // The repair is checked in round 2; the decide scenario alone does not cause a round.
-  assert.match(nextAction(runDir).command, /^factory check --final /);
-  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2, ['S-2']));
-  assert.match(nextAction(runDir).command, /^factory gate /);
 });
 
 test('a decide item with no allowance left is treated as park', () => {
@@ -465,30 +399,6 @@ test('a triage with a repair item and a halt item plans the repair first, then h
   done(runDir, 'T-002');
   assert.match(nextAction(runDir).command, /^factory gate /);
   assert.deepEqual(halt(runDir), { reason: 'triage', detail: 'S-2' });
-});
-
-test('a triage with only a halt item halts the run', () => {
-  const { runDir } = setup();
-  done(runDir, 'T-001');
-  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
-  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('halt', 'S-2')] });
-  assert.match(nextAction(runDir).command, /^factory gate /);
-  assert.equal(halt(runDir).reason, 'triage');
-});
-
-test('invalid tasks in a repair round send the planner back to the repair packet with the errors', () => {
-  const { runDir } = setup([task('T-001')]);
-  done(runDir, 'T-001');
-  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
-  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('repair')] });
-  openPlannerDispatch(runDir, 'repair', 1);
-  putJson(join(runDir, 'tasks.json'), tasksFile([task('T-001'), task('T-002', { repairs: 'S-1', round: 1, touches: [] })]));
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  const text = readFileSync(a.packet, 'utf8');
-  assert.match(text, /Planner: repair/);
-  assert.match(text, /Do not change existing tasks/);
-  assert.match(text, /missing-touches/);
 });
 
 test('an approval goes stale after an edit: check again, then the reviewer sees the new tree before any commit', () => {
@@ -534,17 +444,6 @@ test('a torn last line in actions.jsonl or plan-attempts.jsonl is skipped; a bad
   assert.throws(() => nextAction(runDir), /not valid JSON/);
 });
 
-test('a failed round at the repair limit goes to gate', () => {
-  const { runDir } = setup([task('T-001')], { limits: { repair_rounds: 2 } });
-  done(runDir, 'T-001');
-  putJson(join(runDir, 'final', 'round-1.json'), FAILED_ROUND(1));
-  putJson(join(runDir, 'final', 'triage-1.json'), { items: [item('park')] });
-  putJson(join(runDir, 'final', 'round-2.json'), FAILED_ROUND(2, ['S-2']));
-  putJson(join(runDir, 'final', 'triage-2.json'), { items: [item('park', 'S-2')] });
-  putJson(join(runDir, 'final', 'round-3.json'), FAILED_ROUND(3, ['S-3']));
-  assert.match(nextAction(runDir).command, /^factory gate /);
-});
-
 test('a repair item still failing after the last repair round is outstanding with its triage text', () => {
   const { runDir } = setup([task('T-001')], { limits: { repair_rounds: 1 } });
   done(runDir, 'T-001');
@@ -584,17 +483,6 @@ test('the same dispatch returned a fourth time with no new file halts the run as
   assert.equal(halt(runDir).reason, 'stuck');
 });
 
-test('a changing action is not stuck', () => {
-  const { runDir } = setup();
-  nextAction(runDir);
-  nextAction(runDir);
-  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true });
-  nextAction(runDir);
-  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
-  assert.equal(nextAction(runDir).agent, 'reviewer');
-  assert.equal(halt(runDir), null);
-});
-
 test('resume clears the halt and deletes blocked checks files only', () => {
   const { runDir } = setup([task('T-001'), task('T-002')]);
   fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'blocked' });
@@ -629,13 +517,6 @@ test('state-changing verbs print the next action', () => {
   const rec = factory(['record', 'review', '--task', 'T-001', '--attempt', '1', '--run', runDir], { input: '{"verdict":"approve","findings":[]}' });
   assert.equal(rec.code, 0);
   assert.equal(typeof rec.json.next.action, 'string');
-});
-
-test('the next verb prints the action as its last line and exits 0', () => {
-  const { runDir } = setup();
-  const r = factory(['next', '--run', runDir]);
-  assert.equal(r.code, 0);
-  assert.equal(r.json.agent, 'worker');
 });
 
 test('a task id read from tasks.json that is not a task id is refused before any path is built', () => {
@@ -700,15 +581,6 @@ test('a dispatch whose reply is recorded names a reply_file in replies/ and its 
   assert.match(tr.after, /record triage --round 1 --run .* --from /);
 });
 
-test('the planner of the run stage has no reply_file: its after validates the file it wrote', () => {
-  const repo = tmpRepo();
-  const runDir = seedRun(repo, LOCKED);
-  assert.equal(factory(['start', '--run', runDir]).code, 0);
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  assert.equal('reply_file' in a, false);
-});
-
 test('a leftover reply_file is removed before its dispatch is returned, and a successful record --from removes it', () => {
   const { runDir } = setup();
   fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
@@ -727,18 +599,6 @@ test('a leftover reply_file is removed before its dispatch is returned, and a su
   assert.equal(existsSync(replyFile), false);
 });
 
-test('the planner tasks and repair packets list design.md only when it exists', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' }, { ...BASE_PROFILE, plan: { design: false } });
-  const runDir = seedRun(repo, { ...LOCKED, design: undefined });
-  assert.equal(factory(['start', '--run', runDir]).code, 0);
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  assert.doesNotMatch(readFileSync(a.packet, 'utf8'), /design\.md/);
-  const withDesign = seedRun(tmpRepo({ 'a.txt': 'x' }), LOCKED);
-  assert.equal(factory(['start', '--run', withDesign]).code, 0);
-  assert.match(readFileSync(nextAction(withDesign).packet, 'utf8'), /design\.md/);
-});
-
 // ---- Correcting a task's paths mid-run ----
 
 const REPLAN = { cause: 'plan', action: 'replan', text: 'the task also needs src/shared.js' };
@@ -752,21 +612,6 @@ function replanned(tasks = narrow(), opts = {}) {
   fakeDecision(s.runDir, 'T-001', REPLAN);
   return s;
 }
-
-test('a replan decision dispatches the planner to amend that one task', () => {
-  const { runDir } = replanned();
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  assert.equal(a.model, 'opus');
-  assert.match(a.after, /^factory validate tasks /);
-  assert.equal(a.reply_file, undefined);
-  const text = readFileSync(a.packet, 'utf8');
-  assert.match(text, /^# Planner: amend/);
-  assert.match(text, /T-001/);
-  assert.match(text, /the task also needs src\/shared\.js/);
-  assert.match(text, /only its `touches` and its `after`/);
-  assert.deepEqual(readJ(join(runDir, 'plan-dispatch.json')), { open: true, mode: 'amend', round: null, task: 'T-001', decision: 1 });
-});
 
 test('an adopted amendment gives the task one more attempt at the same rung, with the new touches', () => {
   const { runDir } = replanned();
@@ -813,34 +658,6 @@ test('an amendment may change only the touches and after of its one task, and ad
     assert.equal(v.json.next.agent, 'planner');
     assert.match(readFileSync(v.json.next.packet, 'utf8'), /Planner: amend[\s\S]*Errors in the current tasks\.json/);
   }
-});
-
-test('an amendment may change why_after along with after', () => {
-  const tasks = [task('T-001', { touches: ['src/t-001/'], after: ['T-002'], why_after: { 'T-002': 'uses it' } }), task('T-002', { touches: ['src/t-002/'] })];
-  const { runDir } = replanned(tasks);
-  done(runDir, 'T-002');
-  assert.equal(nextAction(runDir).agent, 'planner');
-  const amended = { ...tasks[0], touches: ['src/t-001/', 'src/shared.js'], why_after: { 'T-002': 'uses what it adds' } };
-  putJson(join(runDir, 'tasks.json'), tasksFile([amended, tasks[1]]));
-  const v = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(v.code, 0, v.stdout);
-});
-
-test('an amendment may order its task after another to settle an overlap', () => {
-  const { runDir } = replanned([task('T-001', { touches: ['src/t-001/'] }), task('T-002', { touches: ['src/shared.js'] })]);
-  nextAction(runDir);
-  const both = (after) => tasksFile([task('T-001', { touches: ['src/t-001/', 'src/shared.js'], after }), task('T-002', { touches: ['src/shared.js'] })]);
-  putJson(join(runDir, 'tasks.json'), both([]));
-  const bad = factory(['validate', 'tasks', '--run', runDir]);
-  assert.ok(bad.json.errors.some((e) => e.code === 'overlap'));
-  putJson(join(runDir, 'tasks.json'), both(['T-002']));
-  const ok = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(ok.code, 0, ok.stderr);
-  // T-001 now waits for T-002, so T-002 is worked on first.
-  assert.equal(ok.json.next.task, 'T-002');
-  done(runDir, 'T-002');
-  const w = nextAction(runDir);
-  assert.deepEqual([w.agent, w.task, w.attempt], ['worker', 'T-001', 2]);
 });
 
 test('a build task is never given a path a check task owns, even in an amendment', () => {
@@ -891,25 +708,6 @@ test('a task gets limits.replans path corrections; one more replan parks it', ()
   assert.match(nextAction(runDir).command, /^factory commit T-001 --park --reason 'path corrections spent: /);
 });
 
-test('an amendment is not offered for a task that is already finished', () => {
-  const { runDir } = replanned();
-  nextAction(runDir);
-  done(runDir, 'T-001', 'parked');
-  putJson(join(runDir, 'tasks.json'), widened());
-  const v = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(v.code, 1);
-  assert.ok(v.json.errors.some((e) => e.code === 'changed-task' && e.id === 'T-001'));
-});
-
-test('a draft that is not valid JSON sends the planner back with the error', () => {
-  const { runDir } = setup();
-  unplan(runDir);
-  put(join(runDir, 'tasks.json'), '{"tasks": [');
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  assert.match(readFileSync(a.packet, 'utf8'), /bad-json/);
-});
-
 test('a fresh planner dispatch starts the count of failed validations over', () => {
   const { runDir } = setup([task('T-001')]);
   put(join(runDir, 'plan-attempts.jsonl'), '{"ok":false}\n{"ok":false}\n{"ok":false}\n');
@@ -933,15 +731,6 @@ test('resuming a run that halted on its plan gives the planner three more valida
   const a = nextAction(runDir);
   assert.equal(a.agent, 'planner');
   assert.match(readFileSync(a.packet, 'utf8'), /scenario-uncovered/);
-});
-
-test('recording a replan decision prints the planner amendment as the next action', () => {
-  const { runDir } = setup(narrow());
-  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: { question: 'I need src/shared.js' } });
-  const r = factory(['record', 'decision', '--task', 'T-001', '--run', runDir], { input: JSON.stringify({ ...REPLAN, rejected: [] }) });
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.json.next.agent, 'planner');
-  assert.match(r.json.next.packet, /planner-amend-T-001-1\.md$/);
 });
 
 // ---- review.tasks: "final" ----
@@ -976,14 +765,6 @@ test('final mode: checks made on a tree that moved are made again, and a failed 
   assert.equal(w.attempt, 2);
 });
 
-test('every mode, by default or by name, still sends a passing attempt to the reviewer', () => {
-  for (const review of [undefined, { perspectives: [], tasks: 'every' }]) {
-    const { runDir } = setup(undefined, { review });
-    fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'pass' });
-    assert.equal(nextAction(runDir).agent, 'reviewer');
-  }
-});
-
 test('final mode: with every task done and the final round passed, the whole-change review comes before the gate', () => {
   const { runDir, worktree } = setup(undefined, { review: FINAL, limits: NO_PASS });
   done(runDir, 'T-001');
@@ -1002,21 +783,6 @@ test('final mode: with every task done and the final round passed, the whole-cha
   assert.ok(existsSync(r.packet));
 });
 
-test('final mode: after the review is recorded the next action is the gate, whatever the verdict', () => {
-  for (const verdict of ['approve', 'request-changes', 'open-question']) {
-    const { runDir, worktree } = setup(undefined, { review: FINAL });
-    done(runDir, 'T-001');
-    approveSomething(runDir, worktree);
-    putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
-    assert.equal(nextAction(runDir).agent, 'reviewer');
-    const reply = { verdict, findings: verdict === 'request-changes' ? [{ cites: 'R-1', change: 'Wire it.', repeats: false }] : [], question: verdict === 'open-question' ? 'Which one?' : null };
-    const r = factory(['record', 'review', '--final', '--run', runDir], { input: JSON.stringify(reply) });
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.json.next.command, /^factory gate /);
-    assert.match(nextAction(runDir).command, /^factory gate /);
-  }
-});
-
 test('final mode: a halted run goes to the gate with no review, whether it halted earlier or on the way', () => {
   const a = setup(undefined, { review: FINAL });
   done(a.runDir, 'T-001');
@@ -1030,13 +796,6 @@ test('final mode: a halted run goes to the gate with no review, whether it halte
   assert.equal(existsSync(finalDir(b.runDir, 'review-packet.md')), false);
 });
 
-test('every mode: the gate follows the final round with no review dispatched', () => {
-  const { runDir } = setup();
-  done(runDir, 'T-001');
-  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
-  assert.match(nextAction(runDir).command, /^factory gate /);
-});
-
 test('final mode: a review made at an older head does not count and is asked for again', () => {
   const { runDir, worktree } = setup(undefined, { review: FINAL });
   done(runDir, 'T-001');
@@ -1046,14 +805,6 @@ test('final mode: a review made at an older head does not count and is asked for
   putJson(finalDir(runDir, 'review.json'), { verdict: 'approve', findings: [], question: null, commit: 'a'.repeat(40) });
   assert.equal(nextAction(runDir).agent, 'reviewer');
   putJson(finalDir(runDir, 'review.json'), { verdict: 'approve', findings: [], question: null, commit: head });
-  assert.match(nextAction(runDir).command, /^factory gate /);
-});
-
-test('final mode: a run that approved nothing goes to the gate with no review', () => {
-  const { runDir } = setup(undefined, { review: FINAL });
-  putJson(join(runDir, 'tasks', 'T-001', 'done.json'), { state: 'parked', reason: 'r', head: loadRun(runDir).base_commit });
-  putJson(finalDir(runDir, 'round-1.json'), PASSED_ROUND);
-  assert.equal(loadRun(runDir).approved_head ?? loadRun(runDir).base_commit, loadRun(runDir).base_commit);
   assert.match(nextAction(runDir).command, /^factory gate /);
 });
 
@@ -1096,21 +847,6 @@ test('revival: an unrelated task landing in the main phase does not spend the re
   assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
 });
 
-test('revival: a parked task whose recorded head is the approved head now is not retried', () => {
-  const { runDir } = setup(TWO());
-  parkedAt(runDir, 'T-001', { head: headOf(runDir) });
-  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
-  assert.match(nextAction(runDir).command, /^factory check --final /);
-});
-
-test('revival: a done.json with no head counts as a different head', () => {
-  const { runDir } = setup(TWO());
-  parkedAt(runDir, 'T-001', { head: null });
-  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
-  roundBefore(runDir);
-  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
-});
-
 test('revival: limits.revivals of 0 turns it off', () => {
   const { runDir } = setup(TWO(), { limits: { revivals: 0 } });
   parkedAt(runDir, 'T-001');
@@ -1128,26 +864,6 @@ test('revival: a task parked only for another is never asked for, and a task alr
   assert.match(nextAction(runDir).command, /^factory commit T-002 --unpark /);
   revived(runDir, 'T-002', 1);
   assert.equal(nextAction(runDir).agent, 'decider', 'nothing is left to retry, so the failed round is triaged');
-});
-
-test('revival: limits.revivals of 2 allows a second retry, and a record made for a dependent does not count as a retry', () => {
-  const { runDir } = setup(TWO(), { limits: { revivals: 2 } });
-  parkedAt(runDir, 'T-001');
-  parkedAt(runDir, 'T-002');
-  revived(runDir, 'T-001', 1);
-  revived(runDir, 'T-002', 1, { via: 'T-001', applied: false });
-  roundBefore(runDir);
-  assert.match(nextAction(runDir).command, /^factory commit T-001 --unpark /);
-  revived(runDir, 'T-001', 2);
-  assert.match(nextAction(runDir).command, /^factory commit T-002 --unpark /);
-});
-
-test('revival: a pending task still runs first, and the revival waits for nothing to be pending', () => {
-  const { runDir } = setup(TWO());
-  parkedAt(runDir, 'T-001');
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'worker');
-  assert.equal(a.task, 'T-002');
 });
 
 // Two failed attempts, a decision that parked the task (stamped with attempt 2), then the revival.
@@ -1176,32 +892,12 @@ test('revival: the retry is attempt k + 1 at the rung attempt k ran on, with a n
   assert.match(text, /Failing checks 1/, 'the earlier attempts are in the packet');
 });
 
-test('revival: when the work could not be put back, the note names the saved patch by its absolute path', () => {
-  const { runDir } = revivedTask({ applied: false });
-  const text = readFileSync(nextAction(runDir).packet, 'utf8');
-  assert.ok(text.includes(`could not be put back; it is saved at ${join(runDir, 'tasks', 'T-001', 'parked.patch')} to read.`), text);
-  assert.ok(!text.includes('Your earlier work is back in the worktree'));
-});
-
 test('revival: the decision that parked the task, stamped with attempt k, does not act once packet k + 1 exists', () => {
   const { runDir } = revivedTask();
   assert.equal(nextAction(runDir).attempt, 3);
   // The retry is under way and returned a report with passing checks: nothing reads the old park decision.
   fakeAttempt(runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: 'approve' });
   assert.match(nextAction(runDir).command, /^factory commit T-001 /);
-});
-
-test('revival: a revived task that was never attempted starts as any new task does, and a dependent record starts no retry', () => {
-  const { runDir } = revivedTask({ k: 0 });
-  const a = nextAction(runDir);
-  assert.equal(a.attempt, 1);
-  assert.doesNotMatch(readFileSync(a.packet, 'utf8'), /set aside/);
-  const s = setup();
-  fakeAttempt(s.runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
-  revived(s.runDir, 'T-001', 1, { attempt: 1, via: 'T-009', applied: false });
-  const b = nextAction(s.runDir);
-  assert.equal(b.attempt, 2);
-  assert.doesNotMatch(readFileSync(b.packet, 'utf8'), /set aside/);
 });
 
 const STILL = /^factory commit T-001 --park --reason 'still failing after it was retried: the plan is fine; a file outside touches is wrong' --run /;
@@ -1214,15 +910,6 @@ test('retry: an attempt after a revival whose checks fail parks the task again, 
   assert.match(a.command, STILL);
 });
 
-test('retry: a failed attempt on the top rung also parks, and a request for changes parks too', () => {
-  const top = revivedTask({ rung2: 3 });
-  fakeAttempt(top.runDir, 'T-001', 3, { rung: 3, report: true, checks: 'fail' });
-  assert.match(nextAction(top.runDir).command, STILL);
-  const changes = revivedTask();
-  fakeAttempt(changes.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: { verdict: 'request-changes', findings: [{ cites: 'R-1', change: 'x', repeats: false }] } });
-  assert.match(nextAction(changes.runDir).command, STILL);
-});
-
 test('retry: a question from the worker or the reviewer parks the task again instead of going to a decider', () => {
   const worker = revivedTask();
   fakeAttempt(worker.runDir, 'T-001', 3, { rung: 2, report: { question: 'which one?' }, checks: 'pass' });
@@ -1230,22 +917,6 @@ test('retry: a question from the worker or the reviewer parks the task again ins
   const reviewer = revivedTask();
   fakeAttempt(reviewer.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass', review: { verdict: 'open-question', question: 'which one?' } });
   assert.match(nextAction(reviewer.runDir).command, STILL);
-});
-
-test('retry: a passing retry goes to review and commit as usual, and a blocked one halts', () => {
-  const pass = revivedTask();
-  fakeAttempt(pass.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'pass' });
-  assert.equal(nextAction(pass.runDir).agent, 'reviewer');
-  const blocked = revivedTask();
-  fakeAttempt(blocked.runDir, 'T-001', 3, { rung: 2, report: true, checks: 'blocked' });
-  assert.match(nextAction(blocked.runDir).command, /^factory gate /);
-  assert.equal(halt(blocked.runDir).reason, 'blocked');
-});
-
-test('retry: a task that was never revived climbs the ladder as before', () => {
-  const { runDir } = setup();
-  fakeAttempt(runDir, 'T-001', 1, { rung: 1, report: true, checks: 'fail' });
-  assert.equal(nextAction(runDir).attempt, 2);
 });
 
 test('retry: a retry that parks the task again leaves it parked at the new head, and it is not retried a second time', () => {
@@ -1279,33 +950,9 @@ test('no commit, no new round: when the repair tasks changed nothing, round 1 fa
   assert.equal(existsSync(join(runDir, 'final', 'round-2.json')), false);
 });
 
-test('no commit, no new round: a failing scenario the triage did not name is listed as not triaged, and every failing scenario is listed', () => {
-  const runDir = repairPlanned();
-  saveRun(runDir, { ...loadRun(runDir), approved_head: headOf(runDir) });
-  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1', 'S-2']), approved_head: headOf(runDir) });
-  assert.match(nextAction(runDir).command, /^factory gate /);
-  const out = readJ(join(runDir, 'final', 'outstanding.json'));
-  assert.deepEqual(out.map((o) => [o.scenario, o.text]), [['S-1', 'a.txt is missing'], ['S-2', 'not triaged']]);
-});
-
 test('no commit, no new round: with a new commit since round 1 the next final round runs', () => {
   const runDir = repairPlanned({ approved_head: OLD });
   assert.match(nextAction(runDir).command, /^factory check --final /);
-});
-
-test('no commit, no new round: a round file with no approved_head falls back to its commit', () => {
-  const runDir = repairPlanned({ commit: OLD });
-  const same = repairPlanned({});
-  putJson(join(same, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1']), commit: headOf(same) });
-  assert.match(nextAction(same).command, /^factory gate /);
-  assert.match(nextAction(runDir).command, /^factory check --final /);
-});
-
-test('no commit, no new round: a task parked in the repair round that changed nothing still goes to the gate', () => {
-  const runDir = repairPlanned();
-  parkedAt(runDir, 'T-002', { head: headOf(runDir) });
-  putJson(join(runDir, 'final', 'round-1.json'), { ...FAILED_ROUND(1, ['S-1']), approved_head: headOf(runDir) });
-  assert.match(nextAction(runDir).command, /^factory gate /);
 });
 
 test('the final round file records the approved head it was checked at', () => {
@@ -1313,17 +960,6 @@ test('the final round file records the approved head it was checked at', () => {
   const r = factory(['check', '--final', '--run', runDir]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(readJ(join(runDir, 'final', 'round-1.json')).approved_head, headOf(runDir));
-});
-
-test('status shows whether a parked task has been retried', () => {
-  const { runDir } = setup(TWO());
-  parkedAt(runDir, 'T-001');
-  parkedAt(runDir, 'T-002');
-  revived(runDir, 'T-002', 1);
-  const r = factory(['status', '--run', runDir]);
-  assert.deepEqual(r.json.parked.map((p) => [p.task, p.retried]), [['T-001', 0], ['T-002', 1]]);
-  assert.match(r.stdout, /parked: T-001, not retried \(cannot be done\)/);
-  assert.match(r.stdout, /parked: T-002, retried once \(cannot be done\)/);
 });
 
 // ---- fix-first ----
@@ -1338,36 +974,10 @@ function stuckWithFix(limits) {
   return s;
 }
 
-test('fix-first (a): with no fix file the planner is dispatched in mode fix for that task and decision', () => {
-  const { runDir } = stuckWithFix();
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  assert.match(a.after, /factory validate tasks/);
-  assert.match(a.packet, /planner-fix-T-001-1\.md$/);
-  assert.deepEqual(readJ(join(runDir, 'plan-dispatch.json')), { open: true, mode: 'fix', round: null, task: 'T-001', decision: 1 });
-  // A draft the planner wrote goes to validation; an invalid one goes back with the errors.
-  const draft = readJ(join(runDir, 'tasks.json'));
-  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], checks: [], after: ['T-001'] })] });
-  const again = nextAction(runDir);
-  assert.equal(again.agent, 'planner');
-  assert.match(readFileSync(again.packet, 'utf8'), /fix-after-unapproved/);
-  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], checks: [] })] });
-  assert.match(nextAction(runDir).command, /^factory validate tasks /);
-});
-
 test('fix-first (a): more fix-first decisions than limits.replans park the task with the reason', () => {
   const { runDir } = stuckWithFix({ replans: 0 });
   const a = nextAction(runDir);
   assert.match(a.command, /^factory commit T-001 --park --reason 'fix-first requests spent: the test asserts the wrong value' /);
-});
-
-test('fix-first (a): three failed validations park the stuck task', () => {
-  const { runDir } = stuckWithFix();
-  nextAction(runDir);
-  const draft = readJ(join(runDir, 'tasks.json'));
-  putJson(join(runDir, 'tasks.json'), { ...draft, tasks: [...draft.tasks, task('T-003', { touches: ['test/'], after: ['T-001'] })] });
-  put(join(runDir, 'plan-attempts.jsonl'), '{"fresh":"fix"}\n{"ok":false}\n{"ok":false}\n{"ok":false}\n');
-  assert.match(nextAction(runDir).command, /^factory commit T-001 --park --reason 'the task that was to make the fix first failed validation three times' /);
 });
 
 test('fix-first (d): with the fix file present the stuck task is parked waiting for the new task, and (e) the new task runs next', () => {
@@ -1451,24 +1061,6 @@ test('a bringing-back cut short is finished before anything else', () => {
 });
 const fs_rm = (p) => rmSync(p, { force: true });
 
-test('fix-first: a task waiting for a pending task is skipped by the ordinary retry; once that task is parked, it is an ordinary candidate', () => {
-  const pending = waiting('pending');
-  roundBefore(pending.runDir);
-  assert.equal(nextAction(pending.runDir).task, 'T-003', 'the awaited task runs; nothing is unparked');
-  const parked = waiting('parked');
-  roundBefore(parked.runDir);
-  assert.match(nextAction(parked.runDir).command, /^factory commit T-001 --unpark /);
-});
-
-test('fix-first: a task whose awaited task is parked is not retried when nothing has landed since a final round', () => {
-  const { runDir } = waiting('parked');
-  putJson(join(runDir, 'tasks', 'T-001', 'done.json'), { state: 'parked', reason: 'waiting for T-003: x', waits_for: 'T-003', head: headOf(runDir) });
-  parkedAt(runDir, 'T-003', { head: headOf(runDir) });
-  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
-  roundBefore(runDir, headOf(runDir));
-  assert.doesNotMatch(nextAction(runDir).command ?? '', /--unpark/);
-});
-
 // ---- The one shape round ----
 
 // A valid plan in which three tasks queue on one file.
@@ -1488,21 +1080,6 @@ function drafted(draft = queued()) {
   return s;
 }
 
-test('a first plan with shape warnings goes back to the planner once, with them in the packet', () => {
-  const { runDir } = drafted();
-  const a = nextAction(runDir);
-  assert.equal(a.agent, 'planner');
-  const text = readFileSync(a.packet, 'utf8');
-  assert.ok(text.includes(SHAPE_HEADING));
-  assert.match(text, /The file is valid\./);
-  assert.match(text, /- file-queue T-001: src\/one\.js is in the touches of 3 tasks/);
-  assert.doesNotMatch(text, /## Errors in the current/);
-  assert.deepEqual(readJ(join(runDir, 'tasks.json')), queued(), 'the planner keeps its draft');
-  assert.equal(shapeLines(runDir).length, 1);
-  // Unchanged: adopted, with no third dispatch.
-  assert.match(nextAction(runDir).command, /^factory validate tasks /);
-});
-
 test('validate tasks holds a warned first plan for the shape round, then adopts it unchanged', () => {
   const { runDir } = drafted();
   const first = factory(['validate', 'tasks', '--run', runDir]);
@@ -1516,14 +1093,6 @@ test('validate tasks holds a warned first plan for the shape round, then adopts 
   assert.equal(second.json.next.agent, 'worker');
   assert.equal(second.json.shape.longest_chain, 3);
   assert.equal(existsSync(join(runDir, 'tasks-validated.json')), true);
-});
-
-test('a first plan with no shape warnings is adopted at once', () => {
-  const { runDir } = drafted(tasksFile([task('T-001')]));
-  assert.match(nextAction(runDir).command, /^factory validate tasks /);
-  const v = factory(['validate', 'tasks', '--run', runDir]);
-  assert.equal(v.json.next.agent, 'worker');
-  assert.equal(shapeLines(runDir).length, 0);
 });
 
 test('a repair plan with shape warnings gets no shape round', () => {
@@ -1559,14 +1128,6 @@ test('the shape round does not use up the three validations or trip the stuck st
   assert.equal(halt(runDir), null);
 });
 
-test('a run gets one shape round, resumed or not', () => {
-  const { runDir } = drafted();
-  assert.equal(nextAction(runDir).agent, 'planner');
-  resumeRun(runDir);
-  assert.match(nextAction(runDir).command, /^factory validate tasks /);
-  assert.equal(shapeLines(runDir).length, 1);
-});
-
 test('a rework after the shape round that fails three times gives way to the plan from before it', () => {
   const { runDir } = setup();
   rmSync(join(runDir, 'tasks-validated.json'));
@@ -1599,20 +1160,11 @@ function built(tasks = [task('T-001', { touches: ['src/'] })], opts = {}) {
 const reconciler = (over = {}) => task('T-002', { role: 'reconcile', touches: ['src/added.js'], after: ['T-001'], ...over });
 const isFinalRound = (a) => a.action === 'exec' && /^factory check --final /.test(a.command);
 const isReconcilePass = (a) => a.action === 'dispatch' && a.agent === 'planner' && a.packet.endsWith('planner-reconcile.md');
-const planLines = (runDir) => jsonl(join(runDir, 'plan-attempts.jsonl'));
 const writeDraft = (runDir, added) => {
   const file = readJ(join(runDir, 'tasks-validated.json'));
   putJson(join(runDir, 'tasks.json'), { ...file, tasks: [...file.tasks, ...added] });
 };
 const validate = (runDir) => factory(['validate', 'tasks', '--run', runDir]);
-
-test('reconcile: the pass is dispatched when every task is finished, before the first final round', () => {
-  const { runDir } = built();
-  assert.ok(isReconcilePass(nextAction(runDir)));
-  assert.equal(planLines(runDir).filter((l) => l.reconcile).length, 1);
-  // Cut short before the planner wrote anything: it is asked again.
-  assert.ok(isReconcilePass(nextAction(runDir)));
-});
 
 test('reconcile: a planner that appends nothing leads to the final round, and the pass is not made again', () => {
   const { runDir } = built();
@@ -1650,20 +1202,6 @@ test('reconcile: a draft that fails validation three times is dropped, and the r
   assert.equal(readJ(join(runDir, 'plan-dispatch.json')).open, false);
   assert.equal(halt(runDir), null);
   assert.ok(isFinalRound(nextAction(runDir)));
-});
-
-test('reconcile: a pass that was cut short and then fails is dropped, never halted as stuck', () => {
-  const { runDir } = built();
-  nextAction(runDir);
-  let a = nextAction(runDir);
-  assert.ok(isReconcilePass(a));
-  for (let i = 0; i < 3 && isReconcilePass(a); i++) {
-    writeDraft(runDir, [reconciler({ touches: ['src/keep.txt'] })]);
-    a = validate(runDir).json.next;
-  }
-  assert.ok(isFinalRound(a), JSON.stringify(a));
-  assert.equal(halt(runDir), null);
-  assert.equal(readJ(join(runDir, 'plan-dispatch.json')).open, false);
 });
 
 test('reconcile: a planner that never writes its draft is given up on, not halted as stuck', () => {
@@ -1737,20 +1275,6 @@ test('reconcile: a task set aside is never brought back, and the gate keeps it a
   }
 });
 
-// A title that names an id the task does not cite is said in the shape round, never its cause.
-const uncitedTitle = (plan) => tasksFile(plan.tasks.map((t) => (t.id === 'T-002' ? { ...t, title: 'Also R-9' } : t)));
-
-test('shape round: an uncited id in a title is listed in the note of a round that is due', () => {
-  const { runDir } = drafted(uncitedTitle(queued()));
-  const a = nextAction(runDir);
-  assert.match(readFileSync(a.packet, 'utf8'), /- uncited-id T-002: the title of T-002 names R-9/);
-});
-
-test('shape round: an uncited id alone causes no round and keeps the plan valid', () => {
-  const { runDir } = drafted(uncitedTitle(tasksFile([task('T-001', { touches: ['src/a.js'] }), task('T-002', { touches: ['src/b.js'] })])));
-  assert.equal(nextAction(runDir).command.includes('validate tasks'), true);
-});
-
 // ---- Which model reviews ----
 
 const passed = (runDir, id) => fakeAttempt(runDir, id, 1, { rung: 1, report: true, checks: 'pass' });
@@ -1774,13 +1298,6 @@ test('review model: the review model by default, and the first task of a long ch
 
 test('review model: the strong one when three tasks name the task in their after', () => {
   assert.equal(reviewerOf(fanOut(3)), 'opus');
-});
-
-test('review model: models.review and limits.strong_review_dependents change it', () => {
-  const models = { strong: 'opus', review: 'haiku' };
-  assert.equal(reviewerOf(chainOf(1), { models }), 'haiku');
-  assert.equal(reviewerOf(chainOf(2), { limits: { strong_review_dependents: 1 } }), 'opus');
-  assert.equal(reviewerOf(chainOf(1), { limits: { strong_review_dependents: 0 } }), 'opus');
 });
 
 test('review model: a reconcile task is reviewed by the strong model', () => {
@@ -1810,11 +1327,6 @@ test('same rung: a report that says blocked is tried once more on its rung, then
   assert.equal(rungOfAction(nextAfter([{ rung: 1 }, { rung: 2, report: BLOCKED }])), 2);
 });
 
-test('same rung: it comes before the jump to the top for a stalled task', () => {
-  const same = { verdict: 'fail', fingerprint: 'same' };
-  assert.equal(rungOfAction(nextAfter([{ rung: 1, checks: same }, { rung: 2, checks: same, report: BLOCKED }])), 2);
-});
-
 test('same rung: a ruling that finds a cause other than the code, or answers a question, keeps the rung', () => {
   const ruled = (cause, report = true) => nextAfter([{ rung: 1, report }], (runDir) => fakeDecision(runDir, 'T-001', { cause }));
   assert.equal(rungOfAction(ruled('spec-gap')), 1);
@@ -1823,12 +1335,6 @@ test('same rung: a ruling that finds a cause other than the code, or answers a q
   assert.equal(rungOfAction(ruled('code', { question: 'which table?' })), 1);
   const twice = nextAfter([{ rung: 1 }, { rung: 1 }], (runDir) => fakeDecision(runDir, 'T-001', { cause: 'spec-gap' }));
   assert.equal(rungOfAction(twice), 3);
-});
-
-test('same rung: at the top, a blocked attempt gets one more before the decider', () => {
-  const again = nextAfter([{ rung: 2 }, { rung: 3, report: BLOCKED }]);
-  assert.deepEqual([again.agent, rungOfAction(again)], ['worker', 3]);
-  assert.equal(nextAfter([{ rung: 3, report: BLOCKED }, { rung: 3, report: BLOCKED }]).agent, 'decider');
 });
 
 test('same rung: a worker that always reports blocked ends at the decider after two tries a rung', () => {

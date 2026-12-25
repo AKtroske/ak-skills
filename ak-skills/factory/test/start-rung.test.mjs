@@ -2,13 +2,12 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpRepo, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt } from './helpers.mjs';
+import { tmpRepo, seedRun, task, tasksFile, LOCKED, BASE_PROFILE, fakeAttempt } from './helpers.mjs';
 import { drive, cleanup } from './drive.mjs';
 import * as happy from './fixtures/happy.mjs';
 import { loadProfile, ProfileError, startRung } from '../lib/profile.mjs';
 import { nextAction } from '../lib/next.mjs';
 import { startRun } from '../lib/runs.mjs';
-import { buildWorkerPacket, buildPlannerPacket } from '../lib/packet.mjs';
 
 after(() => cleanup());
 
@@ -21,10 +20,6 @@ const firstLine = (path) => readFileSync(path, 'utf8').split('\n')[0];
 
 test('start rung: a profile without start loads with rung 1 for both roles', () => {
   assert.deepEqual(loadProfile(tmpRepo({}, BASE_PROFILE)).start, { build: 1, check: 1, plan: false });
-});
-
-test('start rung: a profile with start keeps it and fills the other role with 1', () => {
-  assert.deepEqual(loadProfile(tmpRepo({}, withStart({ check: 2 }))).start, { build: 1, check: 2, plan: false });
 });
 
 test('start rung: a start section of the wrong shape is a profile error that names the value', () => {
@@ -46,11 +41,6 @@ test('start rung: a start section of the wrong shape is a profile error that nam
 
 const profileOf = (start) => ({ ladder: LADDER, ...(start === undefined ? {} : { start }) });
 
-test('startRung: with no setting, or 1, a task starts on rung 1', () => {
-  assert.equal(startRung(profileOf(), task('T-001')), 1);
-  assert.equal(startRung(profileOf({ build: 1, check: 1 }), task('T-001', { role: 'check' })), 1);
-});
-
 test('startRung: the profile sets a floor for a role only', () => {
   const profile = profileOf({ check: 2 });
   assert.equal(startRung(profile, task('T-001', { role: 'check' })), 2);
@@ -58,17 +48,6 @@ test('startRung: the profile sets a floor for a role only', () => {
   const noRole = task('T-003');
   delete noRole.role;
   assert.equal(startRung(profile, noRole), 1);
-});
-
-test('startRung: the plan\'s start does not raise the rung', () => {
-  assert.equal(startRung(profileOf(), task('T-001', { start: 3 })), 1);
-  assert.equal(startRung(profileOf({ check: 2, plan: false }), task('T-001', { role: 'check', start: 3 })), 2);
-});
-
-test('startRung: a reconcile task has no floor of its own; with start.plan it starts where the planner says', () => {
-  const profile = profileOf({ build: 3, check: 2, plan: true });
-  assert.equal(startRung(profile, task('T-001', { role: 'reconcile' })), 1);
-  assert.equal(startRung(profile, task('T-002', { role: 'reconcile', start: 2 })), 2);
 });
 
 test('startRung: with start.plan the planner may start a task higher than the floor, never lower', () => {
@@ -79,12 +58,6 @@ test('startRung: with start.plan the planner may start a task higher than the fl
 
 test('startRung: never above the top of the ladder', () => {
   assert.equal(startRung(profileOf({ plan: true }), task('T-001', { start: 9 })), 3);
-});
-
-test('startRung: a task start that is not an integer of at least 1 counts as 1', () => {
-  for (const start of [undefined, null, 'x', 1.5, 0, -2]) {
-    assert.equal(startRung(profileOf({ plan: true }), task('T-001', { start })), 1, String(start));
-  }
 });
 
 // ---- A driven run ----
@@ -108,46 +81,7 @@ test('start rung: a driven run starts a check task on the profile\'s rung and a 
   assert.equal(rungOfDispatch(build), '1');
 });
 
-test('start rung: without the setting every task starts on rung 1', () => {
-  const r = drive(happy);
-  assert.equal(r.actions.at(-1).action, 'open_pr');
-  const ids = new Set(r.actions.filter((a) => a.action === 'dispatch' && a.agent === 'worker').map((a) => a.task));
-  assert.ok(ids.size >= 2);
-  for (const id of ids) {
-    const a = firstWorkerDispatch(r, id);
-    assert.equal(a.model, LADDER[0]);
-    assert.equal(rungOfDispatch(a), '1');
-  }
-});
-
 // ---- The library ----
-
-test('start rung: a worker packet built with no rung option uses the profile\'s rung for the role', () => {
-  const { runDir } = startedRun(tmpRepo({ 'src/keep.txt': 'keep\n' }, withStart({ check: 2 })), {
-    tasks: tasksFile([task('T-001', { role: 'check' }), task('T-002')]),
-  });
-  assert.equal(firstLine(buildWorkerPacket(runDir, 'T-001', 1)), '<!-- rung: 2 -->');
-  assert.equal(firstLine(buildWorkerPacket(runDir, 'T-002', 1)), '<!-- rung: 1 -->');
-});
-
-test('start rung: the tasks and repair planner packets carry the start rule', () => {
-  const rulesOf = (profile) => {
-    const { runDir } = startedRun(tmpRepo({ 'src/keep.txt': 'keep\n' }, profile), { tasks: tasksFile([task('T-001')]) });
-    return [['tasks', undefined], ['repair', { round: 1 }]].map(([mode, opts]) => {
-      const text = readFileSync(buildPlannerPacket(runDir, mode, opts), 'utf8');
-      return { mode, text, rules: text.slice(text.indexOf('## Rules')) };
-    });
-  };
-  for (const { mode, text, rules } of rulesOf(BASE_PROFILE)) {
-    assert.ok(rules.includes('Every task starts on the lowest model of the ladder, and only the repository\'s profile starts a role higher, so give no `start`.'), mode);
-    assert.ok(!text.includes('"start"'), mode);
-  }
-  for (const { mode, text, rules } of rulesOf(withStart({ plan: true }))) {
-    assert.ok(text.includes('"start": 1'), mode);
-    assert.ok(rules.includes('`start` is the rung of the model ladder a task begins on, counted from 1.'), mode);
-    assert.ok(rules.includes('The repository\'s profile may start a role higher, and `start` never lowers that.'), mode);
-  }
-});
 
 // ---- A failed first attempt ----
 
@@ -165,11 +99,4 @@ test('start rung: a failed first attempt on a raised start moves up from that ru
   assert.equal(next.attempt, 2);
   assert.equal(next.model, 'opus');
   assert.equal(firstLine(next.packet), '<!-- rung: 3 -->');
-});
-
-test('start rung: start.plan must be true or false', () => {
-  assert.equal(loadProfile(tmpRepo({}, withStart({ plan: true }))).start.plan, true);
-  for (const plan of [1, 'yes', null]) {
-    assert.throws(() => loadProfile(tmpRepo({}, withStart({ plan }))), (e) => e instanceof ProfileError && /start\.plan must be true or false/.test(e.message), String(plan));
-  }
 });

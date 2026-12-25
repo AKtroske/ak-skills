@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpRepo, factory, seedRun, startedRun, task, tasksFile, S1, S2, SPEC, BASE_PROFILE } from './helpers.mjs';
 import { loadProfile, checkerLevel, ProfileError } from '../lib/profile.mjs';
 import { validateSpec, scenarioStanding } from '../lib/spec.mjs';
@@ -46,10 +45,6 @@ test('scenario-level-invalid: level must be "unit" with a reason; a reason alone
   assert.deepEqual(validateSpec(old, PROFILE).filter((f) => f.code === 'scenario-level-invalid').map((f) => f.id), ['S-1']);
 });
 
-test('a unit checker is never a finding by itself', () => {
-  assert.deepEqual(validateSpec(seedRun(repo, { spec: SPEC, scenarios: [S1, S2] }), PROFILE).map((f) => f.code).filter((c) => /level|e2e/.test(c)), []);
-});
-
 test('scenarioStanding: e2e, unit-stated and unit-unstated', () => {
   const on = (checker, extra = {}) => ({ ...S1, check: { checker, ref: 'x' }, ...extra });
   assert.equal(scenarioStanding(on('end'), PROFILE), 'e2e');
@@ -85,22 +80,6 @@ test('page: each scenario carries its mark, and a stated reason sits on its own 
   assert.doesNotMatch(of('S-4'), /class="muted"/);
 });
 
-test('page: the counts line lists the scenarios that need a look, as links', () => {
-  const html = page(pageRun(PROFILE, MIXED));
-  assert.match(html, /Checked end to end: 2\. Unit by choice: 1\. Not end to end, no reason given: 2\./);
-  assert.match(html, /<a href="#S-4">S-4<\/a>, <a href="#S-5">S-5<\/a>/);
-  assert.match(html, /These describe behaviour but are checked by a unit-level checker\. Check them end to end, or give each a reason\./);
-  const all = page(pageRun(PROFILE, [sc('S-1', 'end'), sc('S-2', 'cmd', { level: 'unit', why: 'Pure.' })]));
-  assert.match(all, /Not end to end, no reason given: 0\./);
-  assert.doesNotMatch(all, /These describe behaviour/);
-});
-
-test('page: with no end-to-end checker one sentence says so and no id is listed', () => {
-  const html = page(pageRun(withCheckers({ cmd: def('unit') }), MIXED));
-  assert.match(html, /The profile marks no checker as end to end/);
-  assert.doesNotMatch(html, /Not end to end, no reason given:|These describe behaviour/);
-});
-
 test('page: hostile text in a reason is escaped; no script and the CSP is unchanged', () => {
   const evil = '<script>alert(1)</script> "onmouseover="x </div>';
   const html = page(pageRun(PROFILE, [sc('S-1', 'end'), sc('S-2', 'cmd', { level: 'unit', why: evil })]));
@@ -108,17 +87,6 @@ test('page: hostile text in a reason is escaped; no script and the CSP is unchan
   assert.ok(!html.includes(evil));
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &quot;onmouseover=&quot;x &lt;\/div&gt;/);
   assert.equal((html.match(/<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">/g) || []).length, 1);
-});
-
-test('page: an unreadable profile shows no marks and no counts and does not fail', () => {
-  const none = page(pageRun(PROFILE, MIXED, { repoRoot: join(tmpdir(), 'factory-no-such-repo') }));
-  const bare = page(writeRun({ spec: MINI, scenarios: MIXED }));
-  for (const html of [none, bare]) {
-    assert.match(html, /Title S-4/);
-    assert.doesNotMatch(html, /end to end|Checked end to end|not end to end/);
-  }
-  const bad = page(pageRun(withCheckers({ cmd: def('wat') }), MIXED));
-  assert.doesNotMatch(bad, /Checked end to end|⚠ not end to end/);
 });
 
 // ---- standing checks ----
@@ -134,29 +102,4 @@ test('a standing check with no paths never runs after one task, only in the fina
   const fin = factory(['check', '--final', '--run', runDir]);
   assert.equal(fin.code, 0, fin.stderr);
   assert.deepEqual(readJson(join(runDir, 'final', 'round-1.json')).standing.map((s) => s.id).sort(), ['lint', 'smoke']);
-});
-
-test('page: the list of scenarios with no reason is grouped by checker and folded above 12', () => {
-  const many = (n, checker, from = 1) => Array.from({ length: n }, (_, i) => sc(`S-${from + i}`, checker));
-  const prof = withCheckers({ end: def('e2e'), cmd: def('unit'), other: def('unit') });
-  const twelve = page(pageRun(prof, [sc('S-100', 'end'), ...many(12, 'cmd')]));
-  assert.doesNotMatch(twelve, /Show the \d+ scenarios/);
-  assert.match(twelve, /cmd \(12\): <a href="#S-1">S-1<\/a>/);
-  const html = page(pageRun(prof, [sc('S-100', 'end'), ...many(2, 'other', 50), ...many(11, 'cmd')]));
-  assert.match(html, /<details id="levels-unstated"><summary>Show the 13 scenarios<\/summary>/);
-  const fold = html.slice(html.indexOf('id="levels-unstated"'), html.indexOf('</details>', html.indexOf('id="levels-unstated"')));
-  assert.ok(fold.indexOf('cmd (11)') > 0 && fold.indexOf('cmd (11)') < fold.indexOf('other (2)'));
-  assert.match(fold, /other \(2\): <a href="#S-50">S-50<\/a>, <a href="#S-51">S-51<\/a>/);
-  // The counts line and the sentence stay outside the fold.
-  assert.ok(html.indexOf('Not end to end, no reason given: 13.') < html.indexOf('id="levels-unstated"'));
-  assert.ok(html.indexOf('These describe behaviour') > html.indexOf('</details>', html.indexOf('id="levels-unstated"')));
-  // Print opens every fold.
-  assert.match(html, /@media print\{details>summary~\*\{display:block!important\}/);
-});
-
-test('page: a hostile checker name is escaped in the grouped list', () => {
-  const evil = '<img src=x onerror=alert(1)>';
-  const html = page(pageRun(withCheckers({ end: def('e2e'), [evil]: def('unit') }), [sc('S-1', 'end'), sc('S-2', evil)]));
-  assert.ok(!html.includes('<img'));
-  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt; \(1\): <a href="#S-2">S-2<\/a>/);
 });

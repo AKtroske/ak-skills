@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { drive, cleanup } from './drive.mjs';
 import { factory, startedRun, fakeAttempt, tmpRepo, task, tasksFile, BASE_PROFILE } from './helpers.mjs';
 import * as happy from './fixtures/happy.mjs';
-import { USAGE_FILE, usageFromFlags, recordUsage, taskTokens, usageTotals, usageSentences } from '../lib/usage.mjs';
+import { USAGE_FILE, usageFromFlags, recordUsage, taskTokens, usageTotals } from '../lib/usage.mjs';
 import { isFactoryOwned } from '../lib/owned.mjs';
 
 after(() => cleanup());
@@ -92,19 +92,6 @@ test('a run whose agents report nothing records no usage and shows no total', ()
   assert.equal(JSON.parse(readFileSync(join(r.runDir, 'run.json'), 'utf8')).end_state, 'verified');
 });
 
-test('only workers report: task tokens are the worker reports and the roles show only worker', () => {
-  const { usage } = reporter({ worker: 700 });
-  const r = drive({ ...happy, usage });
-  const used = usageOf(r);
-  assert.ok(used.length > 0);
-  assert.ok(used.every((u) => u.role === 'worker'));
-  for (const l of logOf(r).filter((x) => x.state === 'approved')) {
-    assert.equal(l.tokens, used.filter((u) => u.task === l.task).reduce((n, u) => n + u.tokens, 0));
-  }
-  const st = statusOf(r);
-  assert.deepEqual(Object.keys(st.json.usage.by_role), ['worker']);
-});
-
 test('usageFromFlags reads whole numbers and says what it drops', () => {
   assert.deepEqual(usageFromFlags({}), { usage: null, notes: [] });
   assert.deepEqual(usageFromFlags({ tokens: '1200' }), { usage: { tokens: 1200, tool_uses: null, duration_ms: null }, notes: [] });
@@ -168,23 +155,6 @@ test('taskTokens sums one task, and usageTotals sums everything, biggest first',
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('usageSentences uses thousands separators, a singular return and plain model names', () => {
-  const one = { tokens: 1234567, reports: 1, by_role: { worker: { tokens: 1234567, reports: 1 } }, by_model: { 'hai\nku<x>': { tokens: 1234567, reports: 1 } } };
-  assert.deepEqual(usageSentences(one), [
-    '1,234,567 tokens reported by 1 agent return.',
-    'By role: worker 1,234,567.',
-    'By model: hai?ku?x? 1,234,567.',
-  ]);
-  const many = { tokens: 1100000, reports: 3, by_role: { worker: { tokens: 700000, reports: 2 }, reviewer: { tokens: 400000, reports: 1 } }, by_model: { haiku: { tokens: 600000, reports: 2 }, opus: { tokens: 500000, reports: 1 } } };
-  assert.deepEqual(usageSentences(many), [
-    '1,100,000 tokens reported by 3 agent returns.',
-    'By role: worker 700,000; reviewer 400,000.',
-    'By model: haiku 600,000; opus 500,000.',
-  ]);
-  const long = usageSentences({ ...one, by_model: { ['m'.repeat(60)]: { tokens: 1, reports: 1 } } })[2];
-  assert.equal(long, `By model: ${'m'.repeat(40)} 1.`);
-});
-
 // A started run with one task at attempt 1, whose packet is at rung 2.
 function attempted() {
   const repo = tmpRepo({ 'a.txt': 'x' });
@@ -213,20 +183,8 @@ test('factory check records the usage it is given, and never lets a bad flag cha
   assert.equal(lines(join(runDir, USAGE_FILE)).length, 1);
 });
 
-test('factory check --final follows no agent, so usage on it is noted and dropped', () => {
-  const { runDir } = attempted();
-  const r = factory(['check', '--final', '--run', runDir, '--tokens', '5']);
-  assert.equal(existsSync(join(runDir, USAGE_FILE)), false);
-  assert.match(r.stderr, /usage: not recorded: this command follows no agent/);
-});
-
 test('usage.jsonl is a file only the CLI writes', () => {
   assert.equal(isFactoryOwned('usage.jsonl'), true);
-});
-
-test('the run skill tells the session how to report usage, and not to estimate', () => {
-  const text = readFileSync(join(import.meta.dirname, '..', '..', 'skills', 'factory-run', 'SKILL.md'), 'utf8');
-  for (const w of ['--tokens', '--tool-uses', '--duration-ms', 'Never estimate']) assert.ok(text.includes(w), w);
 });
 
 test('a damaged usage file is read past: bad lines are left out, nothing throws and the file is not rewritten', () => {

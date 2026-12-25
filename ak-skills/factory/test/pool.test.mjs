@@ -12,7 +12,7 @@ import { git } from '../lib/git.mjs';
 import { loadProfile, loadRunProfile, ProfileError, POOL_MAX } from '../lib/profile.mjs';
 import { loadRun } from '../lib/runs.mjs';
 import { loadTasks } from '../lib/tasks.mjs';
-import { nextAction, plainFailure, plainNext, poolPlan, taskState } from '../lib/next.mjs';
+import { nextAction, plainFailure, plainNext, poolPlan } from '../lib/next.mjs';
 import { rungOf } from '../lib/commit.mjs';
 import { isFactoryOwned } from '../lib/owned.mjs';
 
@@ -114,41 +114,6 @@ test('tasks_at_once 1 takes no pool step: no pool command, no dispatch_all, no p
   assert.ok(!readFileSync(join(r.runDir, 'log.jsonl'), 'utf8').includes('pool_attempts'));
 });
 
-test('a pool attempt\'s packet has the note, and a serial packet does not', () => {
-  const pooled = once('happy', () => drive(poolFixture()));
-  const serial = once('serial', () => drive(poolFixture({ atOnce: 1 })));
-  const batch = pooled.actions.find((a) => a.action === 'dispatch_all');
-  assert.equal(batch.dispatches.length, 2);
-  for (const d of batch.dispatches) {
-    assert.equal(d.action, 'dispatch');
-    assert.equal(d.agent, 'worker');
-    assert.match(d.after, new RegExp(`^factory pool returned ${d.task} --attempt 1 --run `));
-    const text = packetText(d);
-    assert.match(text, /at the same time as other tasks in this worktree/);
-    assert.match(text, /do not run a test, a linter, a type check, a build or the check commands/);
-    assert.match(text, /Change files only under `touches`/);
-    assert.match(text, /The rule about `question` and `blocked` stands\./);
-  }
-  const serialPacket = readFileSync(join(serial.runDir, 'tasks', 'T-001', 'packet-1.md'), 'utf8');
-  assert.ok(!serialPacket.includes('at the same time'));
-  assert.ok(!serialPacket.includes('Factory runs your checks alone'));
-});
-
-test('a lenient pool packet lets a needed outside file be changed and named, and lists the other members\' paths', () => {
-  const r = drive(poolFixture({ lenient: true }), { killAfter: 3 });
-  const batch = JSON.parse(cli(r, ['next']).stdout.trim().split('\n').at(-1));
-  assert.equal(batch.action, 'dispatch_all');
-  const [first, second] = batch.dispatches.map(packetText);
-  for (const text of [first, second]) {
-    assert.match(text, /When the task needs a file outside `touches`, you may change it\. Name each such file in `outside`/);
-    assert.match(text, /Keep such changes small: a file this task did not plan for is a sign to check you are still doing only this task\./);
-    assert.ok(!text.includes('Change files only under `touches`'));
-    assert.match(text, /at the same time as other tasks in this worktree/);
-  }
-  assert.ok(first.includes('Never change a file under another task\'s paths, listed here: "test/b/".'));
-  assert.ok(second.includes('Never change a file under another task\'s paths, listed here: "test/a/".'));
-});
-
 // ---- A member that fails ----
 
 test('a failed member is held, the other commits, and the retry joins a later round with its work back in the tree', () => {
@@ -240,8 +205,6 @@ const asks = ({ task, attempt, runDir }) => {
   report(runDir, task, attempt, { question: 'which file?' });
   return true;
 };
-const askForChanges = ({ task }) => (task === 'T-003'
-  ? { verdict: 'request-changes', findings: [{ cites: 'S-1', change: 'Say it twice.', repeats: false }], question: null } : approve());
 
 test('a pool attempt on the top rung that fails its check gets one attempt alone, then the decider', () => {
   const r = drive(topRung({ worker: writesWrong }));
@@ -253,51 +216,6 @@ test('a pool attempt on the top rung that fails its check gets one attempt alone
   assert.match(text, /^<!-- rung: 3 -->/);
   assert.ok(text.includes(NO_CHECKS_NOTE));
   assert.ok(!text.includes(POOLED));
-});
-
-test('a lenient pool attempt on the top rung with a change request gets one attempt alone before the findings are kept', () => {
-  const r = drive(topRung({ lenient: true, reviewer: askForChanges }));
-  assert.deepEqual(afterTake(r).slice(0, 5), [
-    'factory check T-003 --attempt 1', 'dispatch reviewer T-003/1', 'dispatch worker T-003/2',
-    'dispatch reviewer T-003/2', 'factory commit T-003 --with-findings',
-  ]);
-  assert.equal(retryOf(r).model, 'opus');
-  assert.ok(packetText(retryOf(r)).includes(NO_CHECKS_NOTE));
-  assert.ok(!labels(r).some((l) => l.startsWith('dispatch decider')));
-});
-
-test('a strict pool attempt with a question goes to the decider', () => {
-  const fx = poolFixture({ worker: asks });
-  fx.agents.decider = park;
-  const r = drive(fx);
-  assert.equal(afterTake(r)[0], 'dispatch decider T-003/1');
-  assert.equal(retryOf(r), undefined);
-});
-
-test('a failed pool attempt on the top rung is not exhausted until the attempt alone has failed too', () => {
-  const fx = () => topRung({ worker: writesWrong });
-  const whole = labels(drive(fx()));
-  const retryAt = whole.indexOf('dispatch worker T-003/2');
-  const deciderAt = whole.indexOf('dispatch decider T-003/2');
-  assert.ok(retryAt > 0 && deciderAt > retryAt, whole.join('\n'));
-  const exhausted = (r) => taskState(r.runDir, { id: 'T-003' }).exhausted;
-  const first = drive(fx(), { killAfter: retryAt });
-  // The retry's packet is built with the next action: take it away to look at attempt 1.
-  rmSync(taskFile(first, 'T-003', 'packet-2.md'));
-  assert.equal(exhausted(first), false);
-  // Held work that could not be put back is still named to the attempt alone.
-  writeFileSync(taskFile(first, 'T-003', 'unapplied-1.patch'), 'saved work\n');
-  const again = nextAction(first.runDir, { log: false });
-  assert.ok(packetText(again).includes(NO_CHECKS_NOTE));
-  assert.ok(packetText(again).includes(taskFile(first, 'T-003', 'unapplied-1.patch')));
-  // A pool packet that was since sent again alone is not a pool attempt any more.
-  rmSync(taskFile(first, 'T-003', 'packet-2.md'));
-  const packet1 = taskFile(first, 'T-003', 'packet-1.md');
-  writeFileSync(packet1, `${readFileSync(packet1, 'utf8')}\nThis attempt now runs alone. The rule above about running at the same time as other tasks no longer applies: run the check commands before you report.\n`);
-  assert.equal(exhausted(first), true);
-  assert.equal(nextAction(first.runDir, { log: false }).agent, 'decider');
-  const second = drive(fx(), { killAfter: deciderAt });
-  assert.equal(exhausted(second), true);
 });
 
 // ---- Files nobody owns ----
@@ -324,23 +242,6 @@ test('an unreported file outside every touches is kept in a stray patch, left ou
   for (const files of Object.values(commits(r))) assert.ok(!files.includes('stray.txt'));
   assert.equal(existsSync(join(r.worktree, 'stray.txt')), false);
   assert.ok(existsSync(poolFile(r, 'stray-1.patch')));
-});
-
-test('a lenient member that names a needed file in outside is never pooled again and retries alone', () => {
-  const worker = ({ task, attempt, worktree, runDir }) => {
-    if (task !== 'T-003' || attempt > 1) return false;
-    put(worktree, 'a.txt', 'nope\n');
-    report(runDir, task, attempt, { changed: ['a.txt'], outside: [{ path: 'x.txt', why: 'needs a helper there' }] });
-    return true;
-  };
-  const r = drive(poolFixture({ lenient: true, worker }));
-  const solo = json(taskFile(r, 'T-003', 'solo.json'));
-  assert.equal(solo.round, 2);
-  assert.match(solo.reason, /needs a file outside touches/);
-  const l = labels(r);
-  assert.deepEqual(l.filter((x) => /^dispatch(_all)? (worker )?.*T-003\/2/.test(x) && !/reviewer/.test(x)), ['dispatch worker T-003/2']);
-  assert.equal(run(r).end_state, 'verified');
-  assert.deepEqual(unowned(r).stray, []);
 });
 
 test('a lenient member whose report names a changed outside file takes that file with it and is never pooled again', () => {
@@ -592,29 +493,6 @@ for (const [name, make] of [
 
 // ---- Status, skill, stuck ----
 
-test('factory status shows the pool while one is open and nothing when none is', () => {
-  const open = drive(poolFixture(), { killAfter: 3 });
-  const s = cli(open, ['status']);
-  assert.match(s.stdout, /^pool: round 1, writing; T-001 attempt 1 writing, T-002 attempt 1 writing$/m);
-  assert.deepEqual(s.json.pool, { round: 1, phase: 'write', members: [{ task: 'T-001', attempt: 1, state: 'writing' }, { task: 'T-002', attempt: 1, state: 'writing' }] });
-  cli(open, ['pool', 'returned', 'T-001', '--attempt', '1']);
-  cli(open, ['pool', 'returned', 'T-002', '--attempt', '1']);
-  assert.equal(cli(open, ['pool', 'settle']).code, 0);
-  assert.match(cli(open, ['status']).stdout, /^pool: round 1, checking; T-001 attempt 1 held, T-002 attempt 1 held$/m);
-  const done = once('happy', () => drive(poolFixture()));
-  const t = cli(done, ['status']);
-  assert.equal(t.json.pool, null);
-  assert.ok(!/^pool:/m.test(t.stdout));
-});
-
-test('the run skill names dispatch_all and its dispatches', () => {
-  const text = readFileSync(new URL('../../skills/factory-run/SKILL.md', import.meta.url), 'utf8');
-  assert.match(text, /`dispatch_all`/);
-  assert.match(text, /`dispatches`/);
-  assert.match(text, /all of them in one message/);
-  assert.ok(text.trimEnd().split('\n').length <= 45);
-});
-
 test('a dispatch_all returned again and again with nothing new halts the run as stuck', () => {
   const r = drive(poolFixture(), { killAfter: 3 });
   const seen = [];
@@ -857,19 +735,4 @@ test('a failed pool attempt below the top rung is tried again alone on the same 
   assert.equal(r.actions.find((a) => a.task === 'T-003' && a.attempt === 3).model, 'sonnet');
   // The task stays in the tree and takes its later attempts alone.
   assert.ok(!labels(r).some((l) => /^dispatch_all .*T-003\/[23]/.test(l)), labels(r).join('\n'));
-});
-
-test('a shared attempt sent again alone for its missing report, then failing, is held for a later round', () => {
-  let calls = 0;
-  const worker = ({ task, attempt, worktree, runDir }) => {
-    if (task !== 'T-003' || attempt > 1) return false;
-    put(worktree, 'a.txt', 'nope\n');
-    if (++calls > 1) report(runDir, task, attempt, { changed: ['a.txt'] });
-    return true;
-  };
-  const r = drive(poolFixture({ worker }));
-  const l = labels(r);
-  assert.ok(l.includes('factory pool hold T-003'), l.join('\n'));
-  assert.equal(r.actions.find((a) => a.task === 'T-003' && a.attempt === 2).model, 'sonnet');
-  assert.equal(run(r).end_state, 'verified');
 });

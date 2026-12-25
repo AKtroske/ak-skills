@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, symlinkSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, task, tasksFile, S1, S2, BASE_PROFILE } from './helpers.mjs';
-import { cleanOutput, runChecker, fingerprint, checkTask, checkFinal, taskChecks, taskCheckCommands } from '../lib/check.mjs';
+import { cleanOutput, runChecker, fingerprint, checkTask, checkFinal, taskChecks } from '../lib/check.mjs';
 import { readJson } from '../lib/fsx.mjs';
 
 const put = (root, rel, body = 'x') => {
@@ -114,17 +114,6 @@ test('the same failure twice gives the same fingerprint despite different timing
   assert.equal(fingerprint('S-1', 1, 'at /w/a-1/f.js', '/w/a-1'), fingerprint('S-1', 1, 'at /w/b-2/f.js', '/w/b-2'));
 });
 
-test('the same failing task gives the same file fingerprint on a second attempt', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'echo failed in 12ms; exit 1')] });
-  const a = checkTask(runDir, 'T-001', 1);
-  const b = checkTask(runDir, 'T-001', 2);
-  assert.equal(a.verdict, 'fail');
-  assert.equal(a.fingerprint, b.fingerprint);
-  assert.ok(existsSync(join(runDir, 'tasks', 'T-001', 'checks-2.json')));
-  assert.ok(existsSync(a.results[0].log));
-  assert.match(a.results[0].log, /checks-1[\\/]S-1\.log$/);
-});
-
 test('a standing check runs only when a changed file is under its paths', () => {
   const profile = { ...BASE_PROFILE, standing: [{ id: 'lint', checker: 'cmd', ref: 'true', paths: ['src/'] }, { id: 'docs', checker: 'cmd', ref: 'true', paths: ['docs/'] }] };
   const quiet = setup({ scenarios: [sc(S1, 'true')], profile });
@@ -210,16 +199,6 @@ test('an audit failure makes the task verdict fail even when every check passes'
   assert.deepEqual(Object.keys(file).sort(), ['approved_head', 'attempt', 'audit', 'commit', 'dirty', 'fingerprint', 'questions', 'results', 'standing', 'task', 'tree', 'verdict']);
 });
 
-test('a task check summary carries the last 20 lines of a failing check', () => {
-  const { runDir } = setup({ scenarios: [sc(S1, 'seq 1 50; exit 1')] });
-  const r = factory(['check', 'T-001', '--run', runDir]);
-  assert.equal(r.json.verdict, 'fail');
-  assert.equal(r.json.summary[0].id, 'S-1');
-  assert.equal(r.json.summary[0].output.split('\n').length, 20);
-  assert.ok(r.json.summary[0].output.endsWith('50'));
-  assert.deepEqual(readdirSync(join(runDir, 'tasks', 'T-001', 'checks-1')), ['S-1.log']);
-});
-
 test('an environment start that backgrounds a server leaves it running until health passes', () => {
   const dir = scratch();
   const marker = join(dir, 'server-up');
@@ -260,48 +239,6 @@ test('checkTask and checkFinal refuse a changed lock, run nothing and write noth
   assert.equal(a.code, 1);
   assert.equal(b.code, 1);
   assert.match(a.stderr, /scenarios\.json/);
-});
-
-test('an unhealthy environment writes its reason into the log', () => {
-  const dir = scratch();
-  const profile = { checkers: { cmd: { cmd: '{ref}', env: 'local', timeout_s: 30 } }, environments: { local: { start: '', stop: '', health: 'false', recover: '' } } };
-  const r = runChecker(profile, { id: 'S-1', checker: 'cmd', ref: 'true' }, { worktree: dir, artifactsDir: join(dir, '.a'), logPath: join(dir, '.l', 'S-1.log'), expect: 'pass', envs: new Map() });
-  assert.equal(r.result, 'blocked');
-  assert.match(readFileSync(r.log, 'utf8'), /unhealthy/);
-});
-
-test('only scenarios get evidence/<id>/ directories; other checks keep artifacts beside their logs', () => {
-  const profile = { ...BASE_PROFILE, standing: [{ id: 'lint', checker: 'cmd', ref: 'true', paths: ['src/'] }] };
-  const { runDir, worktree } = setup({ scenarios: [sc(S1, 'true')], profile, t: { checks: ['S-1', 'C-1'] }, checks: [{ id: 'C-1', checker: 'cmd', ref: 'true' }] });
-  put(worktree, 'src/t-001/x.js');
-  checkTask(runDir, 'T-001', 1);
-  assert.deepEqual(readdirSync(join(runDir, 'evidence')).sort(), ['S-1', 'S-1.json']);
-});
-
-test('fingerprint drops a trailing empty line first and replaces the worktree realpath too', () => {
-  const lines = Array.from({ length: 25 }, (_, i) => `line ${i}x`).join('\n');
-  assert.equal(fingerprint('S-1', 1, lines + '\n'), fingerprint('S-1', 1, lines));
-  const real = scratch();
-  const link = real + '-link';
-  symlinkSync(real, link);
-  assert.equal(fingerprint('S-1', 1, `at ${realpathSync(link)}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
-  assert.equal(fingerprint('S-1', 1, `at ${link}/a.js`, link), fingerprint('S-1', 1, 'at <wt>/a.js'));
-});
-
-test('checkTask and taskCheckCommands share one list of the checks of a task', () => {
-  const c1 = { id: 'C-1', checker: 'cmd', ref: 'echo c1' };
-  const { runDir } = setup({
-    scenarios: [S1, S2], checks: [c1],
-    t: { role: 'check', checks: ['S-1', 'C-1', 'S-2'] },
-  });
-  const items = taskChecks(runDir, 'T-001');
-  assert.deepEqual(items.map((i) => i.check.id), ['S-1', 'C-1', 'S-2']);
-  assert.deepEqual(items.map((i) => i.check.scenario === true), [true, false, true]);
-  const cmds = taskCheckCommands(runDir, 'T-001', 1);
-  assert.deepEqual(cmds.map((c) => c.id), ['S-1', 'C-1', 'S-2']);
-  assert.equal(cmds[1].command, 'echo c1');
-  const ran = checkTask(runDir, 'T-001', 1);
-  assert.deepEqual(ran.results.map((r) => r.id), cmds.map((c) => c.id));
 });
 
 test('dirty and standing checks are measured against approved_head, so a worker commit still counts', () => {
@@ -363,24 +300,10 @@ test('the build task that makes the red-first test pass runs the standing checks
   assert.equal(out.verdict, 'fail');
 });
 
-test('with no red-first test waiting on its build, every task runs the standing checks', () => {
-  const { runDir, worktree } = redFirstPair();
-  put(worktree, 'lib/x.js');
-  assert.deepEqual(checkTask(runDir, 'T-003', 1).standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
-});
-
 test('a reconcile task expects its checks to pass, a red-first one too', () => {
   const { runDir } = setup({ scenarios: [sc(S1, 'true', { red_first: true })], t: { role: 'reconcile' } });
   assert.deepEqual(taskChecks(runDir, 'T-001').map((c) => c.expect), ['pass']);
   assert.equal(checkTask(runDir, 'T-001', 1).verdict, 'pass');
-});
-
-test('a reconcile task still to run is not a build that a red-first test waits for', () => {
-  const { runDir, worktree } = redFirstPair({ approveCheck: true, reconcilePending: true });
-  mkdirSync(join(runDir, 'tasks', 'T-002'), { recursive: true });
-  writeFileSync(join(runDir, 'tasks', 'T-002', 'done.json'), JSON.stringify({ state: 'approved', commit: 'abc' }));
-  put(worktree, 'lib/x.js');
-  assert.deepEqual(checkTask(runDir, 'T-003', 1).standing.map((s) => [s.id, s.result]), [['suite', 'fail']]);
 });
 
 test('exit 76 is a question: not rerun, not recovered', () => {

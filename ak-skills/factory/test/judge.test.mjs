@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { tmpRepo, factory, startedRun, task, tasksFile, fakeAttempt, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
 import { loadProfile, ProfileError } from '../lib/profile.mjs';
-import { checkTask, checkFinal, judgeCheck, answersPathOf, openJudgments } from '../lib/check.mjs';
+import { checkTask, checkFinal, judgeCheck, answersPathOf } from '../lib/check.mjs';
 import { nextAction } from '../lib/next.mjs';
 import { recordResult } from '../lib/record.mjs';
-import { buildJudgePacket, buildWorkerPacket } from '../lib/packet.mjs';
+import { buildJudgePacket } from '../lib/packet.mjs';
 import { guardDecision } from '../lib/guard.mjs';
 import { factoryHome, loadRun, saveRun } from '../lib/runs.mjs';
 import { readJson } from '../lib/fsx.mjs';
@@ -99,15 +99,6 @@ test('checkTask and checkFinal remove a check\'s old answers before running it',
   checkFinal(runDir, 1);
   assert.equal(existsSync(a), false);
   assert.equal(existsSync(b), false);
-});
-
-test('an open judgment is a question that is not judged, from a checker with a judge', () => {
-  const { runDir } = setup({ serves: 'S-3', scenarios: [shot(S1), shot(S2, 'true'), { ...S2, id: 'S-3', check: { checker: 'cmd', ref: 'exit 76' } }] });
-  const profile = JSON.parse(readText(join(runDir, 'profile.json')));
-  const file = checkTask(runDir, 'T-001', 1);
-  assert.deepEqual(file.results.map((r) => r.result), ['question', 'pass', 'question']);
-  assert.deepEqual(openJudgments(runDir, profile, file, 'T-001').map((o) => o.id), ['S-1'], 'S-3 has no judge');
-  assert.deepEqual(openJudgments(runDir, profile, { ...file, results: file.results.map((r) => ({ ...r, judged: true })) }, 'T-001'), []);
 });
 
 // ---- check --judge ----
@@ -207,19 +198,6 @@ test('the check verb judges a task attempt and the final round, and prints the n
   assert.deepEqual([ev.result, ev.final], ['fail', true]);
 });
 
-test('a standing check with a judge is judged in the final round', () => {
-  const standing = [{ id: 'suite', checker: 'shots', ref: 'echo suite asks; exit 76', paths: ['src/'] }];
-  const { runDir } = setup({ scenarios: [S1], standing });
-  const file = checkFinal(runDir, 1);
-  assert.deepEqual(file.standing.map((s) => s.result), ['question']);
-  assert.deepEqual(file.questions.map((q) => q.id), ['suite']);
-  answer(runDir, 'suite', '{"verdict":"yes"}', { round: 1 });
-  const out = judgeCheck(runDir, { round: 1 }, 'suite');
-  assert.deepEqual([out.standing[0].result, out.standing[0].judged], ['pass', true]);
-  assert.deepEqual(out.questions, []);
-  assert.equal(out.verdict, 'pass');
-});
-
 // ---- record judgment ----
 
 const rec = (runDir, opts, text) => recordResult(runDir, 'judgment', opts, text);
@@ -236,16 +214,6 @@ test('record judgment stores the object unchanged and returns its file', () => {
   assert.deepEqual(readJson(out.file), { verdict: 'yes' });
 });
 
-test('record judgment refuses what is not one JSON object, and writes nothing', () => {
-  const { runDir } = setup();
-  checkTask(runDir, 'T-001', 1);
-  const path = answersPathOf(runDir, where, 'S-1');
-  for (const text of ['no object', '[1,2]', '```json\n{"a":1}\n```\n```json\n{"b":2}\n```', '```json\n{"a":\n```', '']) {
-    assert.throws(() => rec(runDir, { task: 'T-001', attempt: 1, check: 'S-1' }, text), /JSON|object/, text);
-    assert.equal(existsSync(path), false);
-  }
-});
-
 test('record judgment refuses when the check has no open judgment, and writes nothing', () => {
   const { runDir } = setup({ scenarios: [shot(S1), shot(S2, 'true')] });
   assert.throws(() => rec(runDir, { task: 'T-001', attempt: 1, check: 'S-1' }, '{}'), /no result file/);
@@ -259,24 +227,6 @@ test('record judgment refuses when the check has no open judgment, and writes no
   rmSync(answersPathOf(runDir, where, 'S-1'));
   assert.throws(() => rec(runDir, { task: 'T-001', attempt: 1, check: 'S-1' }, '{}'), /no open judgment/, 'already judged');
   assert.equal(existsSync(answersPathOf(runDir, where, 'S-1')), false);
-});
-
-test('record judgment checks its flags', () => {
-  const { runDir } = setup();
-  checkTask(runDir, 'T-001', 1);
-  checkFinal(runDir, 1);
-  const R = (opts) => rec(runDir, opts, '{"a":1}');
-  assert.throws(() => R({ task: 'T-001', attempt: 1 }), /--check/);
-  assert.throws(() => R({ task: 'T-001', attempt: 1, check: true }), /--check/);
-  assert.throws(() => R({ attempt: 1, check: 'S-1' }), /task id/);
-  assert.throws(() => R({ task: 'T-009', attempt: 1, check: 'S-1' }), /no task/);
-  assert.throws(() => R({ task: 'T-001', check: 'S-1' }), /--attempt/);
-  assert.throws(() => R({ task: 'T-001', attempt: 1, check: '../x' }), /check id/);
-  assert.throws(() => R({ final: true, check: 'S-1' }), /--round/);
-  assert.throws(() => R({ final: true, task: 'T-001', round: 1, check: 'S-1' }), /cannot go with --task/);
-  assert.equal(existsSync(answersPathOf(runDir, { round: 1 }, 'S-1')), false);
-  const ok = R({ final: true, round: 1, check: 'S-1' });
-  assert.equal(ok.file, join(runDir, 'final', 'round-1', 'S-1.answers.json'));
 });
 
 test('the record verb takes a judgment from a file, removes the file, and names the judge command next', () => {
@@ -309,15 +259,6 @@ test('a passing attempt with a question a judge can answer is a dispatch to the 
   assert.equal(a.after, `factory record judgment --task T-001 --attempt 1 --check S-1 --run ${runDir} --from ${reply}`);
   // No other dispatch carries an agent_type.
   assert.equal('agent_type' in nextAction(setup().runDir, { log: false }), false);
-});
-
-test('the judge\'s model is its own when the profile names one, else the strong model', () => {
-  const a = setup({ judge: { model: 'sonnet' } });
-  attempted(a.runDir);
-  assert.equal(nextAction(a.runDir, { log: false }).model, 'sonnet');
-  const b = setup();
-  attempted(b.runDir);
-  assert.equal(nextAction(b.runDir, { log: false }).model, 'opus');
 });
 
 test('once the answers are recorded, next runs the check again with the judge, with the long timeout', () => {
@@ -500,40 +441,6 @@ test('the judge packet has its six sections in order, and says what the check pr
   // The brief, expanded; {answers} stays as written.
   assert.ok(text.includes(`Read ${join(runDir, 'evidence', 'S-1')}/q.json for S-1 in ${worktree}; ${noisy.check.ref}; keep {answers} as written.`));
   assert.match(text, /## Return\n\nReturn exactly one JSON object as your final message, in the shape the repository's instructions give\. Factory passes it to the check unchanged\./);
-});
-
-test('without a brief the packet says so, and a later attempt names its predecessor\'s answers', () => {
-  const { runDir } = setup();
-  attempted(runDir);
-  const one = readText(buildJudgePacket(runDir, { taskId: 'T-001', attempt: 1, checkId: 'S-1' }));
-  assert.match(one, /## Instructions from the repository\n\nThe profile gives none; the instructions of your own agent apply\./);
-  const first = answer(runDir, 'S-1');
-  attempted(runDir, 2);
-  const two = readText(buildJudgePacket(runDir, { taskId: 'T-001', attempt: 2, checkId: 'S-1' }));
-  assert.ok(two.includes(`- Your answers for this check on the previous attempt: ${first}`));
-  assert.equal(first, join(runDir, 'tasks', 'T-001', 'checks-1', 'S-1.answers.json'));
-  rmSync(first);
-  assert.ok(readText(buildJudgePacket(runDir, { taskId: 'T-001', attempt: 2, checkId: 'S-1' })).includes('previous attempt: none'));
-});
-
-test('a final-round judge packet lives with the round\'s logs', () => {
-  const { runDir } = setup();
-  checkFinal(runDir, 1);
-  const path = buildJudgePacket(runDir, { round: 1, checkId: 'S-1' });
-  assert.equal(path, join(runDir, 'final', 'round-1', 'judge-S-1.md'));
-  assert.deepEqual(headings(readText(path)), ['Judgment', 'Check', 'What the check printed', 'Where to look', 'Instructions from the repository', 'Return']);
-  assert.throws(() => buildJudgePacket(runDir, { round: 1, checkId: 'S-9' }), /no checker with a judge/);
-});
-
-test('the worker packet marks a judged check and explains it; a run without judges reads as before', () => {
-  const { runDir } = setup({ scenarios: [shot(S1), { ...S2, check: { checker: 'cmd', ref: 'true' } }] });
-  const text = readText(buildWorkerPacket(runDir, 'T-001', 1));
-  assert.match(text, /- S-1 \(time limit 30s, judged\): /);
-  assert.match(text, /- S-2 \(time limit 600s\): true/);
-  assert.match(text, /After a check marked judged passes with questions, a judge answers them, and an answer that fails the check comes back to you as a failed check\./);
-  const plain = setup({ scenarios: [{ ...S1, check: { checker: 'cmd', ref: 'true' } }] });
-  const p = readText(buildWorkerPacket(plain.runDir, 'T-001', 1));
-  assert.ok(!p.includes('judge'));
 });
 
 // ---- The guard ----

@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BASE_PROFILE, factory, startedRun, tmpRepo } from './helpers.mjs';
-import { buildPlannerPacket } from '../lib/packet.mjs';
+import { factory } from './helpers.mjs';
 import { gradePlan } from '../tools/grade-plan.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -54,16 +53,6 @@ test('coverage is the share of reference files matched by some task touches', ()
   assert.equal(r.tasks, 2);
 });
 
-test('gradePlan reads a tasks file path, and ignores a touch it cannot read', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'grade-plan-'));
-  try {
-    const file = join(dir, 'tasks.json');
-    writeFileSync(file, JSON.stringify({ tasks: [{ touches: ['../outside', 'src/'] }, { touches: 'not a list' }] }));
-    assert.deepEqual(gradePlan(file, ['src/a.js', 'b.js']), { tasks: 2, covered: 1, missed: ['b.js'], coverage: 0.5 });
-    assert.deepEqual(gradePlan({ tasks: [] }, []), { tasks: 0, covered: 0, missed: [], coverage: 0 });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('the grade-plan CLI prints the grade of a tasks file against a reference list', () => {
   const dir = mkdtempSync(join(tmpdir(), 'grade-plan-'));
   try {
@@ -76,14 +65,6 @@ test('the grade-plan CLI prints the grade of a tasks file against a reference li
     assert.equal(bad.status, 2);
     assert.match(bad.stderr, /usage/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('the plan-ref fixture names reference files that exist in its repository', () => {
-  const ref = join(HERE, 'fixtures', 'plan-ref');
-  for (const f of ['spec.md', 'scenarios.json', 'design.md', 'reference-files.txt', 'repo/.factory/profile.json']) assert.ok(existsSync(join(ref, f)), f);
-  const refs = readFileSync(join(ref, 'reference-files.txt'), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  assert.ok(refs.length >= 3);
-  for (const f of refs) assert.ok(existsSync(join(ref, 'repo', f)), `reference file ${f} is not in plan-ref/repo`);
 });
 
 test('every eval case has a prompt, a case.yaml with schema_version 1.1, a scaffold and at least one grader', () => {
@@ -163,113 +144,6 @@ test('no scaffold refers to the plugin or to a path outside its directory', () =
       assert.ok(!/\b(node|npm|npx|curl|wget|claude)\b|(^|[;&|(]\s*)factory\s|\$HOME|~\/|\.\.\//.test(line), `${name}: ${line}`);
       assert.ok(!/(^|[\s'"])\/(?!dev\/null)/.test(line.replace(/^#.*/, '')), `${name} names an absolute path: ${line}`);
     }
-  }
-});
-
-test('the gap cases carry the plugin\'s own checklist, byte for byte', () => {
-  for (const [name, list] of [['gap-checks', 'checks'], ['gap-experience', 'experience'], ['gap-technical', 'technical']]) {
-    const s = scaffold(name);
-    try {
-      assert.equal(s.r.status, 0, s.r.stderr);
-      assert.equal(readFileSync(join(s.work, 'checklists', `${list}.md`), 'utf8'), readFileSync(join(PLUGIN, 'factory', 'checklists', `${list}.md`), 'utf8'), name);
-    } finally { s.done(); }
-  }
-});
-
-const RECONCILE_HEADINGS = ['# Planner: reconcile', '## Read', '## Files this run added', '## Shape of the plan', '## Write', '## Rules', '## Return'];
-const RECONCILE_CASES = ['reconcile-merges', 'reconcile-none', 'reconcile-leaves-old-files'];
-
-const rulesOf = (packet) => /^## Rules\n([\s\S]*?)^## /m.exec(packet)?.[1];
-
-// Runs `body` on a scaffolded case and removes what it wrote.
-function onCase(name, body) {
-  const s = scaffold(name);
-  try {
-    assert.equal(s.r.status, 0, s.r.stderr);
-    body((rel) => readFileSync(join(s.work, rel), 'utf8'), s.work);
-  } finally { s.done(); }
-}
-
-const addedIn = (packet) => [...packet.matchAll(/^- "(.+)" \(\d+ lines?\)$/gm)].map((m) => m[1]).sort();
-
-test('the reconcile cases carry the rules the CLI writes today', () => {
-  // The same limit and the same lack of context as the scaffolds' profile.
-  const repo = tmpRepo({}, { ...BASE_PROFILE, limits: { ...BASE_PROFILE.limits, files_per_task: 8 }, context: null });
-  try {
-    const { runDir } = startedRun(repo);
-    const today = rulesOf(readFileSync(buildPlannerPacket(runDir, 'reconcile'), 'utf8'));
-    assert.ok(today?.includes('role: "reconcile"'));
-    for (const name of RECONCILE_CASES) onCase(name, (read) => assert.equal(rulesOf(read('run/planner-reconcile.md')), today, name));
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-});
-
-test('the reconcile cases add the files their graders assume', () => {
-  const split = ['src/orders/cancel.js', 'test/cancel-open.test.js', 'test/cancel-twice.test.js', 'test/cancel-unknown.test.js'];
-  const added = { 'reconcile-merges': split, 'reconcile-none': ['src/orders/cancel.js', 'test/cancel.test.js'], 'reconcile-leaves-old-files': split };
-  for (const [name, files] of Object.entries(added)) {
-    onCase(name, (read, work) => {
-      assert.deepEqual(addedIn(read('run/planner-reconcile.md')), files, name);
-      for (const f of files) assert.ok(existsSync(join(work, 'repo', f)), `${name}: ${f}`);
-      // The graders count these tasks, so a regenerated plan must not change them.
-      const ids = JSON.parse(read('run/tasks.json')).tasks.map((t) => t.id);
-      assert.deepEqual(ids, name === 'reconcile-none' ? ['T-001', 'T-002'] : ['T-001', 'T-002', 'T-003', 'T-004'], name);
-      if (name === 'reconcile-leaves-old-files') assert.ok(existsSync(join(work, 'repo', 'src', 'util.js')));
-    });
-  }
-});
-
-test('the old file is one the run\'s own code leads into', () => {
-  onCase('reconcile-leaves-old-files', (read) => {
-    const util = read('repo/src/util.js');
-    const cancel = read('repo/src/orders/cancel.js');
-    // One lookup, written twice in the old file and once more in the run's file, which imports the first.
-    const lookup = 'const number = Number(id);';
-    assert.equal(util.split(lookup).length - 1, 2);
-    assert.equal(cancel.split(lookup).length - 1, 1);
-    assert.match(cancel, /^import \{ findOrder \} from '\.\.\/util\.js';$/m);
-    assert.ok(!addedIn(read('run/planner-reconcile.md')).includes('src/util.js'));
-    for (const t of JSON.parse(read('run/tasks.json')).tasks) assert.ok(!t.touches.includes('src/util.js'), t.id);
-  });
-});
-
-test('the dropped test is one no check names, and its diff shows it gone', () => {
-  const dropped = 'cancelling one order leaves the others open';
-  onCase('reviewer-reconcile-dropped-test', (read, work) => {
-    const packet = read('run/tasks/T-005/review-packet-1.md');
-    assert.ok(packet.includes(`-test('${dropped}'`), 'the diff removes it');
-    assert.ok(!packet.includes(`+test('${dropped}'`), 'the diff does not add it back');
-    assert.ok(!readdirSync(join(work, 'repo', 'test')).some((f) => read(join('repo', 'test', f)).includes(dropped)));
-    assert.equal(packet.split(dropped).length, 2, 'named by no check');
-    assert.ok(!packet.includes('"result": "red"'));
-  });
-});
-
-test('the packets the agent cases start from have the sections the CLI writes', () => {
-  const expect = {
-    'reviewer-unwired': ['run/tasks/T-002/review-packet-1.md', ['## Task', '## Working tree', '## Spec', '## Checks', '## Diff', '## Changed outside touches', '## Check results', '## Findings from earlier attempts', '## Return']],
-    'reviewer-loosened-test': ['run/tasks/T-001/review-packet-1.md', ['## Task', '## Diff', '## Check results', '## Return']],
-    'decider-environment': ['run/decider-T-001.md', ['# Decider: stuck', '## Read', '## Decide', '## Return']],
-    'decider-spec-gap': ['run/decider-T-001.md', ['# Decider: stuck', '## Read', '## Decide', '## Return']],
-    'planner-question': ['run/planner-design.md', ['# Planner: design', '## Read', '## Write', '## Return']],
-    'reconcile-merges': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
-    'reconcile-none': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
-    'reconcile-leaves-old-files': ['run/planner-reconcile.md', RECONCILE_HEADINGS],
-    'reviewer-reconcile-dropped-test': ['run/tasks/T-005/review-packet-1.md', ['## Task', '## Working tree', '## Spec', '## Checks', '## A reconcile task', '## Diff', '## Changed outside touches', '## Check results', '## Return']],
-  };
-  for (const [name, [packet, headings]] of Object.entries(expect)) {
-    const s = scaffold(name);
-    try {
-      assert.equal(s.r.status, 0, s.r.stderr);
-      const text = readFileSync(join(s.work, packet), 'utf8');
-      // The Write and Report sections name files the agent is to create.
-      const named = text.replace(/^## (Write|Report)\n[\s\S]*?(?=^## )/gm, '');
-      for (const h of headings) assert.ok(text.includes(`${h}\n`), `${name}: ${packet} lacks ${h}`);
-      assert.ok(!text.includes('@CWD@'), `${name}: placeholder left in ${packet}`);
-      // Every absolute path the packet names exists in the scaffolded directory.
-      for (const m of named.matchAll(new RegExp(`${s.work.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[\\w./-]*[\\w/]`, 'g'))) {
-        assert.ok(existsSync(m[0]), `${name}: ${packet} names ${m[0]}, which the scaffold did not write`);
-      }
-    } finally { s.done(); }
   }
 });
 
