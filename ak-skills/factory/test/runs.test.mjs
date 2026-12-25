@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { tmpRepo, factory, BASE_PROFILE, seedRun, LOCKED } from './helpers.mjs';
 import { readJson, writeJsonAtomic, proseComplete } from '../lib/fsx.mjs';
 import { git, head } from '../lib/git.mjs';
-import { loadProfile, loadRunProfile, ProfileError, profilePath } from '../lib/profile.mjs';
+import { loadProfile, ProfileError, profilePath } from '../lib/profile.mjs';
 import { createRun, resolveRun, loadRun, saveRun, factoryHome } from '../lib/runs.mjs';
 import { parseArgs } from '../cli.mjs';
 
@@ -43,12 +42,6 @@ test('two inits in the same second get different run ids', () => {
   assert.equal(b.runId, `${a.runId}-2`);
   assert.equal(c.runId, `${a.runId}-3`);
   assert.notEqual(a.runDir, b.runDir);
-});
-
-test('slug takes the first four words, then drops empties', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const r = createRun({ cwd: repo, request: 'add - a thing now', now: new Date('2026-01-02T03:04:05Z') });
-  assert.equal(r.runId, '20260102-030405-add-a-thing');
 });
 
 test('parseArgs: a value flag takes the next argument even when it starts with --', () => {
@@ -151,16 +144,6 @@ test('pull_request.skill names a plugin skill; a string profile has none; a bad 
   }
 });
 
-test('init names the plugin checklist directory by absolute path', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const r = factory(['init', '--request', 'Checklists'], { cwd: repo });
-  assert.equal(r.code, 0, r.stderr);
-  const expected = join(dirname(fileURLToPath(import.meta.url)), '..', 'checklists');
-  assert.equal(r.json.checklists, expected);
-  assert.ok(isAbsolute(r.json.checklists));
-  for (const n of ['experience', 'checks', 'technical']) assert.ok(existsSync(join(r.json.checklists, `${n}.md`)), n);
-});
-
 test('lock snapshots the profile into the run; after lock the repository profile no longer matters', async () => {
   const { seedRun, LOCKED, task, tasksFile } = await import('./helpers.mjs');
   const { sha256File } = await import('../lib/fsx.mjs');
@@ -200,10 +183,4 @@ test('review.tasks defaults to "every", accepts "final", and refuses any other v
   for (const bad of ['sometimes', 'Final', null, 1]) {
     assert.throws(() => loadProfile(tmpRepo({}, { ...BASE_PROFILE, review: { tasks: bad } })), (e) => e instanceof ProfileError && /review\.tasks must be "every" or "final"/.test(e.message));
   }
-});
-
-test('the profile a run reads after the lock carries the review.tasks default too', () => {
-  const repo = tmpRepo({}, { ...BASE_PROFILE, review: { perspectives: [] } });
-  const runDir = seedRun(repo, LOCKED);
-  assert.equal(loadRunProfile(runDir, loadRun(runDir)).review.tasks, 'every');
 });

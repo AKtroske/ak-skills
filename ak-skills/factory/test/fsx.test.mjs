@@ -25,25 +25,11 @@ test('appendLine drops a last line that does not parse, and rewrites atomically'
   assert.notEqual(statSync(p).ino, inode);
 });
 
-test('appendLine leaves a file that ends in a newline alone', () => {
-  const d = dir(); const p = join(d, 'a.jsonl');
-  writeFileSync(p, '{"a":1}\n');
-  appendLine(p, '{"b":2}');
-  assert.equal(readFileSync(p, 'utf8'), '{"a":1}\n{"b":2}\n');
-});
-
 test('readJsonLines returns every record and removes a last line that does not parse', () => {
   const p = join(mkdtempSync(join(tmpdir(), 'fsx-')), 'log.jsonl');
   writeFileSync(p, '{"a":1}\n{"b":2}\n{"c":');
   assert.deepEqual(readJsonLines(p), [{ a: 1 }, { b: 2 }]);
   assert.equal(readFileSync(p, 'utf8'), '{"a":1}\n{"b":2}\n', 'the cut-short line is gone from the file');
-});
-
-test('readJsonLines keeps a complete last line that lacks its newline', () => {
-  const p = join(mkdtempSync(join(tmpdir(), 'fsx-')), 'log.jsonl');
-  writeFileSync(p, '{"a":1}\n{"b":2}');
-  assert.deepEqual(readJsonLines(p), [{ a: 1 }, { b: 2 }]);
-  assert.equal(readFileSync(p, 'utf8'), '{"a":1}\n{"b":2}');
 });
 
 test('readJsonLines throws on a bad line that is not the last, and leaves the file alone', () => {

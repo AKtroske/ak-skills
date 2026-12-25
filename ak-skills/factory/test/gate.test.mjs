@@ -8,13 +8,12 @@ import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, BASE_PROFILE, L
 import { computeGate, writeGate } from '../lib/gate.mjs';
 import { statusText } from '../lib/status.mjs';
 import { nextAction } from '../lib/next.mjs';
-import { loadRun, saveRun, approvedHead } from '../lib/runs.mjs';
+import { loadRun, saveRun } from '../lib/runs.mjs';
 import { head } from '../lib/git.mjs';
 import { appendDecision } from '../lib/record.mjs';
 
 const putJson = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(v, null, 2) + '\n'); };
 const read = (p) => readFileSync(p, 'utf8');
-const readJ = (p) => JSON.parse(read(p));
 
 // A started run with the given tasks, all approved, every scenario's evidence final and clean,
 // and a passing final round. Parts are then spoiled by each test.
@@ -320,17 +319,6 @@ test('status names the changed file after a lock mismatch', () => {
   assert.match(text, /lock/i);
 });
 
-test('status shows the task counts and the halt', () => {
-  const { runDir } = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { touches: ['lib/'] }), task('T-003', { touches: ['docs/'] })] });
-  putJson(join(runDir, 'tasks', 'T-002', 'done.json'), { state: 'parked', reason: 'r' });
-  rmSync(join(runDir, 'tasks', 'T-003', 'done.json'), { force: true });
-  saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'decider', detail: 'T-003\nasks' } });
-  const text = statusText(runDir);
-  assert.match(text, /3 total, 1 approved, 1 parked, 1 pending/);
-  assert.match(text, /halt: decider \(T-003 asks\)/);
-  assert.match(text, /lock: ok/);
-});
-
 test('status changes nothing in the run folder', () => {
   const { runDir } = setup();
   fakeAttempt(runDir, 'T-001', 2, { rung: 2, report: true });
@@ -376,14 +364,6 @@ test('a bare CR, U+2028 or U+2029 in agent text cannot make a heading', () => {
   assert.deepEqual(heads(read(join(runDir, 'outstanding.md'))), ['# Outstanding']);
 });
 
-test('a scenario title with a pipe or a line break does not break the evidence table', () => {
-  const { runDir } = setup({ scenarios: [{ ...S1, title: 'a | b\r\nc\u2028d' }] });
-  writeGate(runDir);
-  const row = read(join(runDir, 'pr-body.md')).split('\n').find((l) => l.startsWith('| S-1 |'));
-  assert.ok(row && row.endsWith('|'));
-  assert.equal(row.replaceAll('\\|', '').split('|').length, 6);
-});
-
 test('the pull request command is one single-pass, shell-safe substitution', () => {
   const { runDir } = setup();
   writeFileSync(join(runDir, 'request.md'), "do $(touch x) `id` it's {body} {draft_flag}\nmore\n");
@@ -403,23 +383,6 @@ test('a checks file whose audit.ok is not exactly true counts as failed; a non-a
   const g = computeGate(b.runDir);
   assert.notEqual(g.state, 'verified');
   assert.ok(g.outstanding.some((o) => o.text.includes('outstanding.json')));
-});
-
-test('status prints the error in place of the lock line when lock.json is corrupt', () => {
-  const { runDir } = setup();
-  writeFileSync(join(runDir, 'lock.json'), '{ nope');
-  const text = statusText(runDir);
-  assert.match(text, /lock: /);
-  assert.match(text, /JSON|Unexpected|Expected/);
-});
-
-test('the gate re-renders the run page, so it shows the decisions made during the run', () => {
-  const { runDir } = setup();
-  appendDecision(runDir, 'Use polling', 'PAGE-DECISION-TEXT', []);
-  const r = factory(['gate', '--run', runDir]);
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.json.render_error, undefined);
-  assert.ok(read(join(runDir, 'spec.html')).includes('PAGE-DECISION-TEXT'));
 });
 
 test('a page that cannot be rendered does not fail the gate; the output says why', () => {

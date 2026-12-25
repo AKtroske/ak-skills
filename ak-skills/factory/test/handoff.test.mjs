@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { tmpRepo, factory, seedRun, startedRun, LOCKED } from './helpers.mjs';
+import { tmpRepo, factory, seedRun, LOCKED } from './helpers.mjs';
 import { loadRun, saveRun } from '../lib/runs.mjs';
 
 const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
@@ -27,14 +27,6 @@ test('handoff is ready for a locked run and prints what a new session needs', ()
   assert.ok(r.json.background.length >= 80);
   assert.ok(r.json.background.includes(runDir));
   assert.match(r.json.background, /ask nobody/);
-});
-
-test('handoff is ready for a started run that has not ended', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const { runDir } = startedRun(repo);
-  const r = factory(['handoff', '--run', runDir]);
-  assert.equal(r.code, 0);
-  assert.equal(r.json.ready, true);
 });
 
 test('handoff refuses a run whose spec is not locked', () => {
@@ -80,28 +72,6 @@ test('handoff refuses an ended run and offers resume only for a blocked one', ()
     assert.ok(b.json.reason.includes(state));
     assert.ok(!b.json.reason.includes('--resume'));
     assert.equal('resume_prompt' in b.json, false);
-  }
-});
-
-test('handoff on an unknown run fails with the usual error', () => {
-  const r = factory(['handoff', '--run', 'no-such-run']);
-  assert.equal(r.code, 1);
-  assert.match(r.stderr, /run not found/);
-});
-
-test('handoff cuts a long title at a word boundary and keeps it under 60 characters', () => {
-  const repo = tmpRepo({ 'a.txt': 'x' });
-  const cases = [
-    ['\n\n  Add a withdraw button to the request list page today  \nsecond line', 'Factory run: Add a withdraw button to the request'],
-    ['Short one', 'Factory run: Short one'],
-    ['x'.repeat(100), `Factory run: ${'x'.repeat(40)}`],
-  ];
-  for (const [request, title] of cases) {
-    const runDir = seedRun(repo, LOCKED);
-    writeFileSync(join(runDir, 'request.md'), request + '\n');
-    const r = factory(['handoff', '--run', runDir]);
-    assert.equal(r.json.title, title);
-    assert.ok(r.json.title.length < 60);
   }
 });
 

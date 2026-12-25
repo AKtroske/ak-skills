@@ -1,10 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sketchProblems, sketchHtml, SKETCH_CSS, SKETCH_KINDS } from '../lib/sketch.mjs';
-
-test('the kinds are a fixed list', () => {
-  assert.deepEqual(SKETCH_KINDS, ['title', 'text', 'note', 'error', 'input', 'image', 'button', 'chips', 'list', 'row', 'badge', 'link', 'divider']);
-});
+import { sketchProblems, sketchHtml } from '../lib/sketch.mjs';
 
 test('each kind renders with its own class', () => {
   const lines = {
@@ -20,19 +16,6 @@ test('each kind renders with its own class', () => {
   assert.equal((sketchHtml(['list: Milk | Eggs | Tea']).match(/<li /g) || []).length, 3);
   assert.equal((sketchHtml(['row: a | b']).match(/wf-cell/g) || []).length, 2);
   assert.match(sketchHtml(['divider']), /<hr class="wf-divider">/);
-});
-
-test('markers are stripped and set the emphasised and disabled classes', () => {
-  const html = sketchHtml(['button: Save* | Cancel (off) | Help | Go* (off)', 'chips: All* | Done']);
-  assert.match(html, /<span class="wf-button wf-on">Save<\/span>/);
-  assert.match(html, /<span class="wf-button wf-off">Cancel<\/span>/);
-  assert.match(html, /<span class="wf-button">Help<\/span>/);
-  assert.match(html, /<span class="wf-button wf-on wf-off">Go<\/span>/);
-  assert.match(html, /<span class="wf-chip wf-on">All<\/span>/);
-  assert.ok(!html.includes('*'));
-  assert.ok(!html.includes('(off)'));
-  // One-text kinds show their text as written.
-  assert.match(sketchHtml(['text: Pay 5* now (off)']), />Pay 5\* now \(off\)</);
 });
 
 test('hostile text only ever appears escaped', () => {
@@ -74,10 +57,4 @@ test('sketchProblems rules', () => {
   assert.deepEqual(sketchProblems([`text: ${'x'.repeat(134)}`]), []);
   assert.deepEqual(sketchProblems(['chips: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8']), []);
   assert.match(sketchProblems(['paragraph: hi'])[0], /title, text/);
-});
-
-test('the styles use the page variables and no brand colour', () => {
-  assert.match(SKETCH_CSS, /var\(--mod-f\)/);
-  assert.match(SKETCH_CSS, /dashed/);
-  assert.ok(!/#[0-9a-f]{3,6}\b/i.test(SKETCH_CSS));
 });

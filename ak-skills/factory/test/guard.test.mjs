@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync, lstatSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { tmpRepo, factory, startedRun, seedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
 import { guardDecision, within, PLANNER_AGENT, SEARCHER_AGENT, WORKER_AGENT, AGENT_RUN_WRITES } from '../lib/guard.mjs';
 import { allowRules } from '../lib/permissions.mjs';

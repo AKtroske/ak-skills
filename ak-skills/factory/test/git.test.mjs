@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpRepo, factory, seedRun, startedRun, task, tasksFile, LOCKED, BASE_PROFILE } from './helpers.mjs';
 import { head, changedFiles, diffOf } from '../lib/git.mjs';
 import { tmpdir } from 'node:os';
-import { chmodSync, statSync, utimesSync } from 'node:fs';
+import { statSync, utimesSync } from 'node:fs';
 import { loadRun } from '../lib/runs.mjs';
 import { auditTask } from '../lib/audit.mjs';
 
@@ -301,7 +301,6 @@ test('an edit to a tracked .gitignore shows up as a changed file and still hides
 });
 
 import * as G from '../lib/git.mjs';
-import { createHash } from 'node:crypto';
 
 test('a .gitignore the worker adds cannot hide files: sub/.gitignore with * and sub/secret.js are both listed', () => {
   const { worktree } = mkRepoRun();
