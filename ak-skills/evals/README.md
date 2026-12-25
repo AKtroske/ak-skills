@@ -105,6 +105,12 @@ The command above makes nine `claude` calls on Opus when every current first dra
 draft is refused: three for the baseline, six for this checkout. A refused draft is sent back and
 costs another call, up to six calls for one run of one arm.
 
+## Replay a run's reviews on another model
+
+`node ak-skills/factory/tools/review-replay.mjs --run <run-dir> --repo <repo> --model sonnet --out <dir> --judge opus`
+replays a finished run's review packets on the named model and counts the send-backs it repeats and the clean
+approvals it keeps. Each attempt is one `claude` call (30 by default: `--back`, `--clean`), plus the judge's.
+
 ## Grade a real run
 
 ```sh
