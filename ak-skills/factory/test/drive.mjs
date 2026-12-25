@@ -32,13 +32,13 @@ function shell(command, { cwd, home, input = '', timeoutS = 600 }) {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, json: lastJson(r.stdout) };
 }
 
-// What the packet's file name says about the job: planner-tasks.md, planner-repair-2.md,
+// What the packet's file name says about the job: planner-tasks.md, planner-repair-2.md, planner-reconcile.md,
 // decider-T-002.md, decider-triage-1.md. Worker packets carry their rung on the first line.
 function describe(action, packet) {
   const name = packet.split('/').at(-1);
   if (action.agent === 'planner') {
     if (/^planner-fix-/.test(name)) return { mode: 'fix', round: null, rung: null };
-    const m = /^planner-(design|tasks|repair)(?:-(\d+))?\.md$/.exec(name);
+    const m = /^planner-(design|tasks|repair|reconcile)(?:-(\d+))?\.md$/.exec(name);
     return { mode: m?.[1] ?? 'tasks', round: m?.[2] ? Number(m[2]) : null, rung: null };
   }
   if (action.agent === 'decider') {

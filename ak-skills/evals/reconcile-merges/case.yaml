@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: reconcile-merges
+description: the planner appends a reconcile task that merges three split test files the run added
+context:
+  scaffold_script: scaffold.sh

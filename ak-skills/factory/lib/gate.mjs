@@ -104,8 +104,9 @@ export const NOTE_KINDS = [
   ['findings', 'Review findings kept as notes'],
   ['outside', 'Files changed outside the plan'],
   ['early', 'Tests that passed before the build'],
+  ['dropped', 'Reconciliation dropped'],
 ];
-const NOTE_PLURAL = { decision: ['ruling', 'rulings'], landed: ['landed task', 'landed tasks'], findings: ['review finding kept', 'review findings kept'], outside: ['file outside the plan', 'files outside the plan'], early: ['test that passed early', 'tests that passed early'] };
+const NOTE_PLURAL = { decision: ['ruling', 'rulings'], landed: ['landed task', 'landed tasks'], findings: ['review finding kept', 'review findings kept'], outside: ['file outside the plan', 'files outside the plan'], early: ['test that passed early', 'tests that passed early'], dropped: ['dropped reconcile task', 'dropped reconcile tasks'] };
 
 // One line per decision in decisions.md: its id, what it was about and its first line.
 function decisionNotes(runDir) {
@@ -228,6 +229,21 @@ export function buildSummary(runDir) {
   return { summary: lines, ask };
 }
 
+// What the audits of a task's attempts found that a person has to hear of, even when setting the
+// task aside is harmless. A file outside `touches` alone is not one: setting it aside undid that.
+function seriousAudits(runDir, id) {
+  const dir = join(runDir, 'tasks', id);
+  return numbered(dir, /^checks-(\d+)\.json$/).flatMap(({ f }) => {
+    const audit = readJson(join(dir, f))?.audit;
+    if (!audit || audit.ok === true) return [];
+    const found = [['protected paths', audit.protected], ['hidden index flags', audit.hidden], ['tampering', audit.tampered], [OWNED_TESTS_WORDS, audit.owned_tests]]
+      .filter(([, list]) => list?.length).map(([what, list]) => `${what}: ${list.map((p) => oneLine(p, 200)).join(', ')}`);
+    if (audit.head_moved) found.push('the branch moved');
+    if (audit.lock_ok === false) found.push('locked files changed');
+    return found.length ? [`\nthe audit failed on ${f}: ${found.join('; ')}`] : [];
+  });
+}
+
 export function computeGate(runDir) {
   const run = loadRun(runDir);
   const lock = lockState(runDir);
@@ -245,20 +261,25 @@ export function computeGate(runDir) {
   const state = (t) => readJson(join(runDir, 'tasks', t.id, 'done.json'));
   let approved = 0;
   let parked = 0;
+  const dropped = [];
   for (const t of tasks) {
     const done = state(t);
+    const serious = done?.state === 'parked' && t.role === 'reconcile' ? seriousAudits(runDir, t.id) : [];
     if (done?.state === 'approved') {
       approved++;
       const latest = numbered(join(runDir, 'tasks', t.id), /^checks-(\d+)\.json$/).at(-1);
       const checks = latest ? readJson(join(runDir, 'tasks', t.id, latest.f)) : null;
       if (checks?.audit && checks.audit.ok !== true) add('audit', t.id, `the audit failed on ${latest.f}${checks.audit.owned_tests?.length ? `: ${OWNED_TESTS_WORDS}: ${checks.audit.owned_tests.join(', ')}` : ''}`);
+    } else if (done?.state === 'parked' && t.role === 'reconcile' && !done.skipped?.length && !serious.length) {
+      // It only tidies work that stands without it, so setting it aside cleanly leaves nothing to do.
+      dropped.push({ kind: 'dropped', id: t.id, text: `${t.id} ${oneLine(t.title, 60)}: ${oneLine(done.reason ?? 'parked', 200)}` });
     } else if (done?.state === 'parked') {
       parked++;
       const skipped = Array.isArray(done.skipped) && done.skipped.length ? `\nFiles that could not be deleted:\n${done.skipped.map((p) => `- ${oneLine(p, 200)}`).join('\n')}` : '';
       // A task that waited for a fix which was itself set aside says so.
       const waited = done.waits_for ? state({ id: done.waits_for }) : null;
       const why = waited?.state === 'parked' ? `\nIt waited for ${done.waits_for}, which was itself set aside: ${oneLine(waited.reason ?? 'parked', 200)}` : '';
-      add('parked', t.id, `${done.reason ?? 'parked'}${why}${skipped}`);
+      add('parked', t.id, `${done.reason ?? 'parked'}${why}${serious.join('')}${skipped}`);
     } else {
       add('task', t.id, 'not finished');
     }
@@ -307,7 +328,7 @@ export function computeGate(runDir) {
       if (loose.length) add('landed', t.id, `kept as it was with failing checks: ${loose.join(', ')}`);
     }
   }
-  const notes = lenient ? [...decisionNotes(runDir), ...taskNotes(runDir, tasks)] : [];
+  const notes = [...(lenient ? [...decisionNotes(runDir), ...taskNotes(runDir, tasks)] : []), ...dropped];
   const score = scoreOf(evidence, loadRunProfile(runDir, run).verify.pass_mark);
   let result;
   // A plan halt with approved work is handed to a person; with none there is nothing to hand over.
@@ -336,7 +357,7 @@ function prBody(g, lenient) {
   // In a lenient run the rulings are notes, one line each, with the other notes.
   if (g.decisions.length && !lenient) out.push('## Decisions made without you', '', ...g.decisions.flatMap((d) => [quoted(d), '']));
   if (g.outstanding.length) out.push('## Outstanding', '', outstandingList(g), '');
-  if (lenient && g.notes.length) out.push(...notesSection(g.notes));
+  if (g.notes.length) out.push(...notesSection(g.notes));
   if (g.corrections.length) {
     const code = (p) => `\`${oneLine(p, 200).replaceAll('`', "'")}\``;
     const line = (c) => [

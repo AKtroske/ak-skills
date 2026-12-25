@@ -1,19 +1,20 @@
 import { test } from 'node:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import assert from 'node:assert/strict';
 import { tmpRepo, factory, seedRun, task, tasksFile, LOCKED, S1, S2, BASE_PROFILE, openPlannerDispatch } from './helpers.mjs';
-import { normalizeTouch, pathsOverlap, matchesTouches, dependsOn, validateTasks, loadTasks } from '../lib/tasks.mjs';
+import { normalizeTouch, pathsOverlap, matchesTouches, dependsOn, validateTasks, loadTasks, planShape, ownsTests } from '../lib/tasks.mjs';
 
 const repo = tmpRepo({ 'a.txt': 'x' });
 const run = (tasks, extra = {}) => seedRun(repo, { ...LOCKED, ...extra, tasks, validated: false });
 const codes = (r) => r.json.errors.map((e) => e.code);
+const putJson = (path, v) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(v)); };
 
 test('a single default task passes', () => {
   const r = factory(['validate', 'tasks', '--run', run(tasksFile([task('T-001')]))]);
   assert.equal(r.code, 0);
   const { next, ...rest } = r.json;
-  assert.deepEqual(rest, { ok: true, errors: [], warnings: [] });
+  assert.deepEqual(rest, { ok: true, errors: [], warnings: [], shape: { longest_chain: 1, widest_level: 1, queues: [], unexplained: [], uncited: [] } });
   assert.equal(next.action, 'exec', 'a locked run that is not started is told to start');
 });
 
@@ -379,4 +380,245 @@ test('a refused fix draft writes no fix file', () => {
   writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile(kept)));
   assert.equal(factory(['validate', 'tasks', '--run', runDir]).code, 1);
   assert.equal(existsSync(join(runDir, 'tasks', 'T-001', 'fix-1.json')), false);
+});
+
+// ---- The shape of a plan ----
+
+// A task with its own path and its own check, so that a link to it says nothing by itself.
+const lone = (n, over = {}) => task(`T-00${n}`, { checks: [`C-${n}`], ...over });
+
+test('planShape gives the longest after chain and the widest level', () => {
+  const s = planShape([lone(1), lone(2), lone(3, { after: ['T-001'] }), lone(4, { after: ['T-003', 'T-002'] }), lone(5)]);
+  assert.equal(s.longest_chain, 3);
+  assert.equal(s.widest_level, 3);
+  assert.deepEqual(planShape([]), { longest_chain: 0, widest_level: 0, queues: [], unexplained: [], uncited: [] });
+});
+
+test('planShape lists a path that three tasks name as a queue, the longest first', () => {
+  const tasks = [
+    lone(1, { touches: ['src/one.js', 'src/two.js', './src/one.js'] }),
+    lone(2, { touches: ['src/one.js', 'src/two.js'] }),
+    lone(3, { touches: ['src/one.js', 'src/two.js', 'src/three.js'] }),
+    lone(4, { touches: ['src//one.js', 'src/three.js'] }),
+  ];
+  assert.deepEqual(planShape(tasks).queues, [
+    { path: 'src/one.js', tasks: ['T-001', 'T-002', 'T-003', 'T-004'] },
+    { path: 'src/two.js', tasks: ['T-001', 'T-002', 'T-003'] },
+  ]);
+});
+
+test('planShape lists an after link that nothing explains', () => {
+  assert.deepEqual(planShape([lone(1), lone(2, { after: ['T-001'] })]).unexplained, [{ task: 'T-002', after: 'T-001' }]);
+});
+
+test('a link is explained by why_after, by overlapping touches, or by a shared check', () => {
+  const links = (over, first = {}) => planShape([lone(1, first), lone(2, { after: ['T-001'], ...over })]).unexplained;
+  assert.deepEqual(links({ why_after: { 'T-001': 'uses its type' } }), []);
+  assert.deepEqual(links({ touches: ['src/a/x.js'] }, { touches: ['src/a/'] }), []);
+  assert.deepEqual(links({ checks: ['C-1'] }), []);
+});
+
+test('planShape copes with a draft that validation will refuse', () => {
+  const s = planShape([
+    lone(1, { after: ['T-002'], touches: ['/abs'] }),
+    lone(2, { after: ['T-001', 'T-009'], touches: 'no', checks: 'no' }),
+    lone(3, { after: 'no' }), null,
+  ]);
+  assert.ok(s.longest_chain >= 2);
+  assert.deepEqual(s.unexplained, [{ task: 'T-001', after: 'T-002' }, { task: 'T-002', after: 'T-001' }]);
+});
+
+test('why_after is accepted when its keys are in after and its reasons are text', () => {
+  const t = tasksFile([task('T-001'), task('T-002', { after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } })]);
+  const r = factory(['validate', 'tasks', '--run', run(t)]);
+  assert.equal(r.code, 0, r.stdout);
+});
+
+test('a malformed why_after, or a key that is not in after, is refused', () => {
+  for (const why_after of ['because', ['T-001'], { 'T-001': '' }, { 'T-001': 3 }, { 'T-003': 'not in after' }, null]) {
+    const t = tasksFile([task('T-001'), task('T-002', { after: ['T-001'], why_after })]);
+    const r = factory(['validate', 'tasks', '--run', run(t)]);
+    assert.equal(r.code, 1, JSON.stringify(why_after));
+    assert.deepEqual(codes(r), ['bad-why-after'], JSON.stringify(why_after));
+  }
+});
+
+test('queues and unexplained links are warnings, and the plan is still adopted', () => {
+  const checks = [1, 2].map((n) => ({ id: `C-${n}`, checker: 'cmd', ref: 'true' }));
+  const tasks = [
+    task('T-001', { touches: ['src/one.js'] }),
+    task('T-002', { touches: ['src/one.js'], after: ['T-001'] }),
+    task('T-003', { touches: ['src/one.js'], checks: ['C-2'], after: ['T-002'] }),
+    task('T-004', { touches: ['src/four.js'], checks: ['C-1'], after: ['T-003'] }),
+  ];
+  const runDir = run(tasksFile(tasks, { checks }));
+  // A shape round waits for a first plan in `factory next`; here one is already recorded as spent.
+  writeFileSync(join(runDir, 'plan-attempts.jsonl'), '{"shape":true}\n');
+  const r = factory(['validate', 'tasks', '--run', runDir]);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.json.warnings.map((w) => [w.code, w.id]), [['file-queue', 'T-001'], ['after-no-reason', 'T-004']]);
+  assert.equal(r.json.warnings[0].message, 'src/one.js is in the touches of 3 tasks (T-001, T-002, T-003), so they are written one after another; you may give each its own file, or give the file to one task that comes after them');
+  assert.match(r.json.warnings[1].message, /T-004 comes after T-003/);
+  assert.equal(r.json.shape.longest_chain, 4);
+  assert.equal(loadTasks(runDir).tasks.length, 4);
+});
+
+// ---- Reconcile tasks: tests written apart are moved together at the end ----
+
+const chk = (id, over = {}) => task(id, { role: 'check', ...over });
+const reconcile_ = (over = {}) => task('T-005', { role: 'reconcile', touches: ['test/a.sh', 'test/b.sh', 'test/all.sh'], checks: ['S-1', 'S-2'], after: ['T-003', 'T-004'], ...over });
+const RED = [{ ...S1, red_first: true }, { ...S2, red_first: true }];
+const reconcilePlan = (over = {}) => [
+  chk('T-001', { touches: ['test/a.sh'], checks: ['S-1'] }),
+  chk('T-002', { touches: ['test/b.sh'], checks: ['S-2'] }),
+  task('T-003', { checks: ['S-1'], after: ['T-001'] }),
+  task('T-004', { checks: ['S-2'], after: ['T-002'] }),
+  reconcile_(over),
+];
+const validateReconcile = (tasks) => factory(['validate', 'tasks', '--run', run(tasksFile(tasks), { scenarios: RED })]);
+
+test('a plan that ends with a reconcile task over two check tasks passes', () => {
+  const r = validateReconcile(reconcilePlan());
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.json.errors, []);
+});
+
+test('a reconcile task before a build of one of its checks is refused', () => {
+  const r = validateReconcile(reconcilePlan({ after: ['T-003', 'T-002'] }));
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.json.errors.map((e) => [e.code, e.id]), [['reconcile-too-early', 'T-005']]);
+  assert.match(r.json.errors[0].message, /T-005 must come after T-004/);
+});
+
+test('a reconcile task comes after every task that touches its paths, shared check or not', () => {
+  const extra = task('T-006', { touches: ['test/all.sh'], checks: [] });
+  const r = validateReconcile([...reconcilePlan(), extra]);
+  assert.ok(codes(r).includes('reconcile-too-early'), r.stdout);
+});
+
+test('a reconcile task must list checks', () => {
+  const r = validateReconcile(reconcilePlan({ checks: [] }));
+  assert.ok(codes(r).includes('reconcile-no-checks'), r.stdout);
+});
+
+test('a scenario that only a reconcile task lists is refused', () => {
+  const only = reconcile_({ id: 'T-001', after: [], checks: ['S-1', 'S-2'] });
+  const r = validateReconcile([only]);
+  assert.deepEqual(r.json.errors.map((e) => [e.code, e.id]), [['reconcile-only-scenario', 'S-1'], ['reconcile-only-scenario', 'S-2']]);
+});
+
+test('a reconcile task is neither the red-first test nor a build of a scenario', () => {
+  // With only a reconcile task before it, a red-first build still has no earlier check task.
+  const t = [reconcile_({ id: 'T-001', after: [], touches: ['test/a.sh'] }), task('T-002', { after: ['T-001'] })];
+  assert.deepEqual(validateReconcile(t).json.errors.filter((e) => e.code === 'red-first-unchecked').map((e) => e.id), ['T-002']);
+  // And reconcile tasks do not water down the count of tasks that are not check tasks.
+  const builds = [1, 2, 3].map((n) => task(`T-00${n}`));
+  const moves = [4, 5, 6, 7].map((n) => task(`T-00${n}`, { role: 'reconcile', checks: ['S-2'], after: ['T-001', 'T-002', 'T-003'] }));
+  const r = factory(['validate', 'tasks', '--run', run(tasksFile([...builds, ...moves]), { scenarios: [S1, S2] })]);
+  assert.deepEqual(r.json.errors.filter((e) => e.code === 'check-on-most-tasks').map((e) => e.id), ['S-1']);
+});
+
+// A repair round's draft over an adopted plan that ends in a reconcile task.
+function repairAfterReconcile(later) {
+  const runDir = seedRun(repo, { ...LOCKED, scenarios: RED, tasks: tasksFile(reconcilePlan()) });
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile([...reconcilePlan(), ...later])));
+  openPlannerDispatch(runDir, 'repair', 1);
+  return factory(['validate', 'tasks', '--run', runDir]);
+}
+
+test('tasks added after an adopted reconcile need not come before it', () => {
+  const r = repairAfterReconcile([chk('T-006', { touches: ['test/all.sh'], checks: ['S-1'], after: ['T-005'] }), task('T-007', { checks: ['S-1'], after: ['T-006'] })]);
+  assert.equal(r.code, 0, r.stdout);
+});
+
+test('a build task may not touch the files a reconcile task owns', () => {
+  const r = repairAfterReconcile([chk('T-006', { touches: ['test/c.sh'], checks: ['S-1'] }), task('T-007', { touches: ['test/all.sh'], checks: ['S-1'], after: ['T-006', 'T-005'] })]);
+  assert.deepEqual(r.json.errors.map((e) => [e.code, e.id]), [['build-touches-test', 'T-007']]);
+});
+
+// ---- The reconciliation pass ----
+
+// An adopted plan whose tasks are all finished, and the draft the reconcile pass wrote over it.
+function reconcileDraft(added, { kept = [task('T-001', { touches: ['src/a.js'], checks: ['S-1', 'S-2'] })], files } = {}) {
+  const at = files ? tmpRepo(files) : repo;
+  const runDir = seedRun(at, { ...LOCKED, scenarios: [S1, S2], tasks: tasksFile(kept) });
+  for (const t of kept) putJson(join(runDir, 'tasks', t.id, 'done.json'), { state: 'approved' });
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile([...kept, ...added])));
+  openPlannerDispatch(runDir, 'reconcile');
+  return { runDir, r: factory(['validate', 'tasks', '--run', runDir]) };
+}
+const move = (over = {}) => task('T-009', { role: 'reconcile', touches: ['src/a.js', 'src/all.js'], checks: ['S-1'], ...over });
+const found = (r) => r.json.errors.map((e) => [e.code, e.id]);
+
+test('a reconcile task added after the build needs no order with the finished tasks', () => {
+  const { r } = reconcileDraft([move()]);
+  assert.deepEqual(found(r), []);
+});
+
+test('two reconcile tasks over different files need no order, even with a check in common', () => {
+  const { r } = reconcileDraft([move(), move({ id: 'T-010', touches: ['src/other.js'] })]);
+  assert.deepEqual(found(r), []);
+});
+
+test('two new reconcile tasks over the same file still need an order', () => {
+  const { r } = reconcileDraft([move(), move({ id: 'T-010' })]);
+  assert.ok(codes(r).includes('overlap'), r.stdout);
+});
+
+test('a reconcile task may not change a file that was there before the run', () => {
+  const files = { 'src/old.js': 'old\n', 'lib/kept.js': 'kept\n' };
+  for (const path of ['src/old.js', 'lib/', 'lib', './src//old.js']) {
+    const { r } = reconcileDraft([move({ touches: [path] })], { files });
+    assert.deepEqual(found(r), [['reconcile-old-file', 'T-009']], path);
+    assert.match(r.json.errors[0].message, /a reconcile task changes only files this run added/);
+  }
+});
+
+test('a reconcile task may name a path the base commit does not have', () => {
+  const { r } = reconcileDraft([move({ touches: ['src/added.js', 'src/new/'] })], { files: { 'src/old.js': 'old\n' } });
+  assert.deepEqual(found(r), []);
+});
+
+test('the reconcile pass adds only reconcile tasks and changes no existing one', () => {
+  const { r } = reconcileDraft([task('T-009', { touches: ['src/more.js'] })]);
+  assert.ok(codes(r).includes('reconcile-only-adds'), r.stdout);
+  const kept = [task('T-001', { touches: ['src/a.js'], checks: ['S-1', 'S-2'] })];
+  const runDir = seedRun(repo, { ...LOCKED, scenarios: [S1, S2], tasks: tasksFile(kept) });
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile([{ ...kept[0], title: 'Other' }])));
+  openPlannerDispatch(runDir, 'reconcile');
+  assert.ok(codes(factory(['validate', 'tasks', '--run', runDir])).includes('changed-task'));
+});
+
+test('a reconcile draft that adds nothing is adopted', () => {
+  const { r } = reconcileDraft([]);
+  assert.equal(r.code, 0, r.stdout);
+});
+
+test('a later build may change code a reconcile task regrouped, when no test moved', () => {
+  const kept = [task('T-001', { touches: ['src/a.js'], checks: ['S-1', 'S-2'] }), move({ id: 'T-002', after: ['T-001'] })];
+  const later = task('T-003', { touches: ['src/all.js'], after: ['T-002'] });
+  const runDir = seedRun(repo, { ...LOCKED, scenarios: [S1, S2], tasks: tasksFile(kept) });
+  writeFileSync(join(runDir, 'tasks.json'), JSON.stringify(tasksFile([...kept, later])));
+  openPlannerDispatch(runDir, 'repair', 1);
+  assert.deepEqual(found(factory(['validate', 'tasks', '--run', runDir])), []);
+});
+
+test('tests a reconcile task moved stay protected when a second one moves them again', () => {
+  const tasks = [
+    task('T-001', { role: 'check', touches: ['test/a.sh'] }),
+    task('T-002', { role: 'reconcile', touches: ['test/a.sh', 'test/all.sh'], after: ['T-001'] }),
+    task('T-003', { role: 'reconcile', touches: ['test/all.sh', 'test/grouped.sh'], after: ['T-002'] }),
+    task('T-004', { role: 'reconcile', touches: ['src/all.js'], after: ['T-001'] }),
+  ];
+  assert.deepEqual(tasks.map((t) => ownsTests(t, tasks)), [true, true, true, false]);
+});
+
+test('planShape lists the R-, A- and S- ids a title names that the task does not cite', () => {
+  const s = planShape([
+    lone(1, { title: 'Build R-2 and A-1, proved by S-3', cites: ['A-1'] }),
+    lone(2, { title: 'Nothing to name', cites: [] }),
+    lone(3, { title: 'R-1 again, and R-1', cites: ['R-1'] }),
+    lone(4, { title: undefined, cites: undefined }),
+  ]);
+  assert.deepEqual(s.uncited, [{ task: 'T-001', ids: ['R-2', 'S-3'] }]);
 });

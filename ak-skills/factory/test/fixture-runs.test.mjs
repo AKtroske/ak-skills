@@ -28,6 +28,7 @@ import * as judgeOpen from './fixtures/judge-open.mjs';
 import * as revive from './fixtures/revive.mjs';
 import * as reviveFails from './fixtures/revive-fails.mjs';
 import * as fixFirst from './fixtures/fix-first.mjs';
+import * as reconcileRun from './fixtures/reconcile.mjs';
 
 const GRADE = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'grade-run.mjs');
 const run = drive;
@@ -405,4 +406,12 @@ test('fix-first: a stuck task waits for a one-task fix, is retried when it lands
   assert.deepEqual(g.parked, []);
   assert.deepEqual(g.writes_outside_touches, []);
   assert.equal(last(r).draft, false);
+});
+
+test('reconcile: the pass after the build brings two test files into one, and the run is verified', () => {
+  const r = run(reconcileRun);
+  assert.equal(grade(r.runDir).end_state, 'verified');
+  assert.equal(r.actions.filter((a) => a.action === 'dispatch' && a.packet?.endsWith('planner-reconcile.md')).length, 1);
+  const files = git(r.worktree, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').filter((f) => f.startsWith('test/'));
+  assert.deepEqual(files, ['test/all.sh']);
 });

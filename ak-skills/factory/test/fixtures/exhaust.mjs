@@ -10,9 +10,9 @@ const WORDS = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
 export const agents = {
   planner: plan(() => [
     buildTask('T-001', { title: 'Prepare the base', touches: ['base.txt'], checks: [] }),
-    buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['S-1'], after: ['T-001'] }),
-    buildTask('T-003', { title: 'Write the side file', touches: ['side.txt'], checks: ['S-2'], after: ['T-001'] }),
-    buildTask('T-004', { title: 'Write the late file', touches: ['late.txt'], checks: ['S-2'], after: ['T-002'] }),
+    buildTask('T-002', { title: 'Write the greeting', touches: ['out.txt'], checks: ['S-1'], after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } }),
+    buildTask('T-003', { title: 'Write the side file', touches: ['side.txt'], checks: ['S-2'], after: ['T-001'], why_after: { 'T-001': 'uses what it adds' } }),
+    buildTask('T-004', { title: 'Write the late file', touches: ['late.txt'], checks: ['S-2'], after: ['T-002'], why_after: { 'T-002': 'uses what it adds' } }),
   ]),
   worker({ task, attempt, worktree, runDir }) {
     const files = {

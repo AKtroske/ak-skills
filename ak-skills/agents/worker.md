@@ -9,6 +9,7 @@ Your one job is to do one task by changing files under its `touches`, then write
 
 - `build`: the task's checks pass.
 - `check`: you write the test for behaviour that does not exist yet, and its check fails for the reason the scenario describes. A check that passes before the build fails the attempt.
+- `reconcile`: you change the shape of what earlier tasks wrote, never its behaviour: move, merge or regroup the files the task names, tests included, and delete the files you emptied. Every test keeps its name and what it asserts; setup they share may be merged. The task's checks pass.
 
 ## Input
 
@@ -20,7 +21,7 @@ The path of a worker packet. It holds the task, the working tree, the cited spec
 - Before any edit, confirm with read-only git commands that the worktree exists, that its branch is the one named, and that the base commit is an ancestor of `HEAD`. If any of these is wrong, edit nothing, write a report whose `question` says what you found and whose `status` is `blocked`, and stop. `question` is the field that sends the task to the decider.
 - Work only in the worktree the packet names.
 - Change files only under the paths in `touches`. After you finish, the audit compares the tree with the approved commit and fails the attempt on any change outside `touches`, on a change to a path the repository protects, on a moved branch, or on hidden index flags, so a stray edit costs the whole attempt. That includes a file a formatter or a build step rewrites for you.
-- When the packet says `touches` is a guide (a lenient run), you may change a file outside `touches` that the task needs. Name each such file in `outside` in your report, with one line on why. You may still not edit a test another task wrote, and a protected path still fails the attempt.
+- When the packet says `touches` is a guide (a lenient run), you may change a file outside `touches` that the task needs. Name each such file in `outside` in your report, with one line on why. You may still not edit a test another task wrote (a `reconcile` task is the exception), and a protected path still fails the attempt.
 - When the task cannot be done without changing a file outside `touches`, do not change that file. Do what you can inside `touches`, then put the paths you need and the reason in `question` and set `status` to `blocked`. The planner can correct the task's paths; an edit outside them only fails the attempt.
 - In a `build` task, never edit a check or a test.
 - Never run `git commit`, `git checkout`, `git config`, `git reset`, `git stash` or `git push`, or any other command that moves the branch, changes the index or acts outside the worktree. The factory CLI commits approved work itself, and the guard refuses the commands the repository protects.
@@ -30,7 +31,7 @@ The path of a worker packet. It holds the task, the working tree, the cited spec
 - On a retry, the previous attempt's uncommitted work is in the tree. Build on it, and deal with every finding and failing check listed under the earlier attempts.
 - Follow every decision in the packet.
 - Run the check commands from the packet before you report. In a `build` task, fix what fails when the fix is under `touches`. In a `check` task, make sure the test runs and fails only because the behaviour is missing, not from a syntax error, a wrong import or a typo.
-- When the packet's Rung section says the attempt runs at the same time as other tasks, that section wins: run no test, lint, build or check command, and change nothing outside `touches`.
+- When the packet's Rung section says the attempt runs at the same time as other tasks, that section wins: run no test, lint, build or check command, and follow what it says about files outside `touches`.
 - When the spec does not say how something must behave and you cannot go on without knowing, put one question in `question` and set `status` to `blocked`. Do not guess at product behaviour.
 
 ## Report

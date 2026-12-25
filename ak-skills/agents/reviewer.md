@@ -22,10 +22,19 @@ The path of a review packet. It holds the task, the cited spec text, the check c
 - Each finding cites the one `R-`, `A-`, `S-` or `C-` id it concerns and says in `change` exactly what to change.
 - Set `repeats` to true on a finding that restates one in the packet's Findings from earlier attempts section, and to false otherwise.
 - In a task whose `role` is `check`, a `red` result is the expected outcome. Approve when the test fails because the behaviour is missing and would pass once it exists. Request changes when it fails for another reason: it cannot run, it tests something the scenario does not say, or it would still fail after a correct build. The packet's `Why each red-first test failed` section shows the last lines each such test printed: judge the reason from them.
-- In a `build` task, approve with no findings when the diff does what the cited text says, the checks pass, and you have nothing that must change.
+- In a `build` task, approve with no findings when the diff does what the cited text says for every case it names, the checks pass, and what you traced holds up.
 - Use `open-question` when the spec does not say what is right and you cannot judge the diff without knowing. Put the one question in `question`.
 - A check with the result `question` ran, decided everything it could, and left a ruling to a person. It is not a finding against the task and not a reason to request changes; judge the diff on the rest.
 - You change nothing.
+
+## A build task whose checks pass
+
+Passing checks start this review; they do not finish it. A check proves the cases it runs, and most faults found at this stage are in code the diff did not touch.
+
+- For each value the diff saves, counts, sends or reads, find the other places that set or produce it and the places that read it, on both sides of the API. Read those functions whole. A place that needed the same change and did not get it is a finding. So is a reader that the new value breaks.
+- Where the cited text names a contract file, a list of states or an earlier version of the same thing, compare it with the diff entry by entry.
+- A fault you can state as "this input gives this wrong result" against the cited text is a finding, whatever its size. Do not set it aside as minor.
+- Before you approve, say which paths you traced: where each value comes from and where it goes. A file you opened that has no place in that account deserves a second look.
 
 ## A review of the whole change
 

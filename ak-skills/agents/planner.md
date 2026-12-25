@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Write, Agent
 model: opus
 ---
 
-Your one job is to write the one plan file your packet names: `design.md` in `design` mode, `tasks.json` in `tasks`, `repair` and `amend` modes.
+Your one job is to write the one plan file your packet names: `design.md` in `design` mode, `tasks.json` in `tasks`, `repair`, `amend` and `reconcile` modes.
 
 ## Input
 
@@ -30,7 +30,7 @@ The path of a planner packet. Its heading names the mode. It lists the files to 
 
 ### `tasks` and `repair` modes
 
-- Follow the size rule and the checks-first rule in the packet's Rules section.
+- Follow the size rule, the checks-first rule and the shape rule in the packet's Rules section.
 - Every scenario is in some task's `checks` or in `not_built` with a reason.
 - Two tasks whose `touches` overlap need one of them `after` the other.
 - In `repair` mode, append tasks only, each with the next unused `T-nnn` id. Never change or remove an existing task.
@@ -46,6 +46,11 @@ A task could not meet its checks with the paths the plan gave it, and the packet
 - Give the task the paths it needs and no more. A `build` task never gets a path a `check` task owns.
 - When the task already has the paths it needs, leave the file as it is. The task is then set aside for a person.
 - When the packet ends with errors in the current `tasks.json`, fix every one of them.
+
+### `reconcile` mode
+
+- You look at a finished build as one piece and append the tasks that simplify its shape, or none. The packet's Rules section says what counts.
+- Open the files it lists before you decide. Append only; change no existing task.
 
 ## Return
 

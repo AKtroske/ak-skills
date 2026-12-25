@@ -80,8 +80,8 @@ ready, the folder, a title, the prompt and a command line.
 A run builds from the newest commit of its base branch when it starts, not the commit from when
 the spec was written. The move is recorded and shown by `factory status`.
 
-Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker model
-per attempt), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
+Each repository describes itself in `.factory/profile.json`: `branch`, `ladder` (the worker models,
+lowest first), `limits`, `checkers`, `standing` checks, `environments`, `protected` paths and
 commands, `pull_request` (the command that pushes and opens the pull request; it runs in the
 run's worktree; a `"skill": "plugin:skill"` entry, as in `ak-skills:open-pr`, makes `factory-run`
 open the pull request through that skill with `--run <run folder>` (and `--draft` for a
@@ -178,10 +178,23 @@ same command, for its end-to-end tests. A standing check with no `paths` runs on
 round, never after a single task, so a command that runs the built product once on a fixture (a
 smoke run) belongs there.
 
-`"start"` is optional and gives the rung of the ladder a task of a role starts on, for example
-`"start": { "check": 2 }` to have the tasks that write tests begin on the second model. The roles
-are `build` and `check`, the default is 1 for both, and a rung outside the ladder is a profile
-error. It is a floor: the planner may start one task higher, never lower.
+Every task's first attempt runs on the first model of the ladder. `"start"` is optional and gives
+the rung of the ladder a task of a role starts on, for example `"start": { "check": 2 }` to have
+the tasks that write tests begin on the second model. The roles are `build` and `check`, the
+default is 1 for both, and a rung outside the ladder is a profile error. The planner cannot raise a
+task's rung unless the profile sets `"start": { "plan": true }` (false by default); then a task's
+own `start` in the plan may raise it, never lower it.
+
+A failed attempt normally moves one rung up, or to the top rung when it fails the same way as the
+attempt on the rung below. It gets one more try on the same rung when the worker was not the cause: the attempt ran
+at the same time as other tasks, it reported `blocked` or asked a question, or the decider's ruling
+found a cause other than the code. That never happens twice in a row on a rung. The try on the same
+rung always runs alone, so it can run its own checks; when it fails the same way, the task goes up
+one rung, not to the top.
+
+A worker's packet carries the decider's rulings on its own task, and up to five rulings made for
+other tasks that share a check with it, newest first. It also says which checks another task that
+is not yet approved has to pass too.
 
 ### The spec format
 
@@ -367,7 +380,12 @@ a changed locked file, and a `halt` by the decider.
 
 ### When tasks are reviewed
 
-`review.tasks` in the profile says when the reviewer (on the strong model) reads the code:
+A task is reviewed on `models.review` (`sonnet` by default). The strong model reviews a
+`reconcile` task, and a task that at least `limits.strong_review_dependents` other tasks name in
+their `after` (3 by default, direct links only; 0 has the strong model review every task). The
+final review, the planner and the decider stay on `models.strong`.
+
+`review.tasks` in the profile says when the reviewer reads the code:
 
 - `"every"` (the default): each attempt whose checks pass is reviewed, and `factory commit`
   refuses a task without an approving review of the checked tree. A review that asks for changes
@@ -406,10 +424,13 @@ the verify phase the tasks go one at a time, in plan order: Factory puts one tas
 the usual path runs for it, which is the check, the review and the commit. Each commit is still
 exactly the tree that was checked.
 
-Workers in a round run no tests, so more first attempts may fail their check. A task whose check
-fails, or whose review asks for changes, with a rung left, is lifted out of the tree again and kept.
-It joins a later round on the next rung beside whatever else is ready, or runs alone when nothing
-else is. A task that needed or changed a file outside its `touches` is never pooled again.
+Workers in a round run no tests, so more first attempts may fail their check. A shared attempt
+that fails its check or review is tried again at once, alone and on the same rung, so it can run
+its checks. The task then stays in the tree and takes its later attempts alone until it is
+finished. One case differs: a worker that returned without a report is sent again alone on the
+same attempt, and if that fails the task is lifted out of the tree and kept, to join a later round
+on the next rung. A task that needed or changed a
+file outside its `touches` is never pooled again.
 
 A stray file is a changed file that no task of the round owns and no report names, or a file
 under one task's `touches` that another task's report says it changed. It is not committed. It is

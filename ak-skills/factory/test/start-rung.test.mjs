@@ -20,18 +20,18 @@ const firstLine = (path) => readFileSync(path, 'utf8').split('\n')[0];
 // ---- Loading ----
 
 test('start rung: a profile without start loads with rung 1 for both roles', () => {
-  assert.deepEqual(loadProfile(tmpRepo({}, BASE_PROFILE)).start, { build: 1, check: 1 });
+  assert.deepEqual(loadProfile(tmpRepo({}, BASE_PROFILE)).start, { build: 1, check: 1, plan: false });
 });
 
 test('start rung: a profile with start keeps it and fills the other role with 1', () => {
-  assert.deepEqual(loadProfile(tmpRepo({}, withStart({ check: 2 }))).start, { build: 1, check: 2 });
+  assert.deepEqual(loadProfile(tmpRepo({}, withStart({ check: 2 }))).start, { build: 1, check: 2, plan: false });
 });
 
 test('start rung: a start section of the wrong shape is a profile error that names the value', () => {
   const bad = [
     [[], /profile start must be an object such as \{ "check": 2 \}/],
     [null, /profile start must be an object such as \{ "check": 2 \}/],
-    [{ plan: 2 }, /profile start has an unknown role "plan"; roles are "build" and "check"/],
+    [{ review: 2 }, /profile start has an unknown role "review"; roles are "build" and "check"/],
     [{ check: 0 }, /profile start\.check must be a rung from 1 to 3, the length of the ladder; got 0/],
     [{ check: 1.5 }, /profile start\.check must be a rung from 1 to 3, the length of the ladder; got 1\.5/],
     [{ build: '2' }, /profile start\.build must be a rung from 1 to 3, the length of the ladder; got "2"/],
@@ -60,19 +60,30 @@ test('startRung: the profile sets a floor for a role only', () => {
   assert.equal(startRung(profile, noRole), 1);
 });
 
-test('startRung: the planner may start a task higher than the floor, never lower', () => {
-  const profile = profileOf({ check: 2 });
+test('startRung: the plan\'s start does not raise the rung', () => {
+  assert.equal(startRung(profileOf(), task('T-001', { start: 3 })), 1);
+  assert.equal(startRung(profileOf({ check: 2, plan: false }), task('T-001', { role: 'check', start: 3 })), 2);
+});
+
+test('startRung: a reconcile task has no floor of its own; with start.plan it starts where the planner says', () => {
+  const profile = profileOf({ build: 3, check: 2, plan: true });
+  assert.equal(startRung(profile, task('T-001', { role: 'reconcile' })), 1);
+  assert.equal(startRung(profile, task('T-002', { role: 'reconcile', start: 2 })), 2);
+});
+
+test('startRung: with start.plan the planner may start a task higher than the floor, never lower', () => {
+  const profile = profileOf({ check: 2, plan: true });
   assert.equal(startRung(profile, task('T-001', { role: 'check', start: 3 })), 3);
   assert.equal(startRung(profile, task('T-001', { role: 'check', start: 1 })), 2);
 });
 
 test('startRung: never above the top of the ladder', () => {
-  assert.equal(startRung(profileOf(), task('T-001', { start: 9 })), 3);
+  assert.equal(startRung(profileOf({ plan: true }), task('T-001', { start: 9 })), 3);
 });
 
 test('startRung: a task start that is not an integer of at least 1 counts as 1', () => {
   for (const start of [undefined, null, 'x', 1.5, 0, -2]) {
-    assert.equal(startRung(profileOf(), task('T-001', { start })), 1, String(start));
+    assert.equal(startRung(profileOf({ plan: true }), task('T-001', { start })), 1, String(start));
   }
 });
 
@@ -120,13 +131,21 @@ test('start rung: a worker packet built with no rung option uses the profile\'s 
 });
 
 test('start rung: the tasks and repair planner packets carry the start rule', () => {
-  const { runDir } = startedRun(tmpRepo({ 'src/keep.txt': 'keep\n' }, BASE_PROFILE), { tasks: tasksFile([task('T-001')]) });
-  const rule = 'The repository\'s profile may start a role higher, and `start` never lowers that.';
-  for (const [mode, opts] of [['tasks', undefined], ['repair', { round: 1 }]]) {
-    const text = readFileSync(buildPlannerPacket(runDir, mode, opts), 'utf8');
-    const rules = text.slice(text.indexOf('## Rules'));
+  const rulesOf = (profile) => {
+    const { runDir } = startedRun(tmpRepo({ 'src/keep.txt': 'keep\n' }, profile), { tasks: tasksFile([task('T-001')]) });
+    return [['tasks', undefined], ['repair', { round: 1 }]].map(([mode, opts]) => {
+      const text = readFileSync(buildPlannerPacket(runDir, mode, opts), 'utf8');
+      return { mode, text, rules: text.slice(text.indexOf('## Rules')) };
+    });
+  };
+  for (const { mode, text, rules } of rulesOf(BASE_PROFILE)) {
+    assert.ok(rules.includes('Every task starts on the lowest model of the ladder, and only the repository\'s profile starts a role higher, so give no `start`.'), mode);
+    assert.ok(!text.includes('"start"'), mode);
+  }
+  for (const { mode, text, rules } of rulesOf(withStart({ plan: true }))) {
+    assert.ok(text.includes('"start": 1'), mode);
     assert.ok(rules.includes('`start` is the rung of the model ladder a task begins on, counted from 1.'), mode);
-    assert.ok(rules.includes(rule), mode);
+    assert.ok(rules.includes('The repository\'s profile may start a role higher, and `start` never lowers that.'), mode);
   }
 });
 
@@ -146,4 +165,11 @@ test('start rung: a failed first attempt on a raised start moves up from that ru
   assert.equal(next.attempt, 2);
   assert.equal(next.model, 'opus');
   assert.equal(firstLine(next.packet), '<!-- rung: 3 -->');
+});
+
+test('start rung: start.plan must be true or false', () => {
+  assert.equal(loadProfile(tmpRepo({}, withStart({ plan: true }))).start.plan, true);
+  for (const plan of [1, 'yes', null]) {
+    assert.throws(() => loadProfile(tmpRepo({}, withStart({ plan }))), (e) => e instanceof ProfileError && /start\.plan must be true or false/.test(e.message), String(plan));
+  }
 });

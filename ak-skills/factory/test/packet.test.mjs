@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { tmpRepo, factory, startedRun, task, tasksFile, fakeAttempt, S1, S2, DESIGN, BASE_PROFILE } from './helpers.mjs';
 import * as packetLib from '../lib/packet.mjs';
 import { buildWorkerPacket, buildReviewPacket, buildFinalReviewPacket, buildPlannerPacket, buildDeciderPacket, FINAL_DIFF_LIMIT } from '../lib/packet.mjs';
-import { loadRun } from '../lib/runs.mjs';
+import { loadRun, saveRun } from '../lib/runs.mjs';
 import { execFileSync } from 'node:child_process';
 import { checkTask } from '../lib/check.mjs';
 
@@ -65,8 +65,8 @@ test('the worker packet says to write the report with the Write tool, not the sh
   assert.match(report, /the attempt is not done/);
 });
 
-test('rung defaults to the task start, can be overridden, and a note is added under Rung', () => {
-  const { runDir } = setup({ tasks: tasksFile([task('T-001', { start: 2 })]) });
+test('rung defaults to the profile\'s start for the role, can be overridden, and a note is added under Rung', () => {
+  const { runDir } = setup({ profile: { ...BASE_PROFILE, start: { build: 2 } }, tasks: tasksFile([task('T-001', { start: 3 })]) });
   const a = read(buildWorkerPacket(runDir, 'T-001', 1));
   assert.equal(a.split('\n')[0], '<!-- rung: 2 -->');
   assert.match(a, /## Rung\n+sonnet/);
@@ -307,6 +307,49 @@ test('the tasks planner packet carries the size rule and the checks-first rule',
   assert.ok(text.includes('"not_built"'));
 });
 
+test('the planner packets that write tasks carry the shape rule', () => {
+  const { runDir } = setup();
+  for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
+    assert.ok(text.includes('Plan for the shortest path to a correct whole.'));
+    assert.ok(text.includes('give a task its own new file instead of adding to a shared one'));
+    assert.ok(text.includes('to one task that comes after them'));
+    assert.ok(text.includes('say why in `why_after`'));
+    assert.ok(text.includes('"why_after": { id: string }'));
+  }
+  assert.ok(!read(buildPlannerPacket(runDir, 'design')).includes('Plan for the shortest path'));
+});
+
+test('the planner packets that write tasks know the reconcile role and schedule no joining', () => {
+  const { runDir } = setup();
+  for (const text of [read(buildPlannerPacket(runDir, 'tasks')), read(buildPlannerPacket(runDir, 'repair', { round: 1 }))]) {
+    assert.ok(text.includes('"build"|"check"|"reconcile"'));
+    assert.ok(text.includes('Do not plan the joining of files you split'));
+    assert.ok(!text.includes('"join"'));
+  }
+});
+
+test('the reconcile planner packet lists what the run added, the shape, and the pass rules', () => {
+  const { runDir, worktree } = setup({ tasks: tasksFile([task('T-001')]) });
+  put(worktree, 'src/added.js', 'one\ntwo\n');
+  execFileSync('git', ['add', '-A'], { cwd: worktree });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'add'], { cwd: worktree });
+  saveRun(runDir, { ...loadRun(runDir), approved_head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim() });
+  const path = buildPlannerPacket(runDir, 'reconcile');
+  assert.equal(path, join(runDir, 'planner-reconcile.md'));
+  const text = read(path);
+  assert.ok(text.startsWith('# Planner: reconcile'), text.slice(0, 60));
+  assert.ok(text.includes('"src/added.js" (2 lines)'));
+  for (const phrase of ['longest chain', 'without changing behaviour', 'role: "reconcile"', 'This pass happens once.', join(runDir, 'tasks.json')]) assert.ok(text.includes(phrase), phrase);
+});
+
+test('the review packet of a reconcile task says what a move may not change, and no other packet does', () => {
+  const tasks = tasksFile([task('T-001'), task('T-002', { role: 'reconcile', after: ['T-001'] })]);
+  const { runDir } = setup({ tasks });
+  const note = 'This task changes the shape of the code, not its behaviour. Report as a finding any test that was removed, renamed, skipped or made weaker, any assertion that changed, and any change in behaviour.';
+  assert.ok(read(buildReviewPacket(runDir, 'T-002', 1)).includes(note));
+  assert.ok(!read(buildReviewPacket(runDir, 'T-001', 1)).includes(note));
+});
+
 test('the repair planner packet lists the triage file and the round', () => {
   const { runDir } = setup();
   const path = buildPlannerPacket(runDir, 'repair', { round: 2 });
@@ -500,7 +543,8 @@ test('the Rung section says which attempt this is and what follows a failed one'
   const { runDir } = setup();
   const first = read(buildWorkerPacket(runDir, 'T-001', 1));
   assert.match(first, /Attempt 1\. Rung 1 of 3 on the ladder \(haiku, sonnet, opus\)\./);
-  assert.match(first, /another attempt follows on a higher rung, the top rung at once if it fails the same way twice running/);
+  assert.match(first, /another attempt follows, usually on a higher rung\./);
+  assert.match(first, /A failure that repeats on a higher rung goes to the top rung\./);
   assert.ok(!first.includes('top rung. If this attempt fails'));
   assert.ok(!first.includes('Uncommitted work'));
   const retry = read(buildWorkerPacket(runDir, 'T-001', 2, { rung: 2, note: 'NOTE-XYZ' }));
@@ -766,4 +810,58 @@ test('only the first RED_LOG_CHECKS red results are shown, and the rest are name
   assert.ok(sec.includes(`2 more red-first tests are not shown: S-${n + 1}, S-${n + 2}. Open their logs in the folder above.`));
   const one = redRun(ids.slice(0, n + 1).map((id) => red(id)));
   assert.ok(redSection(read(buildReviewPacket(one, 'T-001', 1))).includes(`1 more red-first test is not shown: S-${n + 1}.`));
+});
+
+// ---- Rulings on a shared check, and tasks a check also needs ----
+
+const ruling = (runDir, id, n, text, at) => {
+  putJson(runDir, `tasks/${id}/decision-${n}.json`, { cause: 'check', action: 'decide', text, rejected: [] });
+  if (at !== undefined) utimesSync(join(runDir, 'tasks', id, `decision-${n}.json`), at, at);
+};
+const sharing = () => tasksFile([
+  task('T-001', { checks: ['S-1'] }),
+  task('T-002', { checks: ['S-1'], touches: ['src/b/'], title: 'Second\ntask' }),
+  task('T-003', { checks: ['S-2'], touches: ['src/c/'] }),
+]);
+const sectionOf = (text, title) => text.slice(text.indexOf(`## ${title}\n`)).split('\n## ')[0];
+
+test('worker packet: a ruling on another task that shares a check is carried, under the task it came from', () => {
+  const { runDir } = setup({ tasks: sharing(), scenarios: [S1, S2] });
+  ruling(runDir, 'T-002', 1, 'SHARED-RULING');
+  ruling(runDir, 'T-003', 1, 'UNRELATED-RULING');
+  ruling(runDir, 'T-001', 1, 'OWN-RULING');
+  const decisions = sectionOf(read(buildWorkerPacket(runDir, 'T-001', 1)), 'Decisions');
+  assert.match(decisions, /### Decision 1\n/);
+  assert.match(decisions, /OWN-RULING/);
+  assert.match(decisions, /### Decision 1 of T-002 "Second task", which shares S-1\n[\s\S]*SHARED-RULING/);
+  assert.ok(!decisions.includes('UNRELATED-RULING'));
+});
+
+test('worker packet: at most five carried rulings, newest first', () => {
+  const { runDir } = setup({ tasks: sharing(), scenarios: [S1, S2] });
+  for (let n = 1; n <= 7; n++) ruling(runDir, 'T-002', n, `RULING-${n}`, 1_000_000 + (n === 3 ? 100 : n));
+  const decisions = sectionOf(read(buildWorkerPacket(runDir, 'T-001', 1)), 'Decisions');
+  assert.deepEqual(decisions.match(/RULING-\d/g), ['RULING-3', 'RULING-7', 'RULING-6', 'RULING-5', 'RULING-4']);
+});
+
+test('worker packet: a check that an unlanded task also needs is named, and a landed one is not', () => {
+  const { runDir } = setup({ tasks: sharing(), scenarios: [S1, S2] });
+  const line = '`S-1` is also a check of `T-002` (`Second task`), which has not landed; it may stay failing until that lands. Say so in your report rather than working around it.';
+  assert.ok(sectionOf(read(buildWorkerPacket(runDir, 'T-001', 1)), 'Checks').includes(line));
+  assert.ok(!read(buildWorkerPacket(runDir, 'T-003', 1)).includes('is also a check of'));
+  putJson(runDir, 'tasks/T-002/done.json', { state: 'approved', commit: 'abc' });
+  assert.ok(!read(buildWorkerPacket(runDir, 'T-001', 1)).includes('is also a check of'));
+});
+
+test('worker packet: what follows a failure names the one more try on the same rung', () => {
+  const { runDir } = setup();
+  const rungOf = (attempt, rung) => sectionOf(read(buildWorkerPacket(runDir, 'T-001', attempt, { rung })), 'Rung');
+  assert.match(rungOf(1, 1), /usually on a higher rung\. It gets one more try on this rung when the worker was not the cause: the attempt ran alongside other tasks and could not run its checks, it reported `blocked`, or a ruling found a cause other than the code\./);
+  // Attempt 2 on the same rung is that one try.
+  assert.match(rungOf(2, 1), /If this attempt fails, another attempt follows on the next rung\./);
+  assert.doesNotMatch(rungOf(2, 1), /top rung/);
+  assert.doesNotMatch(rungOf(2, 1), /one more try/);
+  assert.match(rungOf(2, 3), /An attempt that ran alongside other tasks, or reported `blocked`, first gets one more try on this rung\./);
+  assert.match(rungOf(3, 3), /An attempt that ran alongside other tasks first gets one more try, alone\./);
+  assert.doesNotMatch(rungOf(3, 3), /reported `blocked`/);
 });

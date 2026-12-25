@@ -1,0 +1,117 @@
+[
+  {
+    "id": "S-1",
+    "covers": [
+      "R-1"
+    ],
+    "title": "Cancelling an open order",
+    "kind": "happy",
+    "given": "one open order",
+    "when": "it is cancelled",
+    "then": [
+      "its status is cancelled"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('an open order can be cancelled'\" test/ && node --test --test-name-pattern='^an open order can be cancelled$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-1.json"
+  },
+  {
+    "id": "S-2",
+    "covers": [
+      "R-1"
+    ],
+    "title": "Cancelling an unknown order",
+    "kind": "sad",
+    "given": "no order with id 99",
+    "when": "order 99 is cancelled",
+    "then": [
+      "the answer is not found"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('cancelling an unknown order is not found'\" test/ && node --test --test-name-pattern='^cancelling an unknown order is not found$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-2.json"
+  },
+  {
+    "id": "S-3",
+    "covers": [
+      "R-2"
+    ],
+    "title": "Notes are read back in order",
+    "kind": "happy",
+    "given": "an order with two notes added",
+    "when": "its notes are read",
+    "then": [
+      "both notes come back, oldest first"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('notes are read back oldest first'\" test/ && node --test --test-name-pattern='^notes are read back oldest first$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-3.json"
+  },
+  {
+    "id": "S-4",
+    "covers": [
+      "R-2"
+    ],
+    "title": "An empty note is refused",
+    "kind": "sad",
+    "given": "one order",
+    "when": "a note of only spaces is added",
+    "then": [
+      "it is refused",
+      "the order has no notes"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('an empty note is refused'\" test/ && node --test --test-name-pattern='^an empty note is refused$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-4.json"
+  },
+  {
+    "id": "S-5",
+    "covers": [
+      "R-3"
+    ],
+    "title": "Searching by customer",
+    "kind": "happy",
+    "given": "orders for Ada and for Grace",
+    "when": "orders are searched for \"ada\"",
+    "then": [
+      "only Ada's orders come back"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('a search finds only that customer'\" test/ && node --test --test-name-pattern='^a search finds only that customer$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-5.json"
+  },
+  {
+    "id": "S-6",
+    "covers": [
+      "R-3"
+    ],
+    "title": "Searching with no name",
+    "kind": "sad",
+    "given": "one order",
+    "when": "orders are searched with no name",
+    "then": [
+      "it is refused"
+    ],
+    "check": {
+      "checker": "cmd",
+      "ref": "grep -rqF \"test('a search with no name is refused'\" test/ && node --test --test-name-pattern='^a search with no name is refused$' test/*.test.js"
+    },
+    "red_first": true,
+    "artifact": "evidence/S-6.json"
+  }
+]

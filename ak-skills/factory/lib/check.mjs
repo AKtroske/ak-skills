@@ -416,7 +416,7 @@ export function standingSkipReason(runDir, taskId) {
   if (task && isRedCheck(task)) return `${taskId} is a red-first check task; its test fails until the build lands`;
   for (const s of redFirst) {
     const tested = tasks.some((t) => t.role === 'check' && (t.checks ?? []).includes(s) && approved(t));
-    const waiting = tasks.find((t) => t.id !== taskId && t.role !== 'check' && (t.checks ?? []).includes(s) && !approved(t));
+    const waiting = tasks.find((t) => t.id !== taskId && t.role !== 'check' && t.role !== 'reconcile' && (t.checks ?? []).includes(s) && !approved(t));
     if (tested && waiting) return `${s} has an approved red-first test whose build (${waiting.id}) is not approved yet`;
   }
   return null;

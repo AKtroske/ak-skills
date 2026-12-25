@@ -125,6 +125,54 @@ test('a parked task is listed in outstanding.md with its reason and the files it
   assert.ok(md.includes('lib/link'));
 });
 
+// A run whose one reconcile task was set aside, with the audits its checks files recorded.
+function setAside(done = {}, ...audits) {
+  const made = setup({ tasks: [task('T-001', { touches: ['src/'] }), task('T-002', { role: 'reconcile', touches: ['lib/'], after: ['T-001'] })] });
+  const dir = join(made.runDir, 'tasks', 'T-002');
+  rmSync(dir, { recursive: true, force: true });
+  audits.forEach((audit, i) => fakeAttempt(made.runDir, 'T-002', i + 1, { report: true, checks: { verdict: 'fail', audit } }));
+  putJson(join(dir, 'done.json'), { state: 'parked', reason: 'reconciliation dropped: its checks still fail after the last attempt', ...done });
+  return made;
+}
+
+test('a reconcile task set aside cleanly is a note, and the run can be verified', () => {
+  // A file outside `touches` alone is undone by setting the task aside.
+  for (const audits of [[], [{ ok: true }], [{ ok: false, outside: ['other.txt'] }]]) {
+    const g = computeGate(setAside({ skipped: [] }, ...audits).runDir);
+    assert.equal(g.state, 'verified', JSON.stringify(audits));
+    assert.deepEqual(g.notes.map((n) => [n.kind, n.id]), [['dropped', 'T-002']]);
+  }
+});
+
+const parkedItem = (runDir) => {
+  const g = computeGate(runDir);
+  assert.equal(g.state, 'needs-human');
+  assert.deepEqual(g.notes.filter((n) => n.kind === 'dropped'), []);
+  return g.outstanding.find((o) => o.kind === 'parked' && o.id === 'T-002');
+};
+
+test('a reconcile task set aside with files left behind reaches a person', () => {
+  const item = parkedItem(setAside({ skipped: ['lib/link'] }).runDir);
+  assert.match(item.text, /reconciliation dropped/);
+  assert.match(item.text, /could not be deleted:\n- lib\/link/);
+});
+
+test('a reconcile task set aside after a serious audit failure, on any attempt, reaches a person', () => {
+  for (const [audit, says] of [
+    [{ protected: ['.github/ci.yml'] }, /protected paths: \.github\/ci\.yml/],
+    [{ tampered: ['refs/replace/abc'] }, /tampering: refs\/replace\/abc/],
+    [{ hidden: ['src/a.js'] }, /hidden index flags: src\/a\.js/],
+    [{ owned_tests: ['test/a.js'] }, /tests it is judged by: test\/a\.js/],
+    [{ head_moved: true }, /the branch moved/],
+    [{ lock_ok: false }, /locked files changed/],
+  ]) {
+    // A later clean attempt does not take it back.
+    const item = parkedItem(setAside({}, { ok: false, ...audit }, { ok: true }).runDir);
+    assert.match(item.text, /the audit failed on checks-1\.json/);
+    assert.match(item.text, says);
+  }
+});
+
 test('a halt for a blocked check -> blocked and action done, no pr-body.md', () => {
   const { runDir } = setup();
   saveRun(runDir, { ...loadRun(runDir), halt: { reason: 'blocked', detail: 'T-001' } });
